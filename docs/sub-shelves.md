@@ -7,3 +7,6 @@ Edit a shelf to change its parent or choose **None (top-level shelf)** to promot
 Each shelf keeps its own book membership. A parent does not automatically include its children's books. Shelf search includes both levels. Deleting a parent preserves its children as top-level shelves and never deletes library books.
 
 Parent relationships are persisted and included in peer sync. Older libraries remain top-level. Missing parents, cycles, and unsupported deeper nesting are normalized to top-level shelves so they remain accessible.
+
+Inside a shelf, right-clicking any book opens its context menu with **Remove from this Shelf** to remove the book from the active shelf without deleting it from the library.
+

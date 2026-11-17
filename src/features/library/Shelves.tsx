@@ -426,6 +426,11 @@ function ShelfDetail({ shelf, onBack, onNavigate, onCreateChild }: ShelfDetailPr
         setIsSelecting(false);
     }, [removeBooksFromCollection, selectedBooks, shelf.id, clearSelection]);
 
+    const handleRemoveBookFromShelf = useCallback((bookId: string) => {
+        removeBookFromCollection(bookId, shelf.id);
+        toast.success("Removed from shelf");
+    }, [removeBookFromCollection, shelf.id]);
+
     const handleBatchMarkRead = useCallback(() => {
         const ids = [...selectedBooks];
         markBooksCompleted(ids);
@@ -862,6 +867,7 @@ function ShelfDetail({ shelf, onBack, onNavigate, onCreateChild }: ShelfDetailPr
                             },
                             onShowInfo: (b: Book) => { setInfoModalBook(b); setIsInfoModalOpen(true); },
                             onAddToShelf: (id: string) => { setAddToShelfBookId(id); setIsAddToShelfModalOpen(true); },
+                            onRemoveFromShelf: !shelf.smartRules ? handleRemoveBookFromShelf : undefined,
                             onRename: handleRename,
                             onExport: handleExport,
                             renameMenuLabel: "Rename",
@@ -953,6 +959,7 @@ function ShelfDetail({ shelf, onBack, onNavigate, onCreateChild }: ShelfDetailPr
                                 },
                                 onShowInfo: (b: Book) => { setInfoModalBook(b); setIsInfoModalOpen(true); },
                                 onAddToShelf: (id: string) => { setAddToShelfBookId(id); setIsAddToShelfModalOpen(true); },
+                                onRemoveFromShelf: !shelf.smartRules ? handleRemoveBookFromShelf : undefined,
                                 onRename: handleRename,
                                 onExport: handleExport,
                                 renameMenuLabel: "Rename",

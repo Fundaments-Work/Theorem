@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef } from "react";
 import {
     Play, Heart, Trash2, Star, Check, Headphones, MoreHorizontal, Info, BookMarked, BookOpen,
-    Download, CheckSquare, CheckCheck, RotateCcw, CloudOff, Pencil, ExternalLink,
+    Download, CheckSquare, CheckCheck, RotateCcw, CloudOff, Pencil, ExternalLink, FolderMinus,
 } from "lucide-react";
 import { cn, normalizeAuthor, formatProgress, formatFileSize, formatRelativeDate } from "../../../core/lib/utils";
 import { toast } from "sonner";
@@ -58,6 +58,7 @@ export const BookCard = memo(function BookCard({
     onDeleteBook,
     onShowInfo,
     onAddToShelf,
+    onRemoveFromShelf,
     onRename,
     onExport,
     renameMenuLabel,
@@ -78,6 +79,7 @@ export const BookCard = memo(function BookCard({
     onDeleteBook: (bookId: string) => void;
     onShowInfo: (book: Book) => void;
     onAddToShelf: (bookId: string) => void;
+    onRemoveFromShelf?: (bookId: string) => void;
     onRename: (book: Book) => void;
     onExport: (book: Book) => void;
     renameMenuLabel?: string;
@@ -254,6 +256,12 @@ export const BookCard = memo(function BookCard({
             icon: <BookMarked className="w-4 h-4" />,
             onClick: () => onAddToShelf(book.id),
         },
+        ...(onRemoveFromShelf ? [{
+            id: "remove-from-shelf",
+            label: "Remove from this Shelf",
+            icon: <FolderMinus className="w-4 h-4" />,
+            onClick: () => onRemoveFromShelf(book.id),
+        }] : []),
         {
             id: "info",
             label: "Book Info",
@@ -628,5 +636,6 @@ export const MemoizedBookCard = memo(BookCard, (prev, next) => {
         prev.isSelected === next.isSelected &&
         prev.isResume === next.isResume &&
         prev.titleHighlightIndices === next.titleHighlightIndices &&
-        prev.authorHighlightIndices === next.authorHighlightIndices;
+        prev.authorHighlightIndices === next.authorHighlightIndices &&
+        prev.onRemoveFromShelf === next.onRemoveFromShelf;
 });
