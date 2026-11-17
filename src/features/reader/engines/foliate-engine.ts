@@ -594,7 +594,10 @@ export class FoliateEngine {
             const totalSections = detail.section?.total ?? this.book?.sections?.length ?? 1;
             const isLastSection = sectionIndex >= totalSections - 1;
             const sectionPages = isPaginator ? Math.max(1, renderer.pages > 2 ? renderer.pages - 2 : renderer.pages) : 1;
-            const isAtEnd = !!(renderer?.atEnd || (isPaginator && isLastSection && renderer.page >= sectionPages));
+            const isScrolledAtEnd = !!(renderer?.scrolled && isLastSection && (
+                renderer.atEnd || (typeof renderer.start === "number" && typeof renderer.viewSize === "number" && typeof renderer.size === "number" && renderer.start + renderer.size >= renderer.viewSize - 20)
+            ));
+            const isAtEnd = !!(renderer?.atEnd || isScrolledAtEnd || (isPaginator && isLastSection && renderer.page >= sectionPages));
 
             let pageInfo: DocLocation['pageInfo'] | undefined;
             if (isPaginator) {
@@ -664,6 +667,8 @@ export class FoliateEngine {
 
             let fraction: number;
             if (isAtEnd) {
+                fraction = 1.0;
+            } else if (pageInfo && pageInfo.totalPages > 0 && pageInfo.currentPage >= pageInfo.totalPages) {
                 fraction = 1.0;
             } else if (isPaginator && pageInfo && pageInfo.totalPages > 0 && isSingleSection) {
                 fraction = Math.max(0, Math.min(1, pageInfo.currentPage / pageInfo.totalPages));

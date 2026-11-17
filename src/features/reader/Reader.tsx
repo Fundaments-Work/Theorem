@@ -117,7 +117,6 @@ const BookReaderPage = memo(function BookReaderPage() {
         }))
     );
     const updateReaderSettings = useSettingsStore((state) => state.updateReaderSettings);
-    const updateStats = useSettingsStore((state) => state.updateStats);
     const updateTtsSettings = useSettingsStore((state) => state.updateTtsSettings);
     const readerZoomRef = useRef(settings.readerSettings.zoom);
     const readerRef = useRef<ReaderViewportHandle>(null);
@@ -786,15 +785,6 @@ const BookReaderPage = memo(function BookReaderPage() {
             return;
         }
 
-        const currentYear = new Date().getFullYear();
-        const currentStats = useSettingsStore.getState().stats;
-        updateStats({
-            booksCompleted: currentStats.booksCompleted + 1,
-            booksReadThisYear: result.completedYear === currentYear
-                ? currentStats.booksReadThisYear + 1
-                : currentStats.booksReadThisYear,
-        });
-
         // Prompt next volume if book belongs to a series
         const completedBook = useLibraryStore.getState().getBook(bookId);
         if (completedBook?.series?.trim()) {
@@ -813,7 +803,7 @@ const BookReaderPage = memo(function BookReaderPage() {
                 });
             }
         }
-    }, [markBookCompleted, updateStats]);
+    }, [markBookCompleted]);
 
     const flushPendingProgressUpdate = useCallback(() => {
         const pendingUpdate = pendingProgressUpdateRef.current;

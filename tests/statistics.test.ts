@@ -39,13 +39,25 @@ describe("countBooksReadThisYear", () => {
         expect(countBooksReadThisYear(books, 2026)).toBe(1);
     });
 
-    it("ignores books without completedAt", () => {
+    it("ignores books without completedAt or lastReadAt", () => {
         const books = [
             makeBook({ id: "a", progress: 1.0 }),
             makeBook({ id: "b", progress: 0.99 }),
             makeBook({ id: "c" }),
         ];
         expect(countBooksReadThisYear(books, 2026)).toBe(0);
+    });
+
+    it("counts books completed by reading with lastReadAt when completedAt is missing", () => {
+        const books = [
+            makeBook({ id: "a", progress: 1.0, lastReadAt: new Date("2026-05-10") }),
+            makeBook({ id: "b", progress: 0.99, lastReadAt: new Date("2026-06-20") }),
+            makeBook({ id: "c", progress: 0.99, lastReadAt: new Date("2025-11-15") }),
+            makeBook({ id: "d", progress: 1.0, lastReadAt: new Date("2026-05-10"), manualCompletionState: "unread" }),
+            makeBook({ id: "e", progress: 0.5, lastReadAt: new Date("2026-05-10") }),
+        ];
+        expect(countBooksReadThisYear(books, 2026)).toBe(2);
+        expect(countBooksReadThisYear(books, 2025)).toBe(1);
     });
 
     it("does not count books from other years", () => {

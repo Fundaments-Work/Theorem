@@ -18,6 +18,8 @@ import {
 } from "../lib/sqlite-storage";
 import { isTauri } from "../lib/env";
 import { withMetadataStamp } from "../lib/book-edit-stamp";
+import { isBookCompleted } from "../lib/statistics";
+import { useSettingsStore } from "./settingsStore";
 import {
     booksByCategoryResultCache,
     bookmarksResultCache,
@@ -430,17 +432,25 @@ export const useLibraryStore = create<LibraryStore>()(
 
             updateProgress: (bookId, progress, location, lastClickFraction, pageProgress) =>
                 set((state) => {
+                    const now = new Date();
+                    const isFinished = progress >= 0.99;
+                    let becameCompleted = false;
                     const { books: updatedBooks, updatedBook } = updateBookById(
                         state.books,
                         bookId,
-                        (book) => ({
-                            ...book,
-                            progress,
-                            currentLocation: location,
-                            ...(lastClickFraction !== undefined && { lastClickFraction }),
-                            ...(pageProgress !== undefined && { pageProgress }),
-                            lastReadAt: new Date(),
-                        }),
+                        (book) => {
+                            const shouldAutoComplete = isFinished && !book.completedAt && book.manualCompletionState !== "unread";
+                            if (shouldAutoComplete) becameCompleted = true;
+                            return {
+                                ...book,
+                                progress,
+                                currentLocation: location,
+                                ...(lastClickFraction !== undefined && { lastClickFraction }),
+                                ...(pageProgress !== undefined && { pageProgress }),
+                                lastReadAt: now,
+                                ...(shouldAutoComplete ? { completedAt: now } : {}),
+                            };
+                        },
                     );
 
                     if (updatedBook) {
@@ -448,10 +458,20 @@ export const useLibraryStore = create<LibraryStore>()(
                             sqliteUpdateBookProgress(bookId, {
                                 progress,
                                 currentLocation: location,
-                                lastReadAt: updatedBook.lastReadAt ? updatedBook.lastReadAt.toISOString() : new Date().toISOString(),
+                                lastReadAt: updatedBook.lastReadAt ? updatedBook.lastReadAt.toISOString() : now.toISOString(),
                                 lastClickFraction,
                                 pageProgressJson: pageProgress ? JSON.stringify(pageProgress) : undefined,
                             }).catch((e) => console.error("[catch]", e));
+                            if (becameCompleted) {
+                                persistBookToSqlite(updatedBook);
+                            }
+                        }
+                        if (becameCompleted) {
+                            const currentStats = useSettingsStore.getState().stats;
+                            useSettingsStore.getState().updateStats({
+                                booksCompleted: currentStats.booksCompleted + 1,
+                                booksReadThisYear: currentStats.booksReadThisYear + 1,
+                            });
                         }
                         const existingCache = state.recentBooksCache.filter((book) => book.id !== bookId);
                         const newCache = [createCacheEntry(updatedBook), ...existingCache].slice(0, 20);
@@ -476,6 +496,10 @@ export const useLibraryStore = create<LibraryStore>()(
                         presentationMode: pdfState.presentationMode,
                     };
 
+                    const now = new Date();
+                    const isFinished = safeProgress >= 0.99;
+                    let becameCompleted = false;
+
                     const { books: updatedBooks, updatedBook } = updateBookById(
                         state.books,
                         bookId,
@@ -499,6 +523,9 @@ export const useLibraryStore = create<LibraryStore>()(
                                 return book;
                             }
 
+                            const shouldAutoComplete = isFinished && !book.completedAt && book.manualCompletionState !== "unread";
+                            if (shouldAutoComplete) becameCompleted = true;
+
                             return {
                                 ...book,
                                 currentLocation: nextLocation,
@@ -509,7 +536,8 @@ export const useLibraryStore = create<LibraryStore>()(
                                     range: `${safePage}`,
                                 },
                                 pdfViewState: safePdfViewState,
-                                lastReadAt: new Date(),
+                                lastReadAt: now,
+                                ...(shouldAutoComplete ? { completedAt: now } : {}),
                             };
                         },
                     );
@@ -525,10 +553,20 @@ export const useLibraryStore = create<LibraryStore>()(
                             sqliteUpdateBookProgress(bookId, {
                                 progress: updatedBook.progress ?? 0,
                                 currentLocation: updatedBook.currentLocation,
-                                lastReadAt: updatedBook.lastReadAt ? updatedBook.lastReadAt.toISOString() : new Date().toISOString(),
+                                lastReadAt: updatedBook.lastReadAt ? updatedBook.lastReadAt.toISOString() : now.toISOString(),
                                 pageProgressJson: updatedBook.pageProgress ? JSON.stringify(updatedBook.pageProgress) : undefined,
                                 pdfViewStateJson: updatedBook.pdfViewState ? JSON.stringify(updatedBook.pdfViewState) : undefined,
                             }).catch((e) => console.error("[catch]", e));
+                            if (becameCompleted) {
+                                persistBookToSqlite(updatedBook);
+                            }
+                        }
+                        if (becameCompleted) {
+                            const currentStats = useSettingsStore.getState().stats;
+                            useSettingsStore.getState().updateStats({
+                                booksCompleted: currentStats.booksCompleted + 1,
+                                booksReadThisYear: currentStats.booksReadThisYear + 1,
+                            });
                         }
                         const existingCache = state.recentBooksCache.filter((book) => book.id !== bookId);
                         const newCache = [createCacheEntry(updatedBook), ...existingCache].slice(0, 20);
@@ -677,18 +715,23 @@ export const useLibraryStore = create<LibraryStore>()(
 
                 const now = new Date();
                 const currentYear = now.getFullYear();
-                const wasAlreadyCompleted = !!book.completedAt;
+                const wasAlreadyCompleted = isBookCompleted(book);
                 let completedYear = currentYear;
 
-                if (wasAlreadyCompleted && book.completedAt) {
+                if (book.completedAt) {
                     const completedDate = book.completedAt instanceof Date
                         ? book.completedAt
                         : new Date(book.completedAt);
                     completedYear = completedDate.getFullYear();
+                } else if (book.lastReadAt) {
+                    const lastDate = book.lastReadAt instanceof Date
+                        ? book.lastReadAt
+                        : new Date(book.lastReadAt);
+                    completedYear = lastDate.getFullYear();
                 }
 
                 const shouldSetManualRead = source === "manual" && book.manualCompletionState !== "read";
-                const shouldSetCompletedAt = !wasAlreadyCompleted;
+                const shouldSetCompletedAt = !book.completedAt;
 
                 if (shouldSetManualRead || shouldSetCompletedAt) {
                     let savedBook: Book | null = null;
@@ -724,6 +767,16 @@ export const useLibraryStore = create<LibraryStore>()(
                     });
                     if (savedBook) persistBookToSqlite(savedBook);
                     scheduleMutationSync();
+
+                    if (shouldSetCompletedAt) {
+                        const currentStats = useSettingsStore.getState().stats;
+                        useSettingsStore.getState().updateStats({
+                            booksCompleted: currentStats.booksCompleted + 1,
+                            booksReadThisYear: completedYear === currentYear
+                                ? currentStats.booksReadThisYear + 1
+                                : currentStats.booksReadThisYear,
+                        });
+                    }
                 }
 
                 return { wasAlreadyCompleted, completedYear };
@@ -738,6 +791,11 @@ export const useLibraryStore = create<LibraryStore>()(
                 if (isAlreadyUnread) {
                     return false;
                 }
+
+                const wasCompleted = !!book.completedAt || (book.progress !== undefined && book.progress >= 0.99);
+                const completedYear = book.completedAt
+                    ? (book.completedAt instanceof Date ? book.completedAt : new Date(book.completedAt)).getFullYear()
+                    : (book.lastReadAt ? (book.lastReadAt instanceof Date ? book.lastReadAt : new Date(book.lastReadAt)).getFullYear() : new Date().getFullYear());
 
                 let savedBook: Book | null = null;
                 set((state) => {
@@ -768,6 +826,17 @@ export const useLibraryStore = create<LibraryStore>()(
                 });
                 if (savedBook) persistBookToSqlite(savedBook);
                 scheduleMutationSync();
+
+                if (wasCompleted) {
+                    const currentYear = new Date().getFullYear();
+                    const currentStats = useSettingsStore.getState().stats;
+                    useSettingsStore.getState().updateStats({
+                        booksCompleted: Math.max(0, currentStats.booksCompleted - 1),
+                        booksReadThisYear: completedYear === currentYear
+                            ? Math.max(0, currentStats.booksReadThisYear - 1)
+                            : currentStats.booksReadThisYear,
+                    });
+                }
 
                 return true;
             },

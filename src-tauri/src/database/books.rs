@@ -499,6 +499,12 @@ pub fn sqlite_update_book_progress_inner(
                     val["currentLocation"] = serde_json::json!(loc);
                 }
                 val["lastReadAt"] = serde_json::json!(update.last_read_at);
+                if update.progress >= 0.99
+                    && val.get("manualCompletionState").and_then(|v| v.as_str()) != Some("unread")
+                    && (val.get("completedAt").is_none() || val["completedAt"].is_null())
+                {
+                    val["completedAt"] = serde_json::json!(update.last_read_at);
+                }
                 if let Some(lcf) = update.last_click_fraction {
                     val["lastClickFraction"] = serde_json::json!(lcf);
                 }

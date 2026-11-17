@@ -8,9 +8,10 @@ export function isBookCompleted(book: Book): boolean {
 
 export function countBooksReadThisYear(books: Book[], year = new Date().getFullYear()): number {
     return books.filter((book) => {
-        if (book.manualCompletionState === "unread") return false;
-        if (!book.completedAt) return false;
-        const d = book.completedAt instanceof Date ? book.completedAt : new Date(book.completedAt);
+        if (!isBookCompleted(book)) return false;
+        const dateVal = book.completedAt || book.lastReadAt;
+        if (!dateVal) return false;
+        const d = dateVal instanceof Date ? dateVal : new Date(dateVal);
         if (Number.isNaN(d.getTime())) return false;
         return d.getFullYear() === year;
     }).length;

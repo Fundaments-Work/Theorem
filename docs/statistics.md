@@ -11,7 +11,7 @@ Reading statistics are stored in `settingsStore.stats` (persisted alongside sett
 | Current streak | Consecutive days with reading time > 0 |
 | Longest streak | Max consecutive days ever recorded |
 | Daily goal progress | Today's reading minutes vs `dailyGoal` |
-| Yearly book goal | Books completed this year vs `yearlyBookGoal` |
+| Yearly book goal | Books completed this year (`completedAt` or `lastReadAt` for completed books) vs `yearlyBookGoal` |
 | Daily activity | Per-day reading minutes for heatmap |
 
 ## How Reading Time Is Tracked
