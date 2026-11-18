@@ -1,6 +1,9 @@
 import { useSettingsStore } from "../store";
 import { isTauri } from "./env";
-import { sqliteRecordReadingChunk } from "./sqlite-storage";
+import { sqliteGetReadingSessions, sqliteRecordReadingChunk } from "./sqlite-storage";
+import { addLocalDays, localDateKey } from "./date-keys";
+import { calculateCurrentStreak, calculateLongestStreak } from "./statistics";
+import type { DailyReadingActivity } from "../types";
 
 let flushing: Promise<void> | undefined;
 
@@ -28,3 +31,61 @@ export function flushReadingOutbox(): Promise<void> {
         }
     })().finally(() => { flushing = undefined; });
 }
+
+/**
+ * Reconciles durable SQLite reading_sessions into dailyActivity if any dates were lost
+ * (e.g. from an older slice truncation) and recomputes streak.
+ */
+export async function reconcileReadingActivityFromSqlite(): Promise<void> {
+    if (!isTauri()) return;
+    try {
+        const cutoff = addLocalDays(new Date(), -90);
+        const cutoffStr = localDateKey(cutoff);
+        const sessions = await sqliteGetReadingSessions(cutoffStr);
+        if (!sessions || sessions.length === 0) return;
+
+        const currentStats = useSettingsStore.getState().stats;
+        const activityMap = new Map<string, DailyReadingActivity>();
+        for (const act of currentStats.dailyActivity || []) {
+            if (act && typeof act.date === "string") {
+                activityMap.set(act.date, { ...act });
+            }
+        }
+
+        let addedMissingDate = false;
+        for (const s of sessions) {
+            if (!s.sessionDate || s.minutes <= 0) continue;
+            const existing = activityMap.get(s.sessionDate);
+            if (!existing) {
+                activityMap.set(s.sessionDate, {
+                    date: s.sessionDate,
+                    minutes: s.minutes,
+                    booksRead: s.bookId ? [s.bookId] : [],
+                });
+                addedMissingDate = true;
+            }
+        }
+
+        if (addedMissingDate) {
+            const cutoff365 = localDateKey(addLocalDays(new Date(), -365));
+            const merged = [...activityMap.values()]
+                .filter(a => a.date >= cutoff365)
+                .sort((a, b) => a.date.localeCompare(b.date));
+            const currentStreak = calculateCurrentStreak(merged);
+            const longestStreak = Math.max(
+                currentStats.longestStreak || 0,
+                calculateLongestStreak(merged),
+            );
+            useSettingsStore.getState().updateStats({
+                dailyActivity: merged,
+                currentStreak,
+                longestStreak,
+            });
+        }
+    } catch (e) {
+        if (import.meta.env.DEV) {
+            console.error("[reading] Failed to reconcile reading activity from SQLite", e);
+        }
+    }
+}
+

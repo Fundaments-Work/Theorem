@@ -95,6 +95,9 @@ function App() {
         void import("./core/lib/native-import-jobs").then(({ pollNativeImports }) => {
             if (!disposed) stop = pollNativeImports();
         });
+        void import("./core/lib/reading-records").then(({ reconcileReadingActivityFromSqlite }) => {
+            if (!disposed) void reconcileReadingActivityFromSqlite();
+        });
         return () => { disposed = true; stop?.(); };
     }, []);
     const currentRoute = useUIStore((state) => state.currentRoute);

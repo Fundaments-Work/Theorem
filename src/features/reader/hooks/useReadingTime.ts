@@ -8,6 +8,7 @@ import { useSettingsStore, useLibraryStore } from "../../../core/store";
 import type { DailyReadingActivity, ReadingStats } from "../../../core/types";
 import { calculateWpm, computeExponentialMovingAverage } from "../lib/reading-time";
 import { addLocalDays, localDateKey } from "../../../core/lib/date-keys";
+import { calculateCurrentStreak, calculateLongestStreak } from "../../../core/lib/statistics";
 
 interface UseReadingTimeOptions {
     currentBookId: string | undefined;
@@ -106,56 +107,53 @@ export function useReadingTime({
             addReadingTime(currentBookId, elapsedMinutes);
 
             const currentStats = useSettingsStore.getState().stats;
-            const existingActivity = currentStats.dailyActivity.find(a => a.date === today);
-            const previousTodayMinutes = existingActivity?.minutes ?? 0;
-
-            let newDailyActivity: DailyReadingActivity[];
-            if (existingActivity) {
-                newDailyActivity = currentStats.dailyActivity.map(a =>
-                    a.date === today
-                        ? { ...a, minutes: a.minutes + elapsedMinutes, booksRead: [...new Set([...a.booksRead, currentBookId])] }
-                        : a
-                );
-            } else {
-                newDailyActivity = [...currentStats.dailyActivity, {
-                    date: today,
-                    minutes: elapsedMinutes,
-                    booksRead: [currentBookId],
-                }];
-            }
-
-            if (newDailyActivity.length > 84) {
-                newDailyActivity = newDailyActivity.slice(-84);
-            }
-
-            const sortedActivity = [...newDailyActivity].sort((a, b) =>
-                new Date(b.date).getTime() - new Date(a.date).getTime()
-            );
-
-            let currentStreak = 0;
-            const todayStr = localDateKey();
-            const yesterdayStr = localDateKey(addLocalDays(new Date(), -1));
-
-            const lastReadDate = sortedActivity[0]?.date;
-            if (lastReadDate === todayStr || lastReadDate === yesterdayStr) {
-                currentStreak = 1;
-                for (let i = 1; i < sortedActivity.length; i++) {
-                    const prevDate = new Date(sortedActivity[i - 1].date);
-                    const currDate = new Date(sortedActivity[i].date);
-                    const diffDays = (prevDate.getTime() - currDate.getTime()) / 86400000;
-                    if (diffDays === 1) {
-                        currentStreak++;
+            const activityMap = new Map<string, DailyReadingActivity>();
+            for (const a of currentStats.dailyActivity ?? []) {
+                if (a && typeof a.date === "string") {
+                    const existing = activityMap.get(a.date);
+                    if (existing) {
+                        activityMap.set(a.date, {
+                            date: a.date,
+                            minutes: existing.minutes + (a.minutes || 0),
+                            booksRead: [...new Set([...existing.booksRead, ...(a.booksRead || [])])],
+                        });
                     } else {
-                        break;
+                        activityMap.set(a.date, {
+                            date: a.date,
+                            minutes: a.minutes || 0,
+                            booksRead: Array.isArray(a.booksRead) ? [...a.booksRead] : [],
+                        });
                     }
                 }
             }
+
+            const todayEntry = activityMap.get(today);
+            const previousTodayMinutes = todayEntry?.minutes ?? 0;
+            const todayMinutes = previousTodayMinutes + elapsedMinutes;
+            const existingBooks = todayEntry?.booksRead ?? [];
+            activityMap.set(today, {
+                date: today,
+                minutes: todayMinutes,
+                booksRead: [...new Set([...existingBooks, currentBookId])],
+            });
+
+            const cutoffStr = localDateKey(addLocalDays(new Date(), -365));
+            const newDailyActivity = [...activityMap.values()]
+                .filter(a => a.date >= cutoffStr)
+                .sort((a, b) => a.date.localeCompare(b.date))
+                .slice(-84);
+
+            const currentStreak = calculateCurrentStreak(newDailyActivity);
+            const longestStreak = Math.max(
+                currentStats.longestStreak || 0,
+                calculateLongestStreak(newDailyActivity),
+            );
 
             updateStats({
                 totalReadingTime: currentStats.totalReadingTime + elapsedMinutes,
                 dailyActivity: newDailyActivity,
                 currentStreak,
-                longestStreak: Math.max(currentStats.longestStreak, currentStreak),
+                longestStreak,
                 lastReadDate: [currentStats.lastReadDate ?? "", today].sort().pop(),
             });
 
@@ -165,8 +163,6 @@ export function useReadingTime({
             void recordReadingRhythm(today, source, Math.min(86400, Math.floor(seconds)))
                 .catch(error => console.error("[reading] Could not update reading rhythm", error));
 
-            const todayActivity = newDailyActivity.find(a => a.date === today);
-            const todayMinutes = todayActivity?.minutes ?? 0;
             // Only celebrate at the exact moment the threshold is crossed during active reading.
             // Exiting the reader or backgrounding must be completely silent, and never re-notify if goal was already met.
             const justCrossedGoal = today === localDateKey() && previousTodayMinutes < currentStats.dailyGoal && todayMinutes >= currentStats.dailyGoal;

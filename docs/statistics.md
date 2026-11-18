@@ -28,7 +28,7 @@ Time is reported as `readingTime: number` (minutes) on the `Book` object and agg
 
 The `dailyActivity` array stores per-day reading minutes. Each entry is `{ date: string, minutes: number, booksRead: string[] }`. The Statistics page renders this as a GitHub-style heatmap grid covering the last 12 weeks (84 days).
 
-For performance, `dailyActivity` is pruned to the most recent 84 entries in memory.
+`dailyActivity` retains the 84 most recent days (12 weeks) of reading activity in memory, deduplicated by calendar date (`localDateKey`). Consecutive reading streaks are calculated across whole calendar days, anchored at today if the user has read today, or at yesterday if the user read yesterday and hasn't read yet today. Missing reading sessions in `dailyActivity` are reconciled on startup from durable SQLite `reading_sessions`.
 
 ## Goals
 

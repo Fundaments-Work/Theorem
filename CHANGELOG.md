@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Slow Android imports** — Wait for native document materialization and import results instead of reporting a timeout while the native operation is still running.
 - **Release targeting** — Refuse an existing release or draft before building, target desktop uploads and publication by release ID, and document the limits of release recovery and repository protection.
 - **Reading completion statistics** — Count books finished through reading in annual and lifetime read statistics without requiring manual completion marking, stamp `completedAt` on completion threshold, and ensure reader engines reliably report full progress at document end.
+- **Reading streak calculation & activity retention** — Deduplicate daily reading activities, calculate consecutive streaks across calendar day boundaries anchored to today or yesterday, preserve ascending chronology across sync and local reading, and automatically rehydrate and heal broken streaks on app launch.
 
 ### Features & Enhancements
 

@@ -1,5 +1,6 @@
 import { normalizeShelfHierarchy } from "./shelf-hierarchy";
 import { BOOK_EDITABLE_FIELDS } from "./book-edit-stamp";
+import { calculateCurrentStreak, calculateLongestStreak } from "./statistics";
 
 import type {
     Book,
@@ -541,10 +542,15 @@ export function mergeReadingStats(
     }
 
     const mergedActivity = [...activityByDate.values()]
-        .sort((a, b) => b.date.localeCompare(a.date))
-        .slice(0, 84);
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .slice(-84);
 
     const currentStreak = calculateCurrentStreak(mergedActivity);
+    const longestStreak = Math.max(
+        existing.longestStreak || 0,
+        incoming.longestStreak || 0,
+        calculateLongestStreak(mergedActivity),
+    );
 
     const lastReadDate = [existing.lastReadDate, incoming.lastReadDate]
         .filter(Boolean)
@@ -567,7 +573,7 @@ export function mergeReadingStats(
         booksCompleted: Math.max(existing.booksCompleted, incoming.booksCompleted),
         averageReadingSpeed: Math.max(existing.averageReadingSpeed, incoming.averageReadingSpeed),
         currentStreak,
-        longestStreak: Math.max(existing.longestStreak, incoming.longestStreak, currentStreak),
+        longestStreak,
         dailyGoal: Math.max(existing.dailyGoal, incoming.dailyGoal),
         yearlyBookGoal: Math.max(existing.yearlyBookGoal, incoming.yearlyBookGoal),
         booksReadThisYear: Math.max(existing.booksReadThisYear, incoming.booksReadThisYear),
@@ -576,39 +582,4 @@ export function mergeReadingStats(
         lastGoalNotifiedDate,
         lastDailyReminderDate,
     };
-}
-
-function calculateCurrentStreak(
-    sortedActivity: DailyReadingActivity[],
-): number {
-    if (sortedActivity.length === 0) return 0;
-
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const toLocalDateStr = (d: Date) =>
-        `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const todayStr = toLocalDateStr(today);
-    const yesterdayDate = new Date(today);
-    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-    const yesterdayStr = toLocalDateStr(yesterdayDate);
-
-    const mostRecent = sortedActivity[0].date;
-    if (mostRecent !== todayStr && mostRecent !== yesterdayStr) {
-        return 0;
-    }
-
-    const activeDates = new Set(sortedActivity.map((a) => a.date));
-
-    let streak = 0;
-    const cursor = new Date(mostRecent + "T00:00:00");
-    while (true) {
-        const dateStr = toLocalDateStr(cursor);
-        if (!activeDates.has(dateStr)) break;
-        streak++;
-        cursor.setDate(cursor.getDate() - 1);
-    }
-
-    return streak;
 }

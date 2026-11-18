@@ -1,4 +1,5 @@
-import { localDateKey } from "../lib/date-keys";
+import { addLocalDays, localDateKey } from "../lib/date-keys";
+import { calculateCurrentStreak, calculateLongestStreak } from "../lib/statistics";
 import { DEFAULT_KNAP_TEMPLATE } from "../lib/knap-default-template";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -7,6 +8,7 @@ import { deferredJsonStorage, memoizePartialize } from "../lib/persist-storage";
 import { scheduleMutationSync } from "../lib/sync-orchestrator";
 import type {
     AppSettings,
+    DailyReadingActivity,
     ReaderSettings,
     ReadingStats,
     TtsSettings,
@@ -474,11 +476,35 @@ export const useSettingsStore = create<SettingsStore>()(
                 }
 
                 if (state?.stats?.dailyActivity && state.stats.dailyActivity.length > 0) {
-                    const cutoff = new Date();
-                    cutoff.setDate(cutoff.getDate() - 365);
+                    const activityMap = new Map<string, DailyReadingActivity>();
+                    for (const entry of state.stats.dailyActivity) {
+                        if (!entry || typeof entry.date !== "string") continue;
+                        const existing = activityMap.get(entry.date);
+                        if (existing) {
+                            activityMap.set(entry.date, {
+                                date: entry.date,
+                                minutes: existing.minutes + (entry.minutes || 0),
+                                booksRead: [...new Set([...existing.booksRead, ...(entry.booksRead || [])])],
+                            });
+                        } else {
+                            activityMap.set(entry.date, {
+                                date: entry.date,
+                                minutes: entry.minutes || 0,
+                                booksRead: Array.isArray(entry.booksRead) ? [...entry.booksRead] : [],
+                            });
+                        }
+                    }
+                    const cutoff = addLocalDays(new Date(), -365);
                     const cutoffStr = localDateKey(cutoff);
-                    state.stats.dailyActivity = state.stats.dailyActivity.filter(
-                        (d: { date: string }) => d.date >= cutoffStr,
+                    const cleanedActivity = [...activityMap.values()]
+                        .filter((d: { date: string }) => d.date >= cutoffStr)
+                        .sort((a, b) => a.date.localeCompare(b.date));
+
+                    state.stats.dailyActivity = cleanedActivity;
+                    state.stats.currentStreak = calculateCurrentStreak(cleanedActivity);
+                    state.stats.longestStreak = Math.max(
+                        state.stats.longestStreak || 0,
+                        calculateLongestStreak(cleanedActivity),
                     );
                 }
             },
