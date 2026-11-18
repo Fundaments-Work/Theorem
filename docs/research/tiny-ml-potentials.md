@@ -72,26 +72,7 @@ Theorem currently calculates "minutes left in chapter" and "total book reading t
 
 ---
 
-### 2.3 Guided View Comic & Manga Panel Boundary Segmenter (CBZ/CBR)
-* **Target Size:** ~400 KB – 800 KB
-* **Inference Latency:** < 25 ms per page
-* **Target Area:** `src-tauri/src/comic.rs` and `src/features/reader/components/ComicViewer.tsx`
-
-#### The Problem
-Reading graphic novels, comics, and manga on mobile devices or narrow window viewports requires constant manual pinch-to-zoom and dragging across pages.
-
-#### Model Architecture
-* **Algorithm:** Hybrid Computer Vision Gutter Detection + Micro-Convolutional Segmentation or Quantized MobileNet-SSD / Tiny-UNet (8-bit int8).
-* **Inputs:** Downsampled page image ($512 \times 512$ grayscale, 1 channel).
-* **Output:** Ordered list of panel bounding boxes `Vec<{ x: u16, y: u16, w: u16, h: u16, reading_order: u8 }>`.
-* **Execution Strategy:**
-  - Inferred via pure-Rust `tract-onnx` in a low-priority background thread upon opening a comic.
-  - Cached in SQLite `comic_panels` table.
-  - Reader UI enables "Guided Mode": tapping the right arrow or screen edge animates and zooms seamlessly to the next panel, following Western (L-to-R) or Manga (R-to-L) reading order.
-
----
-
-### 2.4 On-Device RSS Signal Scorer & Cross-Feed Story Deduplication
+### 2.3 On-Device RSS Signal Scorer & Cross-Feed Story Deduplication
 * **Target Size:** ~40 KB – 80 KB
 * **Inference Latency:** < 0.1 ms per article
 * **Target Area:** `src-tauri/src/rss/` and `src/features/feeds/Feeds.tsx`
@@ -116,15 +97,13 @@ Subscribers to multiple RSS feeds (e.g. Hacker News, Ars Technica, tech blogs) e
 | Runtime / Technique | Memory Overhead | Binary Impact | C/C++ Dep | Use Case in Theorem |
 |---------------------|-----------------|---------------|-----------|---------------------|
 | **Pure Safe Rust (Hand-rolled SIMD / Matrix math)** | ~0 KB extra | +15 KB | None | Genre Classifier, Reading Pace Regression |
-| **`tract` (Sonos ONNX/NNEF runner)** | ~1.5 MB heap | ~600 KB | None (Pure Rust) | Panel Segmentation |
 | **`smartcore` / `treelite`** | < 100 KB heap | ~80 KB | None | Decision Trees & Ensembles |
 | **MinHash / SimHash bitwise** | Zero allocation | +5 KB | None | RSS Deduplication |
 
 ---
 
-## 4. Next Steps & GitHub Action Items
+## 4. Active GitHub Action Items
 
-1. **Issue 1 (Library)**: Create issue for Zero-Cloud Genre Classification (`library`, `enhancement`, `help wanted`).
-2. **Issue 2 (Reader)**: Create issue for Adaptive Complexity-Aware Reading Pace Predictor (`reader`, `performance`, `enhancement`, `help wanted`).
-3. **Issue 3 (Comics / Mobile)**: Create issue for Guided View Comic Panel Detection (`reader`, `mobile`, `enhancement`, `help wanted`).
-4. **Issue 4 (RSS)**: Create issue for RSS MinHash Deduplication & Local Signal Ranking (`rss`, `enhancement`, `help wanted`).
+1. **[Issue #201](https://github.com/Fundaments-Work/Theorem/issues/201)**: Zero-Cloud Genre Classification (`library`, `enhancement`, `help wanted`).
+2. **[Issue #202](https://github.com/Fundaments-Work/Theorem/issues/202)**: Adaptive Complexity-Aware Reading Pace Predictor (`reader`, `performance`, `enhancement`, `help wanted`).
+3. **[Issue #204](https://github.com/Fundaments-Work/Theorem/issues/204)**: RSS MinHash Deduplication & Local Signal Ranking (`rss`, `enhancement`, `help wanted`).
