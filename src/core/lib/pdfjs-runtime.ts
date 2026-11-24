@@ -24,6 +24,7 @@ export const PDFJS_ASSET_OPTIONS = {
 let workerConfigured = false;
 let configuredPdfJsModulePromise: Promise<PdfJsModule> | null = null;
 let prewarmPromise: Promise<void> | null = null;
+let sharedWorker: InstanceType<PdfJsModule["PDFWorker"]> | null = null;
 
 export function configurePdfJsWorker(module: PdfJsWorkerConfigurableModule): void {
     if (workerConfigured && module.GlobalWorkerOptions.workerSrc === PDFJS_WORKER_URL) {
@@ -32,6 +33,15 @@ export function configurePdfJsWorker(module: PdfJsWorkerConfigurableModule): voi
 
     module.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
     workerConfigured = true;
+}
+
+export function getSharedPdfJsWorker(module: PdfJsModule): InstanceType<PdfJsModule["PDFWorker"]> | null {
+    configurePdfJsWorker(module);
+    if (typeof module.PDFWorker !== "function") return null;
+    if (!sharedWorker || (sharedWorker as { destroyed?: boolean }).destroyed) {
+        sharedWorker = new module.PDFWorker();
+    }
+    return sharedWorker;
 }
 
 export async function getConfiguredPdfJs(): Promise<PdfJsModule> {
@@ -48,9 +58,10 @@ export async function getConfiguredPdfJs(): Promise<PdfJsModule> {
 export function prewarmPdfJsRuntime(): Promise<void> {
     if (!prewarmPromise) {
         prewarmPromise = getConfiguredPdfJs()
-            .then(() => undefined)
+            .then((module) => {
+                getSharedPdfJsWorker(module);
+            })
             .catch(() => {
-                
                 prewarmPromise = null;
             });
     }

@@ -231,10 +231,16 @@ export async function renderPdfThumbnail(
     } catch {
         return null;
     } finally {
-        canvas.width = 0;
-        canvas.height = 0;
+        freeCanvas(canvas);
         release();
     }
+}
+
+/** Immediately zero out canvas buffer dimensions to release GPU bitmap memory. */
+export function freeCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+    if (!canvas) return;
+    canvas.width = 0;
+    canvas.height = 0;
 }
 
 export function getCanvasPixelRatio(

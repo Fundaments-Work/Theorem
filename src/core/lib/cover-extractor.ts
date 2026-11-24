@@ -1,7 +1,7 @@
 
 import type { BookFormat } from '../types';
 import { saveCoverImage, downsampleCoverImage } from './storage';
-import { getConfiguredPdfJs, PDFJS_ASSET_OPTIONS } from './pdfjs-runtime';
+import { getConfiguredPdfJs, getSharedPdfJsWorker, PDFJS_ASSET_OPTIONS } from './pdfjs-runtime';
 import { normalizeAuthor } from './utils';
 import { isMobile, isTauri } from './env';
 import { openWebBook } from './reader-runtime-bridge';
@@ -505,9 +505,11 @@ export async function extractMetadata(
                 return new Uint8Array(Array.from(rawPdfData));
             })();
 
+            const sharedWorker = getSharedPdfJsWorker(pdfjsLib);
             const loadingTask = pdfjsLib.getDocument({
                 ...PDFJS_ASSET_OPTIONS,
                 data: serializableData,
+                ...(sharedWorker ? { worker: sharedWorker } : {}),
             });
 
             const pdf = await withTimeout(loadingTask.promise, metadataTimeoutMs, 'loading PDF metadata');

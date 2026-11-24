@@ -13,7 +13,7 @@ import {
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { cn } from "../../../core/lib/utils";
 import { isTauri, isWebKitBrowserEngine } from "../../../core/lib/env";
-import { configurePdfJsWorker, PDFJS_ASSET_OPTIONS } from "../../../core/lib/pdfjs-runtime";
+import { configurePdfJsWorker, getSharedPdfJsWorker, PDFJS_ASSET_OPTIONS } from "../../../core/lib/pdfjs-runtime";
 import { isPlaceholderMetadataTitle } from "../../../core/lib/cover-extractor";
 import { pdfFileNameStem } from "./pdf-display-title";
 import * as pdfjsLib from "pdfjs-dist";
@@ -242,6 +242,7 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
         // Free a print job's page images when the reader closes.
         useEffect(() => clearPrintJob, []);
         const [pages, setPages] = useState<PDFPageProxy[]>([]);
+        const firstLoadedPage = useMemo(() => pages.length > 0 ? pages[0] : undefined, [pages]);
         const hasAppliedInitialViewStateRef = useRef(false);
         const initialPageRestoreTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
         const interactionIdleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -365,22 +366,32 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
         const rebuildPageLayout = useCallback(() => {
             const container = containerRef.current;
             if (!container) { pageLayoutRef.current = []; return; }
-            const pageNodes = container.querySelectorAll<HTMLElement>(".pdf-page-wrapper");
-            if (pageNodes.length === 0) { pageLayoutRef.current = []; return; }
-            const entries: PageLayoutEntry[] = [];
-            for (let i = 0; i < pageNodes.length; i++) {
-                const node = pageNodes[i];
-                const pageNumber = Number(node.dataset.pageNumber);
-                if (!Number.isFinite(pageNumber)) continue;
-                entries.push({ pageNumber, top: node.offsetTop, bottom: node.offsetTop + node.offsetHeight, left: node.offsetLeft, width: node.offsetWidth });
-            }
-            entries.sort((l, r) => l.pageNumber - r.pageNumber);
-            pageLayoutRef.current = entries;
+            const total = totalPagesRef.current;
+            const currentScale = scaleRef.current;
+            const mode = presentationModeRef.current;
 
-            // Synchronize pageTopsRef with true measured DOM positions
-            if (entries.length > 0) {
+            if (total <= 0) {
+                pageLayoutRef.current = [];
+                return;
+            }
+
+            const pageNodes = container.querySelectorAll<HTMLElement>(".pdf-page-wrapper");
+            // If few nodes are mounted (e.g. <= 8 in paged mode or small document), direct measurement is instant.
+            // For large document lists, sampling the first slots and computing mathematically
+            // eliminates massive layout thrashing (forced reflows across hundreds of DOM nodes).
+            if (pageNodes.length > 0 && pageNodes.length <= 8) {
+                const entries: PageLayoutEntry[] = [];
+                for (let i = 0; i < pageNodes.length; i++) {
+                    const node = pageNodes[i];
+                    const pageNumber = Number(node.dataset.pageNumber);
+                    if (!Number.isFinite(pageNumber)) continue;
+                    entries.push({ pageNumber, top: node.offsetTop, bottom: node.offsetTop + node.offsetHeight, left: node.offsetLeft, width: node.offsetWidth });
+                }
+                entries.sort((l, r) => l.pageNumber - r.pageNumber);
+                pageLayoutRef.current = entries;
+
                 const maxPage = entries[entries.length - 1].pageNumber;
-                const tops = new Float64Array(Math.max(totalPagesRef.current, maxPage));
+                const tops = new Float64Array(Math.max(total, maxPage));
                 for (let i = 0; i < entries.length; i++) {
                     const e = entries[i];
                     if (e.pageNumber - 1 < tops.length) {
@@ -388,8 +399,65 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
                     }
                 }
                 pageTopsRef.current = tops;
+                return;
             }
-        }, []);
+
+            const prefetched = prefetchedStructureRef.current;
+            const defWidthPt = prefetched?.default_width_pt ?? (firstLoadedPage ? firstLoadedPage.getViewport({ scale: 1 }).width / PDF_TO_CSS_UNITS : 612);
+            const defHeightPt = prefetched?.default_height_pt ?? (firstLoadedPage ? firstLoadedPage.getViewport({ scale: 1 }).height / PDF_TO_CSS_UNITS : 792);
+
+            const isSmall = container.clientWidth < 640;
+            const fallbackTopPad = isSmall ? 8 : 16;
+            const fallbackGap = isSmall ? 8 : 16;
+
+            const firstNode = pageNodes.length > 0 ? pageNodes[0] : null;
+            const secondNode = pageNodes.length > 1 ? pageNodes[1] : null;
+            const topPad = firstNode ? firstNode.offsetTop : fallbackTopPad;
+            const defaultH = Math.max(1, getCssDimension(defHeightPt * PDF_TO_CSS_UNITS * currentScale, isDesktopWebKit)) + 2;
+            const defaultW = Math.max(1, getCssDimension(defWidthPt * PDF_TO_CSS_UNITS * currentScale, isDesktopWebKit)) + 2;
+            const gap = (firstNode && secondNode && mode !== 'two-page')
+                ? Math.max(0, secondNode.offsetTop - (firstNode.offsetTop + firstNode.offsetHeight))
+                : (mode === 'two-page' ? (isSmall ? 12 : 24) : fallbackGap);
+
+            const entries: PageLayoutEntry[] = new Array(total);
+            const tops = new Float64Array(total);
+            const containerWidth = container.clientWidth;
+
+            if (mode === 'paged') {
+                const left = Math.max(0, (containerWidth - defaultW) / 2);
+                for (let i = 0; i < total; i++) {
+                    const pageNum = i + 1;
+                    entries[i] = { pageNumber: pageNum, top: 0, bottom: defaultH, left, width: defaultW };
+                    tops[i] = 0;
+                }
+            } else if (mode === 'two-page') {
+                const spreadGap = isSmall ? 8 : 16;
+                const halfW = containerWidth / 2;
+                for (let i = 0; i < total; i++) {
+                    const pageNum = i + 1;
+                    const spreadIndex = Math.floor(pageNum / 2);
+                    const isLeft = pageNum % 2 === 0;
+                    const top = topPad + spreadIndex * (defaultH + gap);
+                    const left = isLeft
+                        ? Math.max(0, halfW - spreadGap / 2 - defaultW)
+                        : Math.max(0, halfW + spreadGap / 2);
+                    entries[i] = { pageNumber: pageNum, top, bottom: top + defaultH, left, width: defaultW };
+                    tops[i] = top;
+                }
+            } else {
+                let currentY = topPad;
+                const left = Math.max(0, (containerWidth - defaultW) / 2);
+                for (let i = 0; i < total; i++) {
+                    const pageNum = i + 1;
+                    entries[i] = { pageNumber: pageNum, top: currentY, bottom: currentY + defaultH, left, width: defaultW };
+                    tops[i] = currentY;
+                    currentY += defaultH + gap;
+                }
+            }
+
+            pageLayoutRef.current = entries;
+            pageTopsRef.current = tops;
+        }, [isDesktopWebKit, firstLoadedPage]);
 
         const scrollToPage = useCallback((targetPage: number, behavior: ScrollBehavior = "smooth"): boolean => {
             if (presentationModeRef.current === 'paged') {
@@ -891,7 +959,11 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
                     // `Title` that is just the file name echoed back.
                     const sourceFilenameStem = pdfFileNameStem(sourceFilename || pathDerivedName);
                     const infoCacheKey = buildPdfInfoCacheKey(pdfPath, originalFilename, dataByteLength);
-                    const commonPdfOptions = PDFJS_ASSET_OPTIONS;
+                    const sharedWorker = getSharedPdfJsWorker(pdfjsLib);
+                    const commonPdfOptions = {
+                        ...PDFJS_ASSET_OPTIONS,
+                        ...(sharedWorker ? { worker: sharedWorker } : {}),
+                    };
                     const preferredRangeChunkSize = getPreferredPdfRangeChunkSize();
 
                     let pdf: PDFDocumentProxy;
@@ -1516,7 +1588,6 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
             };
         }, [navigateToPage]);
 
-        const firstLoadedPage = useMemo(() => pages.length > 0 ? pages[0] : undefined, [pages]);
         const getRenderPriority = useCallback((pageNumber: number) => Math.abs(pageNumber - currentPageRef.current), []);
 
         useEffect(() => {

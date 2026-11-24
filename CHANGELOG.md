@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Features & Enhancements
 
+- **PDF rendering smoothness & worker lifecycle** — Preserved text-layer spans across zoom changes using CSS `--total-scale-factor` scaling without tearing down DOM nodes or dropping selections, analytically computed continuous page layouts to eliminate synchronous DOM reflows and layout thrashing, and persisted a shared `PDFWorker` singleton across document opens and cover extractions.
+
 - **Remove from Shelf context menu** — Surface a "Remove from this Shelf" option in the book context menu when viewing books inside a collection shelf.
 
 - **Recoverable native Library imports** — Show app-wide file and byte/stage progress, keep the queue running while reading, and offer explicit recovery after an interrupted process. Android uses persistent document access and a cancellable foreground import service; completed books keep their metadata and reading progress.

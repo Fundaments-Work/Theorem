@@ -8,6 +8,7 @@ import {
     applySearchHighlights,
     calibrateWebKitTextLayerWidth,
     clearSearchHighlights,
+    freeCanvas,
     getCanvasPixelRatio,
     getCanvasSizing,
     getCssDimension,
@@ -125,7 +126,7 @@ export const PageCanvas = memo(function PageCanvas({
             textLayerKeyRef.current = "";
         }
         if (canvas && hasRenderedCanvasRef.current) {
-            canvas.width = 0; canvas.height = 0;
+            freeCanvas(canvas);
         }
         hasRenderedCanvasRef.current = false;
         canvasGeometryKeyRef.current = "";
@@ -149,10 +150,7 @@ export const PageCanvas = memo(function PageCanvas({
         renderTaskRef.current = null;
         try { textLayerInstanceRef.current?.cancel(); } catch {}
         textLayerInstanceRef.current = null;
-        if (canvasRef.current) {
-            canvasRef.current.width = 0;
-            canvasRef.current.height = 0;
-        }
+        freeCanvas(canvasRef.current);
         page.cleanup();
     }, [page]);
 
@@ -229,7 +227,7 @@ export const PageCanvas = memo(function PageCanvas({
                 });
                 renderTaskRef.current = renderTask;
                 await renderTask.promise;
-                if (cancelled) { offscreen.width = 0; offscreen.height = 0; return; }
+                if (cancelled) { freeCanvas(offscreen); return; }
 
                 const visible = canvasRef.current;
                 offscreen.className = PAGE_CANVAS_CLASS;
@@ -242,8 +240,7 @@ export const PageCanvas = memo(function PageCanvas({
                 }
                 canvasRef.current = offscreen;
                 if (visible && visible !== offscreen) {
-                    visible.width = 0;
-                    visible.height = 0;
+                    freeCanvas(visible);
                 }
 
                 hasRenderedCanvasRef.current = true;
@@ -269,19 +266,25 @@ export const PageCanvas = memo(function PageCanvas({
         };
     }, [page, scale, rotation, shouldRender, preferSharpCanvas, snapCssToPixels, qualityEpoch]);
 
+    const scaleRef = useRef(scale);
+    scaleRef.current = scale;
+
     // ── Text layer ───────────────────────────────────────────────────────
     const textLayerActive = enableTextLayer && shouldRender;
     useEffect(() => {
         const textLayerDiv = textLayerRef.current;
         if (!textLayerDiv || !textLayerActive) return;
-        const layerKey = `${page.pageNumber}:${scale.toFixed(4)}:${rotation}`;
+        // Text layer scales via CSS (--total-scale-factor) without being torn down on zoom,
+        // mirroring Manang / PDF.js viewer architecture.
+        const layerKey = `${page.pageNumber}:${rotation}`;
         if (textLayerKeyRef.current === layerKey && textLayerDiv.childElementCount > 0) return;
         let cancelled = false;
 
         const buildTextLayer = async () => {
             try { textLayerInstanceRef.current?.cancel(); } catch { }
             textLayerInstanceRef.current = null;
-            const viewport = page.getViewport({ scale: scale * PDF_TO_CSS_UNITS, rotation: viewRotation(page, rotation) });
+            const currentScale = scaleRef.current;
+            const viewport = page.getViewport({ scale: currentScale * PDF_TO_CSS_UNITS, rotation: viewRotation(page, rotation) });
             containerRef.current?.style.setProperty("--scale-factor", `${viewport.scale}`);
             containerRef.current?.style.setProperty("--total-scale-factor", `${viewport.scale}`);
 
@@ -348,7 +351,7 @@ export const PageCanvas = memo(function PageCanvas({
             cancelled = true;
             try { textLayerInstanceRef.current?.cancel(); } catch { }
         };
-    }, [page, scale, rotation, textLayerActive]);
+    }, [page, rotation, textLayerActive]);
 
     // Leaving the text-layer window drops the layer, unless it holds the
     // user's selection: scrolling must never wipe what they selected.

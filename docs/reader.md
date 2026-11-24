@@ -70,19 +70,21 @@ Reader.tsx
                  └─ Annotation layer (highlights, drawings)
 ```
 
-PDF.js is loaded on demand when the first PDF opens (only the reader chunk is prewarmed at idle; `prewarmPdfJsRuntime()` is still available but not called at startup). To prevent memory bloat on large documents:
-1. **Thread Worker Lifecycle**: `PDFDocumentLoadingTask` worker instance is retained and explicitly destroyed via `loadingTask.destroy()` on reader unmount and book change.
-2. **On-Demand Page Streaming**: `disableAutoFetch: true` and `disableStream: true` ensure the worker only fetches byte ranges for visible pages.
-3. **GPU Canvas Backing Store Reclamation**: When a page leaves the viewport window, `canvas.width = 0; canvas.height = 0;` runs after the inactive-release delay, freeing GPU framebuffer memory in Skia/Direct2D/Metal.
-4. **Bounded Offscreen Page Cache**: rendered pages kept for instant scroll-back are capped at 4 pages / 12M canvas pixels (~48 MB) on desktop and 3 pages / 8M pixels (~32 MB) on Android; the cache is cleared on unmount.
-5. **Operator List Garbage Collection**: `page.cleanup()` is invoked on non-visible page proxies to release deserialized vector operators and image bitmaps.
-6. **Presentation Modes**:
+PDF.js is loaded on demand when the first PDF opens (only the reader chunk is prewarmed at idle; `prewarmPdfJsRuntime()` is still available and reuses a shared `PDFWorker` singleton). To optimize rendering smoothness and prevent memory bloat on large documents:
+1. **Thread Worker Lifecycle**: `PDFWorker` is maintained as a persistent singleton (`getSharedPdfJsWorker`), eliminating the ~200 ms script re-parse cost across document opens and cover extractions.
+2. **Text Layer Zoom Stability**: Text layers follow `--total-scale-factor` via CSS, preserving selectable text and DOM nodes across zoom operations without teardown or selection loss; only the visible canvas redraws sharp after zooming settles.
+3. **Pure Arithmetic Page Layout**: Continuous page layout is computed analytically without querying DOM node offsets (`offsetTop`/`offsetHeight`), eliminating forced synchronous layout thrashing on documents with hundreds of pages.
+4. **On-Demand Page Streaming**: `disableAutoFetch: true` and `disableStream: true` ensure the worker only fetches byte ranges for visible pages.
+5. **GPU Canvas Backing Store Reclamation**: When a page leaves the viewport window, `freeCanvas` zeroes canvas dimensions (`width = 0; height = 0`), immediately freeing GPU framebuffer memory in Skia/Direct2D/Metal.
+6. **Bounded Offscreen Page Cache**: rendered pages kept for instant scroll-back are capped at 4 pages / 12M canvas pixels (~48 MB) on desktop and 3 pages / 8M pixels (~32 MB) on Android; the cache is cleared on unmount.
+7. **Operator List Garbage Collection**: `page.cleanup()` is invoked on non-visible page proxies to release deserialized vector operators and image bitmaps.
+8. **Presentation Modes**:
    - **Continuous (`scroll`)**: Virtualized DOM window with automatic layout measurement and smooth anchor restoration.
    - **Single Page (`paged`)**: Auto-fits page to screen (`page-fit`), centers using `m-auto` layout to prevent flex data-loss clipping, and keeps a ±2-page window pre-loaded for 0ms instant page turns.
-7. **Settings Persistence**: Zoom level, zoom mode, and presentation mode are saved per-book in `PdfViewState` within SQLite.
-8. **Canvas Theme Filters**: Dark mode (`.pdf-theme-dark` with CSS invert and hue rotation) and Sepia mode (`.pdf-theme-sepia` with warm tint) apply seamless eye-comfort filters to fixed-layout PDF canvases without re-rasterizing vector layers.
-9. **Logical Page Labels**: PDF.js `getPageLabels()` extracts publisher-defined roman numerals or appendix numbering (e.g. `iv (4 / 120)`). Labels are displayed in floating pills, formatted in titlebars, and resolved directly in page jump inputs (`goTo(target)`).
-10. **Rich Metadata**: Extracts PDF `creator`, `producer`, `pdfVersion`, and physical `pageSize` dimensions in the book info popover.
+9. **Settings Persistence**: Zoom level, zoom mode, and presentation mode are saved per-book in `PdfViewState` within SQLite.
+10. **Canvas Theme Filters**: Dark mode (`.pdf-theme-dark` with CSS invert and hue rotation) and Sepia mode (`.pdf-theme-sepia` with warm tint) apply seamless eye-comfort filters to fixed-layout PDF canvases without re-rasterizing vector layers.
+11. **Logical Page Labels**: PDF.js `getPageLabels()` extracts publisher-defined roman numerals or appendix numbering (e.g. `iv (4 / 120)`). Labels are displayed in floating pills, formatted in titlebars, and resolved directly in page jump inputs (`goTo(target)`).
+12. **Rich Metadata**: Extracts PDF `creator`, `producer`, `pdfVersion`, and physical `pageSize` dimensions in the book info popover.
 
 ## Annotations & O(1) Indexing
 
