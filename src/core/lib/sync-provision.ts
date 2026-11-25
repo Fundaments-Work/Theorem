@@ -80,7 +80,31 @@ async function settleDeletedElsewhere(
     return 0;
 }
 
-/** Entries per IPC call when provisioning (a large library goes in parts). */
+/** Serializes a book for sync entries with all device-local paths stripped. */
+export function serializeBookForSync(book: Book): string {
+    const { filePath: _f, storagePath: _s, coverPath, locations: _l, audioTrack, ...stripped } = book;
+    let safeAudioTrack: Omit<NonNullable<Book["audioTrack"]>, "filePath"> | undefined;
+    if (audioTrack) {
+        const { filePath: _af, ...rest } = audioTrack;
+        safeAudioTrack = rest;
+    }
+    const inlineCover = coverPathForBookEntry(coverPath);
+    return JSON.stringify({
+        ...stripped,
+        ...(safeAudioTrack ? { audioTrack: safeAudioTrack } : {}),
+        ...(book.blobHash ? { blobHash: book.blobHash } : {}),
+        ...(book.coverBlobHash ? { coverBlobHash: book.coverBlobHash } : {}),
+        ...(inlineCover ? { coverPath: inlineCover } : {}),
+    });
+}
+
+function combinedTombstones(
+    libraryTombstones: DeletionTombstone[],
+    rssTombstones: DeletionTombstone[] | undefined,
+): DeletionTombstone[] {
+    if (!rssTombstones || rssTombstones.length === 0) return libraryTombstones;
+    return [...libraryTombstones, ...rssTombstones];
+}
 const PROVISION_BATCH = 400;
 
 /** The book an `anno:{bookId}:{annotationId}` key belongs to; null for other keys. */
@@ -159,16 +183,6 @@ export async function provisionToIrohDocs(): Promise<boolean> {
         syncRuntime.lastProvisionFingerprint = peerSet;
         syncRuntime.forceReProvision = false;
 
-        const serializeBook = (book: typeof lib.books[number]) => {
-            const { filePath: _f, storagePath: _s, coverPath, locations: _l, ...stripped } = book;
-            return JSON.stringify({
-                ...stripped,
-                ...(book.blobHash ? { blobHash: book.blobHash } : {}),
-                ...(book.coverBlobHash ? { coverBlobHash: book.coverBlobHash } : {}),
-                ...(coverPathForBookEntry(coverPath) ? { coverPath: coverPathForBookEntry(coverPath) } : {}),
-            });
-        };
-
         // Every item is its own entry, and only what changed since the last
         // provisioning is sent (Rust also skips a value equal to the one this
         // device already wrote). `marker` is what the cache compares.
@@ -179,7 +193,7 @@ export async function provisionToIrohDocs(): Promise<boolean> {
 
         for (const book of lib.books) {
             try {
-                queue(`book:${book.id}`, serializeBook(book));
+                queue(`book:${book.id}`, serializeBookForSync(book));
             } catch (e) {
                 console.error(`[sync] Failed to provision book ${book.id} (${book.title || "unknown"}): ${e}`);
             }
@@ -197,10 +211,11 @@ export async function provisionToIrohDocs(): Promise<boolean> {
                 // A missing cover must not fail provisioning.
             }
         }
+        const allTombstones = combinedTombstones(lib.deletionTombstones, rss.deletionTombstones);
         // Book by book: Rust writes a book's annotations as one entry.
         for (const a of annotationsByBook(lib.annotations)) queue(annotationEntryKey(a), JSON.stringify(a));
         for (const c of lib.collections) queue(`collection:${c.id}`, JSON.stringify(c));
-        for (const t of lib.deletionTombstones) queue(tombstoneEntryKey(t), JSON.stringify(t));
+        for (const t of allTombstones) queue(tombstoneEntryKey(t), JSON.stringify(t));
         for (const v of vocab.vocabularyTerms) queue(VOCAB_KEY_PREFIX + v.id, JSON.stringify(v));
         for (const f of rss.feeds) queue(RSS_FEED_KEY_PREFIX + f.id, JSON.stringify(f));
         for (const a of rss.articles) queue(RSS_ARTICLE_KEY_PREFIX + a.id, JSON.stringify(a));
@@ -213,7 +228,7 @@ export async function provisionToIrohDocs(): Promise<boolean> {
         if (syncRuntime.legacyPeers) {
             queue("annotations", JSON.stringify(lib.annotations));
             queue("collections", JSON.stringify(lib.collections));
-            queue("deletion_tombstones", JSON.stringify(lib.deletionTombstones));
+            queue("deletion_tombstones", JSON.stringify(allTombstones));
             queue("vocabulary", JSON.stringify(vocab.vocabularyTerms));
             queue("rss_feeds", JSON.stringify(rss.feeds));
             queue("rss_articles", JSON.stringify(rss.articles));
@@ -296,16 +311,7 @@ export function subscribeZustandToIrohDocs(): () => void {
     let prevAnnotations = useLibraryStore.getState().annotations;
     let prevCollections = useLibraryStore.getState().collections;
     let prevTombstones = useLibraryStore.getState().deletionTombstones;
-
-    const serializeBook = (book: ReturnType<typeof useLibraryStore.getState>["books"][number]) => {
-        const { filePath: _f, storagePath: _s, coverPath, locations: _l, ...stripped } = book;
-        return JSON.stringify({
-            ...stripped,
-            ...(book.blobHash ? { blobHash: book.blobHash } : {}),
-            ...(book.coverBlobHash ? { coverBlobHash: book.coverBlobHash } : {}),
-            ...(coverPathForBookEntry(coverPath) ? { coverPath: coverPathForBookEntry(coverPath) } : {}),
-        });
-    };
+    let prevRssTombstones = useRssStore.getState().deletionTombstones;
 
     // Persistent identity indexes: id -> { ref, serialized }. Zustand
     // immutable updates preserve object identity for untouched entities,
@@ -353,7 +359,7 @@ export function subscribeZustandToIrohDocs(): () => void {
                         }).catch((error) => warnMergeFailure("cover", error));
                     });
                 }
-                const serialized = serializeBook(book);
+                const serialized = serializeBookForSync(book);
                 if (!entry || entry.serialized !== serialized) {
                     bookIndex.set(book.id, { ref: book, serialized });
                     if (!fromPeer) {
@@ -452,8 +458,9 @@ export function subscribeZustandToIrohDocs(): () => void {
                     scheduleDocsWrite(key, () => void writeOwnEntry(key, value));
                 }
                 if (syncRuntime.legacyPeers) {
+                    const allTombstones = combinedTombstones(state.deletionTombstones, prevRssTombstones);
                     scheduleDocsWrite("deletion_tombstones", () =>
-                        void writeOwnEntry("deletion_tombstones", JSON.stringify(state.deletionTombstones)));
+                        void writeOwnEntry("deletion_tombstones", JSON.stringify(allTombstones)));
                 }
             }
         }
@@ -546,6 +553,23 @@ export function subscribeZustandToIrohDocs(): () => void {
                     scheduleDocsWrite("rss_articles", () => void writeOwnEntry("rss_articles", JSON.stringify(articles)));
                 }
                 for (const id of articleIndex.keys()) if (!seenIds.has(id)) articleIndex.delete(id);
+            }
+        }
+        if (state.deletionTombstones !== prevRssTombstones) {
+            const before = new Set((prevRssTombstones ?? []).map(tombstoneEntryKey));
+            prevRssTombstones = state.deletionTombstones;
+            if (!fromPeer && state.deletionTombstones) {
+                for (const t of state.deletionTombstones) {
+                    const key = tombstoneEntryKey(t);
+                    if (before.has(key)) continue;
+                    const value = JSON.stringify(t);
+                    scheduleDocsWrite(key, () => void writeOwnEntry(key, value));
+                }
+                if (syncRuntime.legacyPeers) {
+                    const allTombstones = combinedTombstones(useLibraryStore.getState().deletionTombstones, state.deletionTombstones);
+                    scheduleDocsWrite("deletion_tombstones", () =>
+                        void writeOwnEntry("deletion_tombstones", JSON.stringify(allTombstones)));
+                }
             }
         }
     }));

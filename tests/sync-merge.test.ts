@@ -1318,3 +1318,68 @@ describe("mergeRssArticles content", () => {
         expect(result[0].content?.length).toBe(60000);
     });
 });
+
+describe("mergeBooks audioTrack & blobHash invariants", () => {
+    it("drops peer audioTrack on remote books without local audio and preserves local audioTrack.filePath on merge", () => {
+        const localWithAudio: Book = {
+            ...makeBook({ id: "b-local", title: "Local" }),
+            audioTrack: {
+                filePath: "/local/audio/book.m4b",
+                format: "m4b",
+                durationSec: 3600,
+                currentPositionSec: 120,
+                playbackSpeed: 1,
+                chapters: [],
+                lastListenedAt: "2026-11-01T10:00:00Z",
+            },
+        };
+        const incomingNew: Book = {
+            ...makeBook({ id: "b-remote-only", title: "Remote" }),
+            audioTrack: {
+                filePath: "/peer/secret/book.m4b",
+                format: "m4b",
+                durationSec: 1200,
+                currentPositionSec: 600,
+                playbackSpeed: 1.25,
+                chapters: [],
+                lastListenedAt: "2026-11-02T10:00:00Z",
+            },
+        };
+        const incomingProgress: Book = {
+            ...makeBook({ id: "b-local", title: "Local" }),
+            audioTrack: {
+                filePath: "/peer/leaked/book.m4b",
+                format: "m4b",
+                durationSec: 3600,
+                currentPositionSec: 900,
+                playbackSpeed: 1.5,
+                chapters: [],
+                lastListenedAt: "2026-11-03T10:00:00Z",
+            },
+        };
+
+        const merged = mergeBooks([incomingNew, incomingProgress], [localWithAudio]);
+        const remote = merged.find((b) => b.id === "b-remote-only")!;
+        const local = merged.find((b) => b.id === "b-local")!;
+        expect(remote.audioTrack).toBeUndefined();
+        expect(local.audioTrack?.filePath).toBe("/local/audio/book.m4b");
+        expect(local.audioTrack?.currentPositionSec).toBe(900);
+        expect(local.audioTrack?.playbackSpeed).toBe(1.5);
+    });
+
+    it("does not let an older peer overwrite a newer local blobHash after rewrite", () => {
+        const localEdited: Book = {
+            ...makeBook({ id: "b1", title: "Book 1" }),
+            blobHash: "new-rewritten-sha256",
+            metadataUpdatedAt: "2026-11-10T12:00:00Z",
+        };
+        const olderPeer: Book = {
+            ...makeBook({ id: "b1", title: "Book 1" }),
+            blobHash: "old-stale-sha256",
+            metadataUpdatedAt: "2026-11-01T12:00:00Z",
+        };
+
+        const merged = mergeBooks([olderPeer], [localEdited]);
+        expect(merged[0].blobHash).toBe("new-rewritten-sha256");
+    });
+});

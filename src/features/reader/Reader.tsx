@@ -276,7 +276,7 @@ const BookReaderPage = memo(function BookReaderPage() {
             : undefined,
         [currentBook?.filePath, currentBook?.format],
     );
-    const audioTrack = currentBook?.audioTrack;
+    const audioTrack = currentBook?.audioTrack?.filePath ? currentBook.audioTrack : undefined;
     // A book's own synced narration replaces generated speech. An audiobook the
     // user attached on purpose still wins over it.
     const [isBookReady, setIsBookReady] = useState(false);
@@ -2117,7 +2117,7 @@ const BookReaderPage = memo(function BookReaderPage() {
                         />
                     )}
 
-                    {immersionMode && audioTrack && (
+                    {immersionMode && currentBook && audioTrack && (
                         <AudiobookBar
                             key={currentBook.id}
                             bookId={currentBook.id}

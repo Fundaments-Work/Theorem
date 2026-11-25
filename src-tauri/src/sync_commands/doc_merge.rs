@@ -832,6 +832,11 @@ pub(super) fn combine_book_versions(values: &[(u64, String)], newest: String) ->
                     object.remove(*key);
                 }
             }
+            if field == "metadataUpdatedAt" {
+                if let Some(blob_hash) = winner.get("blobHash") {
+                    object.insert("blobHash".into(), blob_hash.clone());
+                }
+            }
         }
     }
     if merged == original {

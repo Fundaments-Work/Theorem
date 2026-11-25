@@ -427,3 +427,41 @@ describe("edits carry the version they were made on", () => {
         expect(new Date(second.baseUpdatedAt!).getTime()).toBe(new Date(first.updatedAt!).getTime());
     });
 });
+
+describe("device-local stripping and RSS tombstones on provision", () => {
+    it("strips audioTrack.filePath and provisions RSS deletion tombstones", async () => {
+        stores.useLibraryStore.setState({
+            books: [
+                book("b-audio", {
+                    audioTrack: {
+                        filePath: "/home/alice/audiobooks/b.m4b",
+                        format: "m4b",
+                        durationSec: 1800,
+                        currentPositionSec: 450,
+                        playbackSpeed: 1,
+                        chapters: [],
+                    },
+                }),
+            ],
+        });
+        stores.useRssStore.setState({
+            deletionTombstones: [
+                { entityId: "feed-gone", entityType: "feed", deletedAt: "2026-11-10T00:00:00Z" },
+            ],
+        });
+
+        await orch.provisionToIrohDocs();
+
+        const entries = Object.fromEntries(docsWrites.map((w) => [w.key, w.value]));
+        const sentBook = JSON.parse(entries["book:b-audio"]);
+        expect(sentBook.filePath).toBeUndefined();
+        expect(sentBook.storagePath).toBeUndefined();
+        expect(sentBook.audioTrack).toBeDefined();
+        expect(sentBook.audioTrack.filePath).toBeUndefined();
+        expect(sentBook.audioTrack.currentPositionSec).toBe(450);
+
+        const sentRssTomb = JSON.parse(entries["tomb:feed:feed-gone"]);
+        expect(sentRssTomb.entityId).toBe("feed-gone");
+        expect(sentRssTomb.entityType).toBe("feed");
+    });
+});

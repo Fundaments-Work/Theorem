@@ -340,7 +340,12 @@ pub(super) async fn docs_retain_own_entries(
                 continue;
             }
             match doc.del(snapshot.author, key.clone().into_bytes()).await {
-                Ok(n) => removed += n,
+                Ok(n) => {
+                    removed += n;
+                    if n > 0 {
+                        snapshot.own_deletions.record(&doc, key).await;
+                    }
+                }
                 Err(e) => log::warn!("[iroh-sync] could not remove {key}: {e}"),
             }
         }

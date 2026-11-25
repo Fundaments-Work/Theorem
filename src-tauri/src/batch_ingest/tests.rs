@@ -510,6 +510,10 @@ fn every_file_is_imported_or_reported_with_a_reason() {
                 book.content_hash.as_deref(),
                 compute_file_sha256(Path::new(&**path)).as_deref()
             );
+            assert_eq!(
+                book.blob_hash.as_deref(),
+                compute_file_sha256(Path::new(storage)).as_deref()
+            );
             assert_eq!(book.file_size, std::fs::metadata(&**path).unwrap().len());
             stored.push(format!("{}.book", book.id));
             if **path == *fb2zip {

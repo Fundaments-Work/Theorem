@@ -276,6 +276,7 @@ export interface SyncMergeResult {
     booksCount: number;
     annotationsCount: number;
     updatedBooks: string[];
+    remappedBookIds?: string[];
     deletedBooks: string[];
     updatedAnnotations: string[];
     deletedAnnotations: string[];

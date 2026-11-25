@@ -568,6 +568,7 @@ export async function createBookEntryFromFile(file: File): Promise<Book | null> 
     const fileSize = file.size;
     let storagePath: string;
     let contentHash: string | undefined;
+    let blobHash: string | undefined;
     let finalFormat = format;
     let nativeResult: ImportedBinary | undefined;
     if (isTauri()) {
@@ -575,10 +576,12 @@ export async function createBookEntryFromFile(file: File): Promise<Book | null> 
         nativeResult = result;
         storagePath = result.storagePath;
         contentHash = result.contentHash;
+        blobHash = result.blobHash ?? result.contentHash;
         finalFormat = result.format;
     } else {
         const buffer = await file.arrayBuffer();
         contentHash = await computeContentHash(buffer);
+        blobHash = contentHash;
         storagePath = await saveBookData(id, buffer);
     }
 
@@ -593,6 +596,7 @@ export async function createBookEntryFromFile(file: File): Promise<Book | null> 
         storagePath,
         format: finalFormat,
         contentHash,
+        ...(blobHash ? { blobHash } : {}),
         fileSize,
         addedAt: new Date(),
         progress: 0,
@@ -731,7 +735,8 @@ async function createBookEntryAt(
         return {
             id, title: metadata.title, author: metadata.author || '',
             filePath: normalizedFilePath, storagePath: result.storagePath,
-            format: result.format, contentHash: result.contentHash, fileSize,
+            format: result.format, contentHash: result.contentHash,
+            blobHash: result.blobHash ?? result.contentHash, fileSize,
             addedAt: new Date(), progress: 0, isFavorite: false, tags: [],
             readingTime: 0, coverExtractionDone: !INSTANT_IMPORT_MODE,
             ...(await nativeComicMetadata(result, metadata.title, metadata.author || "", id)),
@@ -811,6 +816,7 @@ function nativeRecordToBook(raw: Record<string, any>): Book {
         storagePath: raw.storagePath,
         format: raw.format as BookFormat,
         contentHash: raw.contentHash,
+        ...(raw.blobHash ? { blobHash: raw.blobHash } : {}),
         coverPath: raw.coverPath,
         coverExtractionDone: raw.coverExtractionDone ?? true,
         description: raw.description,

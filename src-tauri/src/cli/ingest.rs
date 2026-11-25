@@ -176,21 +176,25 @@ fn ingest_file(
     }
     let id = uuid::Uuid::new_v4().to_string();
     let dest_path = cache_dir.join(format!("{id}.book"));
-    let format = if ext == "cbr" {
+    let (format, blob_hash) = if ext == "cbr" {
         match crate::cbr::convert_cbr_to_cbz_file(path, &dest_path) {
-            Ok(()) => "cbz".to_string(),
+            Ok(()) => {
+                let bh = crate::batch_ingest::compute_file_sha256(&dest_path)
+                    .unwrap_or_else(|| content_hash.clone());
+                ("cbz".to_string(), bh)
+            }
             // As the app does: keep the original archive when it cannot be
             // converted.
             Err(_) => {
                 std::fs::copy(path, &dest_path)
                     .map_err(|e| format!("cannot copy the file into the library: {e}"))?;
-                ext
+                (ext, content_hash.clone())
             }
         }
     } else {
         std::fs::copy(path, &dest_path)
             .map_err(|e| format!("cannot copy the file into the library: {e}"))?;
-        ext
+        (ext, content_hash.clone())
     };
 
     Ok(Ingested::Added(Box::new(
@@ -202,6 +206,7 @@ fn ingest_file(
             storage_path: Some(dest_path.to_string_lossy().into_owned().into_boxed_str()),
             format: format.into_boxed_str(),
             content_hash: Some(content_hash.into_boxed_str()),
+            blob_hash: Some(blob_hash.into_boxed_str()),
             cover_extraction_done: metadata.cover_data_url.is_some(),
             cover_path: metadata.cover_data_url.map(String::into_boxed_str),
             description: metadata.description.map(String::into_boxed_str),
@@ -244,6 +249,10 @@ fn book_record_json(record: &crate::batch_ingest::NativeBookRecord) -> serde_jso
         "tags": [],
     });
     let optional = [
+        (
+            "blobHash",
+            record.blob_hash.as_deref().map(serde_json::Value::from),
+        ),
         (
             "description",
             record.description.as_deref().map(serde_json::Value::from),

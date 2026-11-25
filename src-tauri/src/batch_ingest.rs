@@ -28,6 +28,8 @@ pub struct NativeBookRecord {
     pub format: Box<str>,
     #[serde(rename = "contentHash", skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<Box<str>>,
+    #[serde(rename = "blobHash", skip_serializing_if = "Option::is_none")]
+    pub blob_hash: Option<Box<str>>,
     #[serde(rename = "coverPath", skip_serializing_if = "Option::is_none")]
     pub cover_path: Option<Box<str>>,
     #[serde(rename = "coverExtractionDone")]
@@ -515,7 +517,7 @@ fn ingest_one_with_id(
     let id = book_id.to_owned();
     let part = batch.cache_dir.join(format!("{id}.part"));
     let dest = batch.cache_dir.join(format!("{id}.book"));
-    let written = (|| -> Result<(String, String), FileError> {
+    let written = (|| -> Result<(String, String, String), FileError> {
         let final_format = if format == "cbr" {
             if batch.cancel.load(Ordering::Relaxed) {
                 return Err(FileError::Cancelled);
@@ -552,12 +554,15 @@ fn ingest_one_with_id(
         }
         std::fs::rename(&part, &dest)
             .map_err(|e| format!("Could not save the book: {}", describe_io(&e)))?;
-        Ok((
-            content_hash.clone().unwrap_or_default(),
-            final_format.to_string(),
-        ))
+        let raw_hash = content_hash.clone().unwrap_or_default();
+        let blob_hash = if format == "cbr" && final_format == "cbz" {
+            compute_file_sha256(&dest).unwrap_or_else(|| raw_hash.clone())
+        } else {
+            raw_hash.clone()
+        };
+        Ok((raw_hash, blob_hash, final_format.to_string()))
     })();
-    let (content_hash, final_format) = match written {
+    let (content_hash, blob_hash, final_format) = match written {
         Ok(done) => done,
         Err(error) => {
             let _ = std::fs::remove_file(&part);
@@ -577,6 +582,7 @@ fn ingest_one_with_id(
             storage_path: Some(dest.to_string_lossy().into_owned().into_boxed_str()),
             format: final_format.into_boxed_str(),
             content_hash: Some(content_hash.into_boxed_str()),
+            blob_hash: Some(blob_hash.into_boxed_str()),
             cover_path: metadata.cover_data_url.map(String::into_boxed_str),
             cover_extraction_done,
             description: metadata.description.map(String::into_boxed_str),

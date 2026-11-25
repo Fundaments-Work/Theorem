@@ -6,6 +6,7 @@ use tauri::AppHandle;
 pub struct ImportedBinary {
     storage_path: String,
     content_hash: String,
+    blob_hash: String,
     format: String,
     metadata: Option<crate::batch_ingest::ParsedMetadata>,
 }
@@ -39,13 +40,15 @@ pub fn finish_book_import(
         }
         let content_hash = crate::batch_ingest::compute_file_sha256(&source)
             .ok_or_else(|| "Failed to hash imported book".to_string())?;
-        let final_format = if format == "cbr" {
+        let (final_format, blob_hash) = if format == "cbr" {
             crate::cbr::convert_cbr_to_cbz_file(&source, &converted)?;
             std::fs::rename(&converted, &destination).map_err(|e| e.to_string())?;
-            "cbz".to_string()
+            let blob_hash = crate::batch_ingest::compute_file_sha256(&destination)
+                .ok_or_else(|| "Failed to hash converted book".to_string())?;
+            ("cbz".to_string(), blob_hash)
         } else {
             std::fs::rename(&source, &destination).map_err(|e| e.to_string())?;
-            format
+            (format, content_hash.clone())
         };
         let metadata = if final_format == "cbz" {
             let mut metadata = crate::batch_ingest::parse_cbz_native(&destination)?;
@@ -64,6 +67,7 @@ pub fn finish_book_import(
         Ok(ImportedBinary {
             storage_path: destination.to_string_lossy().into_owned(),
             content_hash,
+            blob_hash,
             format: final_format,
             metadata,
         })

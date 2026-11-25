@@ -99,8 +99,9 @@ export function mergeBooks(
             const incomingCover = (typeof inc.coverPath === "string" && inc.coverPath.startsWith("data:"))
                 ? inc.coverPath
                 : undefined;
+            const { audioTrack: _ignoredAudioTrack, ...incWithoutAudio } = inc;
             const remoteBook: Book = {
-                ...inc,
+                ...incWithoutAudio,
                 filePath: localPlaceholderPath,
                 storagePath: localPlaceholderPath,
                 coverPath: incomingCover,
@@ -122,6 +123,20 @@ export function mergeBooks(
         // Only when neither read is newer (tie or both unknown) does the
         // higher progress win, with the position that goes with it.
         const tieTakesRemote = (inc.progress ?? 0) > (match.progress ?? 0);
+
+        const remoteEditAt = toEpoch(inc.metadataUpdatedAt);
+        const localEditAt = toEpoch(match.metadataUpdatedAt);
+        const mergedAudioTrack = (() => {
+            const localTrack = match.audioTrack?.filePath ? match.audioTrack : undefined;
+            if (!localTrack) return undefined;
+            if (!inc.audioTrack) return localTrack;
+            const remoteListened = toEpoch(inc.audioTrack.lastListenedAt);
+            const localListened = toEpoch(localTrack.lastListenedAt);
+            if (remoteListened > localListened) {
+                return { ...inc.audioTrack, filePath: localTrack.filePath };
+            }
+            return localTrack;
+        })();
 
         const merged: Book = {
             ...match,
@@ -170,8 +185,12 @@ export function mergeBooks(
             
             syncedWithoutFile: match.syncedWithoutFile,
             
-            blobHash: inc.blobHash || match.blobHash,
+            blobHash:
+                localEditAt > remoteEditAt && match.blobHash
+                    ? match.blobHash
+                    : (inc.blobHash || match.blobHash),
             coverBlobHash: inc.coverBlobHash || match.coverBlobHash,
+            ...(mergedAudioTrack ? { audioTrack: mergedAudioTrack } : { audioTrack: undefined }),
             
             completedAt: match.completedAt || inc.completedAt,
             manualCompletionState: match.manualCompletionState ?? inc.manualCompletionState,
@@ -182,8 +201,6 @@ export function mergeBooks(
         // wins as a unit: removing a favourite, a tag or a rating, or marking
         // a book unread, reaches the other devices instead of being merged
         // back. Without stamps (older app versions) the union rules above stay.
-        const remoteEditAt = toEpoch(inc.metadataUpdatedAt);
-        const localEditAt = toEpoch(match.metadataUpdatedAt);
         const remoteCoverAt = toEpoch(inc.coverUpdatedAt);
         const localCoverAt = toEpoch(match.coverUpdatedAt);
         merged.coverUpdatedAt = remoteCoverAt > localCoverAt ? inc.coverUpdatedAt : match.coverUpdatedAt;

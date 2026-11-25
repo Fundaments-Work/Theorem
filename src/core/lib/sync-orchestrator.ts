@@ -558,7 +558,8 @@ async function autoSyncRound(force = false): Promise<void> {
     if (!settings.deviceSync?.autoSyncEnabled) return;
 
     const devices = await getPairedDevices().catch(() => []);
-    if (devices.length === 0) return;
+    const hasSingleDeviceTarget = false;
+    if (devices.length === 0 && !hasSingleDeviceTarget) return;
 
     _isAutoSyncing = true;
     try {
@@ -569,7 +570,9 @@ async function autoSyncRound(force = false): Promise<void> {
                 anyPeerSynced = true;
             }
         }
-        syncRuntime.dataDirty = !anyPeerSynced;
+        if (devices.length > 0) {
+            syncRuntime.dataDirty = !anyPeerSynced;
+        }
     } catch {
 
     } finally {

@@ -183,10 +183,10 @@ export const BookCard = memo(function BookCard({
         }] : []),
         ...(isTauri() ? [{
             id: "audiobook",
-            label: book.audioTrack ? "Detach Audiobook" : "Attach Audiobook...",
-            icon: <Headphones className={cn("w-4 h-4", book.audioTrack && "text-[color:var(--color-accent)]")} />,
+            label: book.audioTrack?.filePath ? "Detach Audiobook" : "Attach Audiobook...",
+            icon: <Headphones className={cn("w-4 h-4", book.audioTrack?.filePath && "text-[color:var(--color-accent)]")} />,
             onClick: () => {
-                if (book.audioTrack) {
+                if (book.audioTrack?.filePath) {
                     useLibraryStore.getState().removeAudiobook(book.id);
                     toast.success("Audiobook detached");
                 } else {

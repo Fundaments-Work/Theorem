@@ -5,7 +5,7 @@ import type { BookFormat } from '../types';
 
 const CHUNK_BYTES = 1024 * 1024;
 export interface ImportedBinary {
-    storagePath: string; contentHash: string; format: BookFormat;
+    storagePath: string; contentHash: string; blobHash?: string; format: BookFormat;
     metadata?: { title: string; author: string; coverDataUrl?: string; series?: string; seriesIndex?: number } | null;
 }
 

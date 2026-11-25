@@ -312,6 +312,12 @@ async function mergeIncomingDataLocked(
         if (cover && cover.id === key.slice(COVER_KEY_PREFIX.length)) incomingCovers.push(cover);
     }
 
+    const baseLib = useLibraryStore.getState();
+    const rssTombstones = useRssStore.getState().deletionTombstones ?? [];
+    const localTombstones = rssTombstones.length > 0
+        ? mergeTombstones(baseLib.deletionTombstones, rssTombstones)
+        : baseLib.deletionTombstones;
+
     let nativeReport: SyncMergeResult | null = null;
     let persisted = true;
     if (isTauri()) {
@@ -321,7 +327,7 @@ async function mergeIncomingDataLocked(
             // re-inserts an entity this device already deleted.
             const nativeEntries = withLocalTombstones(
                 incomingMap,
-                useLibraryStore.getState().deletionTombstones,
+                localTombstones,
             );
             nativeReport = await sqliteMergeSyncEntries(nativeEntries);
             for (const d of nativeReport.domainsUpdated) {
@@ -338,8 +344,7 @@ async function mergeIncomingDataLocked(
     }
 
     // What this merge reads; the patch is rebased onto the live store when written.
-    const baseLib = useLibraryStore.getState();
-    let allTombstones = baseLib.deletionTombstones;
+    let allTombstones = localTombstones;
 
     const libraryPatch: Partial<ReturnType<typeof useLibraryStore.getState>> = {};
     const applyLibraryPatch = (patch: Partial<ReturnType<typeof useLibraryStore.getState>>) => {
@@ -375,8 +380,13 @@ async function mergeIncomingDataLocked(
                 markUpdated("annotations");
             }
             const prunedCollections = mergeCollections([], libraryState.collections, allTombstones);
-            applyLibraryPatch({ collections: prunedCollections });
-            if (prunedCollections.length !== libraryState.collections.length) markUpdated("collections");
+            const collectionsChanged =
+                prunedCollections.length !== libraryState.collections.length ||
+                prunedCollections.some((c, idx) => c !== libraryState.collections[idx]);
+            if (collectionsChanged) {
+                applyLibraryPatch({ collections: prunedCollections });
+                markUpdated("collections");
+            }
 
             if (nativeReport.deletedVocabulary.length > 0) {
                 const delSet = new Set(nativeReport.deletedVocabulary);
@@ -404,16 +414,19 @@ async function mergeIncomingDataLocked(
             const prunedBooks = mergeBooks([], libraryState.books, allTombstones);
             const prunedAnnotations = mergeAnnotations([], libraryState.annotations, allTombstones);
             const prunedCollections = mergeCollections([], libraryState.collections, allTombstones);
+            const collectionsChanged =
+                prunedCollections.length !== libraryState.collections.length ||
+                prunedCollections.some((c, idx) => c !== libraryState.collections[idx]);
 
             applyLibraryPatch({
                 books: prunedBooks,
                 annotations: prunedAnnotations,
-                collections: prunedCollections,
+                ...(collectionsChanged ? { collections: prunedCollections } : {}),
             });
 
             if (prunedBooks.length !== libraryState.books.length) markUpdated("books");
             if (prunedAnnotations.length !== libraryState.annotations.length) markUpdated("annotations");
-            if (prunedCollections.length !== libraryState.collections.length) markUpdated("collections");
+            if (collectionsChanged) markUpdated("collections");
 
             const rssState = useRssStore.getState();
             const prunedFeeds = mergeRssFeeds([], rssState.feeds, allTombstones);
@@ -444,7 +457,10 @@ async function mergeIncomingDataLocked(
                 : [];
             let incoming = [...domainBooks, ...perEntityBooks] as Book[];
             if (nativeReport) {
-                const updatedIds = new Set(nativeReport.updatedBooks);
+                const updatedIds = new Set([
+                    ...nativeReport.updatedBooks,
+                    ...(nativeReport.remappedBookIds ?? []),
+                ]);
                 incoming = incoming.filter((b) => updatedIds.has(b.id));
             }
             if (incoming.length > 0) {

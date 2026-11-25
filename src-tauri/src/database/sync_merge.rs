@@ -9,6 +9,9 @@ pub struct SyncMergeResult {
     pub books_count: usize,
     pub annotations_count: usize,
     pub updated_books: Vec<String>,
+    /// Incoming book IDs deduplicated onto an existing book with the same hash.
+    #[serde(default)]
+    pub remapped_book_ids: Vec<String>,
     pub deleted_books: Vec<String>,
     pub updated_annotations: Vec<String>,
     pub deleted_annotations: Vec<String>,
@@ -320,6 +323,10 @@ fn sanitize_incoming_book(incoming: &serde_json::Value) -> serde_json::Value {
         for field in DEVICE_LOCAL_BOOK_FIELDS {
             obj.remove(*field);
         }
+        if let Some(audio_track) = obj.get_mut("audioTrack").and_then(|v| v.as_object_mut()) {
+            audio_track.remove("filePath");
+            audio_track.remove("file_path");
+        }
         let inline_cover = obj
             .get("coverPath")
             .and_then(|v| v.as_str())
@@ -386,6 +393,7 @@ fn drop_older_fields(existing: &serde_json::Value, incoming: &mut serde_json::Va
             for field in BOOK_EDITABLE_FIELDS {
                 obj.remove(*field);
             }
+            obj.remove("blobHash");
         }
         if drop_reading {
             for field in BOOK_READING_FIELDS {
@@ -416,6 +424,7 @@ fn is_syncable_kv_key(key: &str) -> bool {
 }
 
 fn merge_book_metadata_json(
+    target_book_id: &str,
     existing_json: Option<&str>,
     incoming: &serde_json::Value,
     cache_file_exists: bool,
@@ -433,6 +442,18 @@ fn merge_book_metadata_json(
     };
 
     if let (Some(merged_obj), Some(inc_obj)) = (merged.as_object_mut(), incoming.as_object()) {
+        let existing_audio_path = merged_obj
+            .get("audioTrack")
+            .and_then(|v| v.as_object())
+            .and_then(|o| o.get("filePath"))
+            .and_then(|p| p.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let existing_audio_listened = merged_obj
+            .get("audioTrack")
+            .and_then(|v| v.as_object())
+            .and_then(|o| parse_sync_date(o.get("lastListenedAt")));
+
         let incoming_edit = parse_sync_date(incoming.get("metadataUpdatedAt"));
         let existing_edit = parse_sync_date(merged_obj.get("metadataUpdatedAt"));
         if incoming_edit.is_some() && incoming_edit > existing_edit {
@@ -454,8 +475,40 @@ fn merge_book_metadata_json(
                     continue;
                 }
             }
+            if k == "audioTrack" {
+                let Some(local_path) = existing_audio_path.as_deref() else {
+                    continue;
+                };
+                if let Some(mut inc_track) = v.as_object().cloned() {
+                    let inc_listened = parse_sync_date(inc_track.get("lastListenedAt"));
+                    let take_incoming = match (existing_audio_listened, inc_listened) {
+                        (Some(loc), Some(rem)) => rem > loc,
+                        (None, Some(_)) => true,
+                        _ => false,
+                    };
+                    if take_incoming {
+                        inc_track.insert(
+                            "filePath".to_string(),
+                            serde_json::Value::String(local_path.to_string()),
+                        );
+                        merged_obj.insert(
+                            "audioTrack".to_string(),
+                            serde_json::Value::Object(inc_track),
+                        );
+                    }
+                }
+                continue;
+            }
             merged_obj.insert(k.clone(), v.clone());
         }
+
+        if existing_audio_path.is_none() {
+            merged_obj.remove("audioTrack");
+        }
+        merged_obj.insert(
+            "id".to_string(),
+            serde_json::Value::String(target_book_id.to_string()),
+        );
 
         if cache_file_exists {
             merged_obj.insert(
@@ -504,30 +557,83 @@ fn merge_book_metadata_json(
     }
 }
 
-/// Stores one synced book's metadata (and its search entry) under `book_id`.
-/// Returns false, writing nothing, when the result equals what is stored:
-/// most books in a sync round have not changed.
+fn find_duplicate_book_by_hash(
+    connection: &Connection,
+    book_val: &serde_json::Value,
+) -> rusqlite::Result<Option<(String, String)>> {
+    let mut candidates: Vec<&str> = Vec::new();
+    if let Some(h) = book_val
+        .get("contentHash")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        candidates.push(h);
+    }
+    if let Some(b) = book_val
+        .get("blobHash")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !candidates.contains(&b) {
+            candidates.push(b);
+        }
+    }
+    for hash in candidates {
+        if let Some(found) = connection
+            .query_row(
+                "SELECT book_id, metadata_json FROM book_metadata WHERE LOWER(json_extract(metadata_json, '$.contentHash')) = LOWER(?1) OR LOWER(json_extract(metadata_json, '$.blobHash')) = LOWER(?1) LIMIT 1",
+                params![hash],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// Stores one synced book's metadata (and its search entry), deduplicating
+/// offline duplicate imports by `contentHash` / `blobHash`. Returns the stored
+/// target `book_id` if SQLite changed, or `None` when nothing changed or
+/// skipped by `tombstoned_books`.
 fn merge_synced_book(
     connection: &Connection,
     book_id: &str,
     book_val: &serde_json::Value,
     app_data_dir: Option<&Path>,
+    tombstoned_books: &std::collections::HashSet<String>,
     conflicts: &mut usize,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Option<String>> {
     let title = book_val.get("title").and_then(|v| v.as_str()).unwrap_or("");
 
-    connection.execute(
-        "INSERT OR IGNORE INTO books(id, data, updated_at) VALUES(?1, X'', unixepoch())",
-        params![book_id],
-    )?;
-
-    let existing_meta: Option<String> = connection
+    let by_id: Option<String> = connection
         .query_row(
             "SELECT metadata_json FROM book_metadata WHERE book_id = ?1",
             params![book_id],
             |row| row.get(0),
         )
         .optional()?;
+
+    let (target_id, existing_meta) = if by_id.is_some() {
+        (book_id.to_string(), by_id)
+    } else if let Some((existing_id, existing_json)) =
+        find_duplicate_book_by_hash(connection, book_val)?
+    {
+        if tombstoned_books.contains(&existing_id) {
+            return Ok(None);
+        }
+        (existing_id, Some(existing_json))
+    } else {
+        (book_id.to_string(), None)
+    };
+
+    connection.execute(
+        "INSERT OR IGNORE INTO books(id, data, updated_at) VALUES(?1, X'', unixepoch())",
+        params![target_id],
+    )?;
 
     if let Some(local) = existing_meta
         .as_deref()
@@ -545,29 +651,30 @@ fn merge_synced_book(
                 .and_then(|v| v.as_str())
                 .filter(|t| !t.is_empty())
                 .unwrap_or(title);
-            if record_sync_conflict(connection, "book", book_id, label, &found) {
+            if record_sync_conflict(connection, "book", &target_id, label, &found) {
                 *conflicts += 1;
             }
         }
     }
 
-    let cache_path = app_data_dir.map(|dir| materialized_book_path_in_dir(dir, book_id));
+    let cache_path = app_data_dir.map(|dir| materialized_book_path_in_dir(dir, &target_id));
     let cache_file_exists = cache_path.as_ref().is_some_and(|p| p.is_file());
     let cache_path = cache_path.map(|p| p.to_string_lossy().into_owned());
 
     let final_json = merge_book_metadata_json(
+        &target_id,
         existing_meta.as_deref(),
         book_val,
         cache_file_exists,
         cache_path.as_deref(),
     );
     if existing_meta.as_deref() == Some(final_json.as_str()) {
-        return Ok(false);
+        return Ok(None);
     }
 
     connection.execute(
         "INSERT INTO book_metadata(book_id, metadata_json, updated_at) VALUES(?1, ?2, unixepoch()) ON CONFLICT(book_id) DO UPDATE SET metadata_json = excluded.metadata_json, updated_at = unixepoch()",
-        params![book_id, final_json],
+        params![target_id, final_json],
     )?;
 
     let has_fts: bool = connection
@@ -578,12 +685,12 @@ fn merge_synced_book(
         )
         .unwrap_or(false);
     if has_fts {
-        connection.execute("DELETE FROM books_fts WHERE id = ?1", params![book_id])?;
+        connection.execute("DELETE FROM books_fts WHERE id = ?1", params![target_id])?;
         let final_book = serde_json::from_str::<serde_json::Value>(&final_json).unwrap_or_default();
         connection.execute(
             "INSERT INTO books_fts(id, title, author) VALUES(?1, ?2, ?3)",
             params![
-                book_id,
+                target_id,
                 final_book
                     .get("title")
                     .and_then(|v| v.as_str())
@@ -592,7 +699,7 @@ fn merge_synced_book(
             ],
         )?;
     }
-    Ok(true)
+    Ok(Some(target_id))
 }
 
 #[allow(dead_code)]
@@ -637,6 +744,7 @@ fn merge_sync_entries_rows(
     let mut books_count = 0usize;
     let mut annotations_count = 0usize;
     let mut updated_books: Vec<String> = Vec::new();
+    let mut remapped_book_ids: Vec<String> = Vec::new();
     let mut deleted_books: Vec<String> = Vec::new();
     let mut updated_annotations: Vec<String> = Vec::new();
     let mut deleted_annotations: Vec<String> = Vec::new();
@@ -647,54 +755,71 @@ fn merge_sync_entries_rows(
     let mut conflicts = 0usize;
 
     // Tombstoned ids: entries for these must never be (re-)inserted below.
-    // Per-entity doc keys (`anno:*`, `book:*`) outlive the deletion, so the
-    // same batch routinely carries both the tombstone and the stale entry.
+    // Per-entity doc keys (`anno:*`, `book:*`, `cover:*`) outlive the deletion,
+    // so the same batch routinely carries both the tombstone and the stale entry.
     let mut tombstoned_books: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut tombstoned_annotations: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    let mut tombstoned_vocabulary: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut tombstoned_rss_articles: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
 
-    // 1. Process tombstones first if present
+    // 1. Process tombstones first if present (both list and per-item `tomb:*`)
+    let mut collected_tombstones: Vec<serde_json::Value> = Vec::new();
     if let Some(tombstones_json) = entries.get("deletion_tombstones") {
         if let Ok(tombstones) = serde_json::from_str::<Vec<serde_json::Value>>(tombstones_json) {
-            for ts in &tombstones {
-                let id = ts
-                    .get("entityId")
-                    .or_else(|| ts.get("id"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let entity_type = ts.get("entityType").and_then(|v| v.as_str()).unwrap_or("");
-                if id.is_empty() {
-                    continue;
-                }
-                match entity_type {
-                    "book" => {
-                        tombstoned_books.insert(id.to_string());
-                        // Errors propagate so the merge transaction rolls back.
-                        delete_book_rows(connection, id)?;
-                        deleted_books.push(id.to_string());
-                    }
-                    "annotation" => {
-                        tombstoned_annotations.insert(id.to_string());
-                        connection
-                            .execute("DELETE FROM book_annotations WHERE id = ?1", params![id])?;
-                        deleted_annotations.push(id.to_string());
-                    }
-                    "vocabulary" => {
-                        connection.execute("DELETE FROM vocabulary WHERE id = ?1", params![id])?;
-                        deleted_vocabulary.push(id.to_string());
-                    }
-                    "rss_article" => {
-                        connection.execute(
-                            "DELETE FROM rss_article_content WHERE article_id = ?1",
-                            params![id],
-                        )?;
-                        connection
-                            .execute("DELETE FROM rss_articles WHERE id = ?1", params![id])?;
-                        deleted_rss_articles.push(id.to_string());
-                    }
-                    _ => {}
-                }
+            collected_tombstones.extend(tombstones);
+        }
+    }
+    for (key, value) in &entries {
+        if key.starts_with("tomb:") {
+            if let Ok(ts) = serde_json::from_str::<serde_json::Value>(value) {
+                collected_tombstones.push(ts);
             }
+        }
+    }
+    for ts in &collected_tombstones {
+        let id = ts
+            .get("entityId")
+            .or_else(|| ts.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let entity_type = ts.get("entityType").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        match entity_type {
+            "book" => {
+                tombstoned_books.insert(id.to_string());
+                // Errors propagate so the merge transaction rolls back.
+                delete_book_rows(connection, id)?;
+                connection.execute(
+                    "DELETE FROM kv_store WHERE key = ?1",
+                    params![format!("cover:{id}")],
+                )?;
+                deleted_books.push(id.to_string());
+            }
+            "annotation" => {
+                tombstoned_annotations.insert(id.to_string());
+                connection.execute("DELETE FROM book_annotations WHERE id = ?1", params![id])?;
+                deleted_annotations.push(id.to_string());
+            }
+            "vocabulary" => {
+                tombstoned_vocabulary.insert(id.to_string());
+                connection.execute("DELETE FROM vocabulary WHERE id = ?1", params![id])?;
+                deleted_vocabulary.push(id.to_string());
+            }
+            "rss_article" => {
+                tombstoned_rss_articles.insert(id.to_string());
+                connection.execute(
+                    "DELETE FROM rss_article_content WHERE article_id = ?1",
+                    params![id],
+                )?;
+                connection.execute("DELETE FROM rss_articles WHERE id = ?1", params![id])?;
+                deleted_rss_articles.push(id.to_string());
+            }
+            _ => {}
         }
     }
 
@@ -721,9 +846,19 @@ fn merge_sync_entries_rows(
             let Ok(book_val) = serde_json::from_str::<serde_json::Value>(value) else {
                 continue;
             };
-            if merge_synced_book(connection, book_id, &book_val, app_data_dir, &mut conflicts)? {
+            if let Some(target_id) = merge_synced_book(
+                connection,
+                book_id,
+                &book_val,
+                app_data_dir,
+                &tombstoned_books,
+                &mut conflicts,
+            )? {
                 books_count += 1;
-                updated_books.push(book_id.to_string());
+                if target_id != book_id {
+                    remapped_book_ids.push(book_id.to_string());
+                }
+                updated_books.push(target_id);
                 record_domain("books");
             }
         } else if key == "books" {
@@ -735,10 +870,19 @@ fn merge_sync_entries_rows(
                         {
                             continue;
                         }
-                        if merge_synced_book(connection, book_id, b, app_data_dir, &mut conflicts)?
-                        {
+                        if let Some(target_id) = merge_synced_book(
+                            connection,
+                            book_id,
+                            b,
+                            app_data_dir,
+                            &tombstoned_books,
+                            &mut conflicts,
+                        )? {
                             books_count += 1;
-                            updated_books.push(book_id.to_string());
+                            if target_id != book_id {
+                                remapped_book_ids.push(book_id.to_string());
+                            }
+                            updated_books.push(target_id);
                         }
                     }
                 }
@@ -815,40 +959,57 @@ fn merge_sync_entries_rows(
             }
         } else if key.starts_with("vocab:") || key.starts_with("vocabulary:") {
             if let Ok(term_val) = serde_json::from_str::<serde_json::Value>(value) {
-                if let Some(id) = upsert_sync_vocabulary_term(connection, &term_val)? {
-                    updated_vocabulary.push(id);
-                    record_domain("vocabulary");
+                let term_id = term_val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if !term_id.is_empty() && !tombstoned_vocabulary.contains(term_id) {
+                    if let Some(id) = upsert_sync_vocabulary_term(connection, &term_val)? {
+                        updated_vocabulary.push(id);
+                        record_domain("vocabulary");
+                    }
                 }
             }
         } else if key == "vocabulary" {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(value) {
                 if let Some(terms_vec) = parsed.as_array() {
                     for t in terms_vec {
-                        if let Some(id) = upsert_sync_vocabulary_term(connection, t)? {
-                            updated_vocabulary.push(id);
+                        let term_id = t.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        if !term_id.is_empty() && !tombstoned_vocabulary.contains(term_id) {
+                            if let Some(id) = upsert_sync_vocabulary_term(connection, t)? {
+                                updated_vocabulary.push(id);
+                            }
                         }
                     }
                     if !terms_vec.is_empty() {
                         record_domain("vocabulary");
                     }
-                } else if let Some(id) = upsert_sync_vocabulary_term(connection, &parsed)? {
-                    updated_vocabulary.push(id);
-                    record_domain("vocabulary");
+                } else {
+                    let term_id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if !term_id.is_empty() && !tombstoned_vocabulary.contains(term_id) {
+                        if let Some(id) = upsert_sync_vocabulary_term(connection, &parsed)? {
+                            updated_vocabulary.push(id);
+                            record_domain("vocabulary");
+                        }
+                    }
                 }
             }
         } else if key.starts_with("rss_article:") {
             if let Ok(art_val) = serde_json::from_str::<serde_json::Value>(value) {
-                if let Some(id) = upsert_sync_rss_article(connection, &art_val)? {
-                    updated_rss_articles.push(id);
-                    record_domain("rss_articles");
+                let art_id = art_val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if !art_id.is_empty() && !tombstoned_rss_articles.contains(art_id) {
+                    if let Some(id) = upsert_sync_rss_article(connection, &art_val)? {
+                        updated_rss_articles.push(id);
+                        record_domain("rss_articles");
+                    }
                 }
             }
         } else if key == "rss_articles" {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(value) {
                 if let Some(arts_vec) = parsed.as_array() {
                     for a in arts_vec {
-                        if let Some(id) = upsert_sync_rss_article(connection, a)? {
-                            updated_rss_articles.push(id);
+                        let art_id = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        if !art_id.is_empty() && !tombstoned_rss_articles.contains(art_id) {
+                            if let Some(id) = upsert_sync_rss_article(connection, a)? {
+                                updated_rss_articles.push(id);
+                            }
                         }
                     }
                     if !arts_vec.is_empty() {
@@ -857,6 +1018,11 @@ fn merge_sync_entries_rows(
                 }
             }
         } else if is_syncable_kv_key(key) {
+            if let Some(book_id) = key.strip_prefix("cover:") {
+                if tombstoned_books.contains(book_id) {
+                    continue;
+                }
+            }
             connection.execute(
                 "INSERT INTO kv_store(key, value, updated_at) VALUES(?1, ?2, unixepoch()) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
                 params![key, value],
@@ -870,6 +1036,7 @@ fn merge_sync_entries_rows(
         v.retain(|item| seen.insert(item.clone()));
     }
     dedup(&mut updated_books);
+    dedup(&mut remapped_book_ids);
     dedup(&mut deleted_books);
     dedup(&mut updated_annotations);
     dedup(&mut deleted_annotations);
@@ -883,6 +1050,7 @@ fn merge_sync_entries_rows(
         books_count,
         annotations_count,
         updated_books,
+        remapped_book_ids,
         deleted_books,
         updated_annotations,
         deleted_annotations,
@@ -1651,5 +1819,136 @@ mod tests {
             )
             .unwrap();
         assert!(feed_exists);
+    }
+
+    #[test]
+    fn incoming_audio_track_filepath_is_stripped_and_local_preserved() {
+        let conn = setup_db();
+        sqlite_save_book_metadata_inner(
+            &conn,
+            "b-local-audio",
+            r#"{"id":"b-local-audio","title":"Dune","author":"Frank Herbert","audioTrack":{"filePath":"/local/path/dune.m4b","format":"m4b","durationSec":3600,"currentPositionSec":100,"playbackSpeed":1,"chapters":[],"lastListenedAt":"2026-11-01T10:00:00Z"}}"#,
+        )
+        .unwrap();
+
+        let mut entries = std::collections::HashMap::new();
+        // New peer book without local audio attached: peer's audioTrack + path must not leak onto device
+        entries.insert(
+            "book:b-no-audio".to_string(),
+            r#"{"id":"b-no-audio","title":"Foundation","author":"Isaac Asimov","audioTrack":{"filePath":"/peer/secret/foundation.m4b","format":"m4b","durationSec":1800,"currentPositionSec":500,"playbackSpeed":1.2,"chapters":[]}}"#.to_string(),
+        );
+        // Existing local audio book with newer peer playback position + leaked peer path
+        entries.insert(
+            "book:b-local-audio".to_string(),
+            r#"{"id":"b-local-audio","title":"Dune","author":"Frank Herbert","audioTrack":{"filePath":"/peer/leaked/dune.m4b","format":"m4b","durationSec":3600,"currentPositionSec":950,"playbackSpeed":1.5,"chapters":[],"lastListenedAt":"2026-11-02T12:00:00Z"}}"#.to_string(),
+        );
+
+        let res = sqlite_merge_sync_entries_inner(&conn, entries).unwrap();
+        assert_eq!(res.books_count, 2);
+
+        let no_audio_meta: serde_json::Value = serde_json::from_str(
+            &sqlite_get_book_metadata_inner(&conn, "b-no-audio")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(no_audio_meta.get("audioTrack").is_none());
+
+        let local_audio_meta: serde_json::Value = serde_json::from_str(
+            &sqlite_get_book_metadata_inner(&conn, "b-local-audio")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            local_audio_meta["audioTrack"]["filePath"],
+            "/local/path/dune.m4b"
+        );
+        assert_eq!(local_audio_meta["audioTrack"]["currentPositionSec"], 950);
+    }
+
+    #[test]
+    fn sqlite_merge_deduplicates_offline_imports_by_content_hash() {
+        let conn = setup_db();
+        sqlite_save_book_metadata_inner(
+            &conn,
+            "local-uuid",
+            r#"{"id":"local-uuid","title":"Dune","author":"Frank Herbert","contentHash":"SAMEHASH123","progress":0.2,"lastReadAt":"2026-11-01T00:00:00Z","syncedWithoutFile":false}"#,
+        )
+        .unwrap();
+
+        let mut entries = std::collections::HashMap::new();
+        entries.insert(
+            "book:remote-uuid".to_string(),
+            r#"{"id":"remote-uuid","title":"Dune","author":"Frank Herbert","contentHash":"samehash123","progress":0.6,"lastReadAt":"2026-11-02T00:00:00Z"}"#.to_string(),
+        );
+
+        let res = sqlite_merge_sync_entries_inner(&conn, entries).unwrap();
+        assert_eq!(res.updated_books, vec!["local-uuid".to_string()]);
+        assert_eq!(res.remapped_book_ids, vec!["remote-uuid".to_string()]);
+        assert_eq!(
+            sqlite_get_book_metadata_inner(&conn, "remote-uuid").unwrap(),
+            None
+        );
+
+        let local_meta: serde_json::Value = serde_json::from_str(
+            &sqlite_get_book_metadata_inner(&conn, "local-uuid")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(local_meta["id"], "local-uuid");
+        assert_eq!(local_meta["progress"], 0.6);
+        assert_eq!(local_meta["syncedWithoutFile"], false);
+    }
+
+    #[test]
+    fn same_batch_vocab_article_and_cover_respect_tombstones() {
+        let conn = setup_db();
+        seed_feed(&conn, "f1");
+        conn.execute(
+            "INSERT INTO kv_store(key, value, updated_at) VALUES('cover:b-del', 'data:image/png;base64,abc', unixepoch())",
+            [],
+        )
+        .unwrap();
+
+        let mut entries = std::collections::HashMap::new();
+        entries.insert(
+            "tomb:book:b-del".to_string(),
+            r#"{"entityId":"b-del","entityType":"book","deletedAt":"2026-11-05T00:00:00Z"}"#
+                .to_string(),
+        );
+        entries.insert(
+            "tomb:vocabulary:v-del".to_string(),
+            r#"{"entityId":"v-del","entityType":"vocabulary","deletedAt":"2026-11-05T00:00:00Z"}"#
+                .to_string(),
+        );
+        entries.insert(
+            "tomb:rss_article:art-del".to_string(),
+            r#"{"entityId":"art-del","entityType":"rss_article","deletedAt":"2026-11-05T00:00:00Z"}"#
+                .to_string(),
+        );
+        entries.insert(
+            "cover:b-del".to_string(),
+            r#"{"id":"b-del","dataUrl":"data:image/png;base64,stale"}"#.to_string(),
+        );
+        entries.insert(
+            "vocab:v-del".to_string(),
+            r#"{"id":"v-del","term":"ephemeral","language":"en"}"#.to_string(),
+        );
+        entries.insert(
+            "rss_article:art-del".to_string(),
+            r#"{"id":"art-del","feedId":"f1","title":"Deleted","url":"https://example.com/del","content":"body"}"#.to_string(),
+        );
+
+        let res = sqlite_merge_sync_entries_inner(&conn, entries).unwrap();
+        assert_eq!(res.deleted_books, vec!["b-del".to_string()]);
+        assert_eq!(res.deleted_vocabulary, vec!["v-del".to_string()]);
+        assert_eq!(res.deleted_rss_articles, vec!["art-del".to_string()]);
+        assert_eq!(kv_value(&conn, "cover:b-del"), None);
+        assert!(sqlite_get_vocabulary_terms_inner(&conn).unwrap().is_empty());
+        assert!(sqlite_get_rss_articles_inner(&conn, None, None, None)
+            .unwrap()
+            .is_empty());
     }
 }
