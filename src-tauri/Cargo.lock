@@ -8345,7 +8345,7 @@ dependencies = [
 
 [[package]]
 name = "theorem"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "audiopus",
  "audiopus_sys",
@@ -8430,7 +8430,7 @@ dependencies = [
 
 [[package]]
 name = "theorem-core"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "chrono",
  "nucleo-matcher",
@@ -8445,7 +8445,7 @@ dependencies = [
 
 [[package]]
 name = "theorem-sync-core"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "hex",
  "qrcode",
