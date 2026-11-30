@@ -36,7 +36,7 @@ for(const [layout,width,height] of [["desktop",1280,800],["phone",390,844]]) {
             await app.click({role:"button",name:step===5?"Get Started":"Next"});
         }
         await app.find({role:"main",name:"Reading setup"});
-        await app.click({role:"button",name:"Start reading"});
+        await app.find({role:"heading",name:"Choose your reading rhythm"});
         await app.click({role:"button",name:"Reading days per week"});
         await app.click({role:"menuitem",name:"5 days"});
         await capture("rhythm");

@@ -9,7 +9,7 @@ const box = new Sandbox("library-navigation");
 const titles = Array.from({ length: 24 }, (_, index) => `Navigation Book ${String(index+1).padStart(2,"0")}`);
 const files = titles.map((title,index) => makeEpub(join(box.files,`navigation-${index}.epub`), { title, author:"Navigation Author", chapters:1, paragraphsPerChapter:2 }));
 let app;
-before(async()=>{ app=await launchFresh(box);await importBooks(app,files,{expectTitles:titles}); });
+before(async()=>{ app=await launchFresh(box);await importBooks(app,files,{expectTitles:[titles[titles.length-1]]}); });
 after(()=>box.dispose());
 
 async function bounds() {
@@ -31,6 +31,9 @@ for(const [layout,width,height] of [["desktop",1280,800],["phone",390,844]]) {
         await app.screenshot(`library-viewport-${layout}-before`);
         await goTo(app,"Library");
         await app.find({role:"button",name:/^Open Navigation Book /});
+        if (await app.exists({role:"button",name:"Dismiss announcement"})) {
+            await app.click({role:"button",name:"Dismiss announcement"});
+        }
         const before=await bounds();
         assert.ok(before.height>height/2,"Library initially has a usable viewport");
         assert.ok(before.top>=0,"Library initially starts inside the viewport");

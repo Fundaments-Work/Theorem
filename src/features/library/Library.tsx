@@ -813,6 +813,7 @@ export function LibraryPage() {
 
     if (books.length === 0) {
         return (<>
+            <h1 className="sr-only">Library</h1>
             {folderImportModal}
             {alertInfo && <AlertDialog isOpen title={alertInfo.title} message={alertInfo.message} onClose={() => setAlertInfo(null)} />}
             {folderImportStatus && <div className="mx-auto w-full max-w-[26rem] px-4 pt-6 sm:px-6">{folderImportStatus}</div>}

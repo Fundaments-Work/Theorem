@@ -115,6 +115,7 @@ test("recovery skips an already-saved identity even if its original source is un
     assert.ok(saved);
     const checkpoint = { version: 1, id: randomUUID(), entries: [{ bookId: saved.id, request: { source: join(box.files, "unavailable.epub"), name: "unavailable.epub", format: "epub", sourceFolder: null }, outcome: { state: "pending" } }] };
     await app.invoke("sqlite_set_kv", { key: "native-import-job:v1", value: JSON.stringify(checkpoint) });
+    await box.quit(); app = await box.launch();
     await app.find({ role: "button", name: "Resume import" });
     await app.click({ role: "button", name: "Resume import" });
     await app.waitFor(async () => !(await app.session.execute("return !!document.querySelector('section[aria-label=\"Import progress\"]')")), { what: "already-saved identity to complete without reimporting its source" });

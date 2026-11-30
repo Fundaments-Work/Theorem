@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Release branch retirement** — Retire the `1.6.1` branch after publishing its approved rebuild; keep its release tag and direct CI and dependency updates to `main`.
 
+- **Dependency maintenance** — Updated frontend, Rust, and GitHub Actions dependencies (including `resvg` 0.50.0, `iroh` 1.5.0, `pdfjs-dist` 6.5.438, `fast-xml-parser` 5.12.1, and `actions/github-script` v9).
+
 ## [1.6.1] - 2026-11-05 (Pre-release)
 
 ### Fixed

@@ -817,6 +817,7 @@ const BookReaderPage = memo(function BookReaderPage() {
             progressSaveTimeoutRef.current = null;
         }
 
+        handleBookCompletionProgress(pendingUpdate.bookId, pendingUpdate.percentage);
         updateProgress(
             pendingUpdate.bookId,
             pendingUpdate.percentage,
@@ -824,7 +825,6 @@ const BookReaderPage = memo(function BookReaderPage() {
             pendingUpdate.lastClickFraction,
             pendingUpdate.pageProgress,
         );
-        handleBookCompletionProgress(pendingUpdate.bookId, pendingUpdate.percentage);
     }, [handleBookCompletionProgress, updateProgress]);
 
     const scheduleProgressUpdate = useCallback((nextUpdate: PendingProgressUpdate) => {
@@ -1064,6 +1064,7 @@ const BookReaderPage = memo(function BookReaderPage() {
 
             lastPersistedPdfStateRef.current = nextPersistedState;
 
+            handleBookCompletionProgress(currentBookId, safeCurrentPage / safeTotalPages);
             updatePdfReadingState(currentBookId, {
                 page: safeCurrentPage,
                 totalPages: safeTotalPages,
@@ -1071,8 +1072,6 @@ const BookReaderPage = memo(function BookReaderPage() {
                 zoomMode: pdfZoomMode,
                 presentationMode: pdfPresentationMode,
             });
-
-            handleBookCompletionProgress(currentBookId, safeCurrentPage / safeTotalPages);
         }, PDF_STATE_SAVE_DEBOUNCE_MS);
 
         return () => {
