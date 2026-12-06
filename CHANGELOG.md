@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features & Enhancements
 
 - **Unified Rust sync provisioning & headless CLI rounds** — Consolidated sync key rules, book field stripping, annotation grouping, batching, and content fingerprinting into `theorem-sync-core` (`SYNC_PROTOCOL = 6`), added SQLite-backed `sync_provision_state` tracking, and wired `theorem sync now` through full Rust provisioning and hydration (`sync_provision_from_sqlite`, `sync_hydrate_from_docs`, `sync_run_round_rust`).
+- **End-to-end encrypted Cloud Sync client & CLI auth** — Added pure-Rust `Argon2id` + `HKDF-SHA256` + `ChaCha20-Poly1305` key custody and 24-word BIP-39 recovery keys (`cloud_crypto`), local `0600` keystore persistence (`cloud_keystore`), encrypted delta + chunked book-blob sync commands (`cloud_sync`), headless `theorem auth` / `theorem sync cloud` CLI subcommands, and lazy-loaded Cloud Sync settings UI with direct vs. Play Store distribution channel gating.
 
 ## [1.6.2] - 2026-11-30 (Pre-release)
 

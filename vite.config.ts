@@ -153,5 +153,8 @@ export default defineConfig(async () => ({
 
     define: {
         __APP_VERSION__: JSON.stringify(pkg.version),
+        __DISTRIBUTION_CHANNEL__: JSON.stringify(
+            process.env.THEOREM_DIST_CHANNEL === "play" ? "play" : "direct",
+        ),
     },
 }));

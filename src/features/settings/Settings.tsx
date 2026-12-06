@@ -22,6 +22,7 @@ import {
 } from "../../core/store";
 import { clearAllApplicationStorage, getRssStorageStats } from "../../core/lib/storage-manager";
 const DeviceSyncSection = lazy(() => import("./DeviceSync").then(m => ({ default: m.DeviceSyncSection })));
+const CloudSyncSection = lazy(() => import("./CloudSyncSection").then(m => ({ default: m.CloudSyncSection })));
 const NeuralVoiceSection = lazy(() => import("./NeuralVoiceSection").then(m => ({ default: m.NeuralVoiceSection })));
 import { DictionaryDownloadModal } from "./DictionaryDownloadModal";
 const KnapTemplateEditor = lazy(() => import("./KnapTemplateEditor").then(m => ({ default: m.KnapTemplateEditor })));
@@ -1147,6 +1148,10 @@ export const SettingsPage = memo(function SettingsPage() {
                 </div>}
 
             {(activeTab === "integrations" || visitedTabs.has("integrations")) && <div className={activeTab === "integrations" ? "space-y-8" : "hidden"}>
+                    <Suspense fallback={null}>
+                        <CloudSyncSection />
+                    </Suspense>
+
                     <div ref={deviceSyncSectionRef}>
                         <Suspense fallback={null}>
                             <DeviceSyncSection />
