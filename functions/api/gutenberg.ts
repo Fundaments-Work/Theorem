@@ -15,6 +15,25 @@ function isAllowedGutenbergUrl(url: URL): boolean {
         );
 }
 
+const SAFE_FEED_OR_IMAGE_MIME = new Set([
+    "application/opds+json",
+    "application/atom+xml",
+    "application/xml",
+    "text/xml",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+]);
+
+const SAFE_DOWNLOAD_MIME = new Set([
+    "application/epub+zip",
+    "application/x-mobipocket-ebook",
+    "application/fb2+xml",
+    "application/pdf",
+    "application/octet-stream",
+]);
+
 export async function onRequestGet({ request }: { request: Request }): Promise<Response> {
     const requestedUrl = new URL(request.url).searchParams.get("url");
     if (!requestedUrl) return new Response("Missing Gutenberg URL", { status: 400 });
@@ -54,8 +73,22 @@ export async function onRequestGet({ request }: { request: Request }): Promise<R
             return new Response(`Project Gutenberg returned ${upstream.status}`, { status: upstream.status });
         }
 
+        const rawType = (upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        const isSafeFeedOrImage = SAFE_FEED_OR_IMAGE_MIME.has(rawType);
+        const safeType = isSafeFeedOrImage
+            ? upstream.headers.get("content-type") ?? rawType
+            : SAFE_DOWNLOAD_MIME.has(rawType) || rawType.startsWith("audio/")
+              ? rawType
+              : "application/octet-stream";
+
         const headers = new Headers();
-        for (const name of ["content-type", "last-modified", "etag", "cache-control"]) {
+        headers.set("content-type", safeType);
+        headers.set("x-content-type-options", "nosniff");
+        headers.set("content-security-policy", "sandbox; default-src 'none'");
+        if (!isSafeFeedOrImage) {
+            headers.set("content-disposition", "attachment");
+        }
+        for (const name of ["last-modified", "etag", "cache-control"]) {
             const value = upstream.headers.get(name);
             if (value) headers.set(name, value);
         }

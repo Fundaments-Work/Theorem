@@ -154,6 +154,15 @@ pub fn sqlite_clear_all_storage_inner(connection: &Connection) -> rusqlite::Resu
     tx.execute("DELETE FROM books", [])?;
     tx.execute("DELETE FROM blob_store", [])?;
     tx.execute("DELETE FROM kv_store", [])?;
+    for extra in [
+        "DELETE FROM cloud_sync_state",
+        "DELETE FROM cloud_deleted_markers",
+        "DELETE FROM cloud_blob_state",
+        "DELETE FROM sync_conflicts",
+        "DELETE FROM sync_provision_state",
+    ] {
+        let _ = tx.execute(extra, []);
+    }
     tx.commit()
 }
 

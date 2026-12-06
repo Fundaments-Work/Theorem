@@ -203,7 +203,14 @@ mod cloud_wasm {
             cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let tag = cloud_crypto::compute_key_check_tag(&subkeys.key_check_key, uid, env.key_epoch)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        if tag != env.key_check_tag_hex {
+        let tag_ok = tag.len() == env.key_check_tag_hex.len()
+            && tag
+                .as_bytes()
+                .iter()
+                .zip(env.key_check_tag_hex.as_bytes())
+                .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
+                == 0;
+        if !tag_ok {
             return Err(JsValue::from_str(
                 "Wrong sync passphrase or recovery phrase",
             ));
@@ -287,6 +294,9 @@ mod cloud_wasm {
         blob_hmac: &str,
         encrypted: &[u8],
     ) -> Result<Vec<u8>, JsValue> {
+        if encrypted.is_empty() {
+            return Err(JsValue::from_str("Empty encrypted book blob"));
+        }
         let dek = decode_dek(dek_b64)?;
         let subkeys =
             cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;

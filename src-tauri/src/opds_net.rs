@@ -99,15 +99,10 @@ fn client() -> Result<&'static Client, OpdsError> {
 }
 
 fn check_url(url: &str) -> Result<reqwest::Url, OpdsError> {
-    let parsed = reqwest::Url::parse(url.trim()).map_err(|e| OpdsError::InvalidUrl {
-        message: format!("Not a valid address: {e}"),
+    let parsed = crate::http::validate_http_url(url).map_err(|message| OpdsError::InvalidUrl {
+        message,
     })?;
-    match parsed.scheme() {
-        "http" | "https" => Ok(parsed),
-        other => Err(OpdsError::InvalidUrl {
-            message: format!("Only http and https catalogs are supported (got {other}:)."),
-        }),
-    }
+    Ok(parsed)
 }
 
 fn map_send_error(e: reqwest::Error) -> OpdsError {
@@ -652,15 +647,25 @@ pub async fn download_with_origin(
 #[tauri::command]
 pub async fn opds_cleanup_download(path: String) -> Result<(), OpdsError> {
     let p = PathBuf::from(&path);
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(OpdsError::Io {
+            message: "Refusing to delete a path outside the download folder.".into(),
+        });
+    }
     let in_tmp = std::env::temp_dir().join("theorem-opds");
-    if !p.starts_with(&in_tmp) {
+    let canon_tmp = tokio::fs::canonicalize(&in_tmp).await.unwrap_or(in_tmp.clone());
+    if !p.starts_with(&in_tmp) && !p.starts_with(&canon_tmp) {
         return Err(OpdsError::Io {
             message: "Refusing to delete a path outside the download folder.".into(),
         });
     }
     if let Some(dir) = p.parent() {
-        if dir != in_tmp {
-            let _ = tokio::fs::remove_dir_all(dir).await;
+        if let Ok(canon_dir) = tokio::fs::canonicalize(dir).await {
+            if canon_dir != canon_tmp && canon_dir.starts_with(&canon_tmp) {
+                let _ = tokio::fs::remove_dir_all(canon_dir).await;
+            }
         }
     }
     Ok(())

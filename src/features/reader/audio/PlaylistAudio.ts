@@ -1,4 +1,5 @@
 import type { AudioTrackPart } from "../../../core/types";
+import { isSafeWebUrl } from "../../../core/lib/url-safety";
 import type { AudiobookAudio } from "./native-audiobook";
 
 /**
@@ -115,7 +116,15 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         this.partIndex = clampedIndex;
         this.wantsPlay = autoPlay;
         this.error = null;
-        this.el.src = this.parts[clampedIndex].url;
+        const targetUrl = this.parts[clampedIndex].url;
+        if (!isSafeWebUrl(targetUrl)) {
+            this.error = { code: 4 };
+            this.wantsPlay = false;
+            this.paused = true;
+            this.dispatchEvent(new Event("error"));
+            return;
+        }
+        this.el.src = targetUrl;
         this.el.playbackRate = this.rate;
         if (offsetSec > 0) {
             const seekWhenReady = () => {

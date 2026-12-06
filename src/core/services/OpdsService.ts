@@ -1,5 +1,6 @@
 import { isTauri } from "../lib/env";
 import { browserCatalogUrl } from "../lib/catalog-fetch-url";
+import { isSafeWebUrl } from "../lib/url-safety";
 import { initTheoremCoreWasm, wasmOpdsExpandSearch, wasmOpdsParse } from "../lib/theorem-core";
 import { importBooksFromFilesIncremental, importBooksIncremental } from "../lib/import";
 import { useLibraryStore } from "../store";
@@ -138,7 +139,7 @@ function effectivePort(url: URL): string {
 }
 
 function sameOrigin(originUrl: string | undefined, targetUrl: string): boolean {
-    if (!originUrl) return true;
+    if (!originUrl) return false;
     try {
         const origin = new URL(originUrl);
         const target = new URL(targetUrl);
@@ -406,7 +407,8 @@ async function loadRaw(url: string, opts: LoadOptions = {}): Promise<OpdsLoaded>
 export const OpdsService = {
     /** Load a catalog feed. Throws `OpdsError`. */
     async load(url: string, opts: LoadOptions = {}): Promise<LoadedFeed> {
-        return expectFeed(await loadRaw(normalizeCatalogUrl(url), opts));
+        const normalized = normalizeCatalogUrl(url);
+        return expectFeed(await loadRaw(normalized, { ...opts, originUrl: opts.originUrl ?? normalized }));
     },
 
     /** Check an address a user typed: what is it, and does it need a sign-in? */
@@ -585,6 +587,9 @@ export const OpdsService = {
             };
         }
 
+        if (!isSafeWebUrl(acquisition.href)) {
+            throw new OpdsError("invalidUrl", "Audiobook track address must use HTTP or HTTPS.");
+        }
         const format: BookAudioTrackFormat = acquisition.format === "m4b" || acquisition.format === "m4a" || acquisition.format === "aac" || acquisition.format === "opus"
             ? acquisition.format
             : "mp3";

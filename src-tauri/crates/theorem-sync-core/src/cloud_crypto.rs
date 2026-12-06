@@ -105,9 +105,14 @@ pub fn derive_kek(
             "passphrase must not be empty".into(),
         ));
     }
-    if mem_kib == 0 || mem_kib > MAX_KDF_MEM_KIB {
+    if salt.len() < 16 {
+        return Err(CloudCryptoError::InvalidKdfParams(
+            "salt must be at least 16 bytes".into(),
+        ));
+    }
+    if !(1024..=MAX_KDF_MEM_KIB).contains(&mem_kib) {
         return Err(CloudCryptoError::InvalidKdfParams(format!(
-            "memory cost {mem_kib} KiB exceeds 1..={MAX_KDF_MEM_KIB} KiB bound"
+            "memory cost {mem_kib} KiB exceeds 1024..={MAX_KDF_MEM_KIB} KiB bound"
         )));
     }
     if iters == 0 || lanes == 0 || lanes > 4 {

@@ -544,11 +544,33 @@ async fn setup_sync_key_with_client(
     reset_existing: bool,
     client: &reqwest::Client,
 ) -> Result<KeySetupResult, AppError> {
+    if passphrase.trim().chars().count() < 8 {
+        return Err(AppError::invalid_input(
+            "passphrase must be at least 8 characters",
+        ));
+    }
     let creds = ensure_valid_creds_with_client(data_dir, api_origin, client).await?;
-    let current_epoch = store
+    let mut current_epoch = store
         .with_connection(load_cloud_state)?
         .map(|s| s.3)
         .unwrap_or(0);
+    if reset_existing && current_epoch == 0 {
+        if let Ok(me_resp) = client
+            .get(format!("{api_origin}/v1/me"))
+            .bearer_auth(&creds.access_token)
+            .timeout(CLOUD_REQUEST_TIMEOUT)
+            .send()
+            .await
+        {
+            if me_resp.status().is_success() {
+                if let Ok(me) = me_resp.json::<serde_json::Value>().await {
+                    if let Some(server_epoch) = me.get("keyEpoch").and_then(|v| v.as_u64()) {
+                        current_epoch = server_epoch as u32;
+                    }
+                }
+            }
+        }
+    }
     let target_epoch = if reset_existing {
         current_epoch.saturating_add(1).max(1)
     } else {
@@ -1152,14 +1174,13 @@ async fn upload_book_blob_with_clients(
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
 
     let mut encrypted = Vec::new();
-    let total_chunks = raw
-        .chunks(cloud_crypto::DEFAULT_BLOB_CHUNK_BYTES)
-        .len()
-        .max(1);
-    for (idx, chunk) in raw
-        .chunks(cloud_crypto::DEFAULT_BLOB_CHUNK_BYTES)
-        .enumerate()
-    {
+    let chunks: Vec<&[u8]> = if raw.is_empty() {
+        vec![&[][..]]
+    } else {
+        raw.chunks(cloud_crypto::DEFAULT_BLOB_CHUNK_BYTES).collect()
+    };
+    let total_chunks = chunks.len();
+    for (idx, chunk) in chunks.into_iter().enumerate() {
         let is_final = idx + 1 == total_chunks;
         let ct = cloud_crypto::encrypt_blob_chunk(
             &subkeys.blob_key,
@@ -1326,6 +1347,12 @@ async fn download_book_blob_with_clients(
     let encrypted = crate::http::read_response_bytes_bounded(r2_resp, 256 * 1024 * 1024)
         .await
         .map_err(AppError::network)?;
+    if encrypted.is_empty() {
+        return Err(AppError::new(
+            ErrorKind::Crypto,
+            "empty encrypted book blob",
+        ));
+    }
 
     let mut plain = Vec::new();
     let mut cursor = 0usize;

@@ -336,9 +336,24 @@ export async function clearAllApplicationStorage(): Promise<void> {
     const sessionKeysToRemove: string[] = [];
     for (let i = 0; i < sessionStorage.length; i += 1) {
         const key = sessionStorage.key(i);
-        if (key && key.startsWith('theorem-')) {
+        if (key && (key.startsWith('theorem-') || key.startsWith('theorem_web_cloud_dek:'))) {
             sessionKeysToRemove.push(key);
         }
     }
     sessionKeysToRemove.forEach((key) => sessionStorage.removeItem(key));
+
+    if (!isTauri() && typeof indexedDB !== 'undefined') {
+        try {
+            indexedDB.deleteDatabase('theorem-opds-swr');
+            const { keys, del } = await import('idb-keyval');
+            const idbKeys = await keys();
+            await Promise.all(
+                idbKeys
+                    .filter((k) => typeof k === 'string' && k.startsWith('theorem-web-cloud-state:'))
+                    .map((k) => del(k)),
+            );
+        } catch {
+            // Non-critical IndexedDB cleanup best-effort.
+        }
+    }
 }

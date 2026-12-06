@@ -398,6 +398,10 @@ export async function webCloudSyncNow(): Promise<CloudSyncReport> {
         throw new Error(await parseApiError(pullRes, "Failed to pull cloud updates"));
     }
     const pull = (await pullRes.json()) as PullResponse;
+    if (pull.keyEpoch && pull.keyEpoch !== currentEpoch) {
+        clearUnlockedWebDek(uid);
+        throw new Error("Cloud encryption key epoch changed on another device. Unlock your sync key again.");
+    }
     currentEpoch = pull.keyEpoch || currentEpoch;
 
     let pulledDeltas = 0;

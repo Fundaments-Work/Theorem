@@ -1,12 +1,13 @@
+import { isSafeWebUrl } from "./url-safety";
+
 /**
  * Unified external URL opener for Theorem.
  *
- * Uses Tauri's `@tauri-apps/plugin-opener` on native desktop/mobile platforms,
- * falling back to `window.open` in standard browser environments or when
- * the native plugin is unavailable.
+ * Enforces an explicit http(s) scheme check, then uses `@tauri-apps/plugin-opener`
+ * on native platforms or `window.open` with `noopener,noreferrer` on web.
  */
 export async function openExternalUrl(url: string): Promise<void> {
-    if (!url) return;
+    if (!isSafeWebUrl(url)) return;
 
     try {
         const { openUrl } = await import("@tauri-apps/plugin-opener");
