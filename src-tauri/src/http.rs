@@ -249,7 +249,7 @@ pub(crate) fn read_blocking_text_bounded(
 /// itself; reqwest 0.13 would instead verify through the OS trust store
 /// (rustls-platform-verifier), which needs JNI set-up on Android, and would
 /// fail without a process-wide crypto provider (the CLI and tests have none).
-fn tls_config() -> Result<rustls::ClientConfig, String> {
+pub(crate) fn tls_config() -> Result<rustls::ClientConfig, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
@@ -275,6 +275,22 @@ fn remember<C>(
     })
     .as_ref()
     .map_err(Clone::clone)
+}
+
+/// Direct object-storage transfer client (presigned R2 URLs): no cookies,
+/// no automatic redirects (so bearer credentials can never be forwarded).
+pub(crate) fn direct_object_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    remember(&CLIENT, "direct-object", || {
+        reqwest::Client::builder()
+            .tls_backend_preconfigured(tls_config()?)
+            .user_agent(THEOREM_USER_AGENT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .dns_resolver(std::sync::Arc::new(SafeDnsResolver))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string())
+    })
 }
 
 /// Short requests: catalogs, feeds, articles, definitions. Theorem's user

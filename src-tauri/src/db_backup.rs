@@ -338,6 +338,14 @@ pub fn strip_device_identity(conn: &Connection) -> Result<(), String> {
         params![SYNC_PROVISIONED_KV_KEY],
     )
     .map_err(|e| e.to_string())?;
+    for tbl in [
+        "cloud_sync_state",
+        "cloud_deleted_markers",
+        "cloud_blob_state",
+        "sync_provision_state",
+    ] {
+        let _ = conn.execute(&format!("DELETE FROM {tbl}"), []);
+    }
     Ok(())
 }
 
@@ -406,6 +414,30 @@ pub fn carry_device_identity(live: &Connection, incoming: &Connection) -> Result
             params![SYNC_PROVISIONED_KV_KEY],
         )
         .map_err(|e| e.to_string())?;
+    let _ = incoming.execute("DELETE FROM sync_provision_state", []);
+    if let Ok(mut stmt) = live.prepare(
+        "SELECT uid, email, portal_origin, api_origin, key_epoch, last_cloud_seq, last_cloud_sync_at, server_clock_offset_ms
+         FROM cloud_sync_state WHERE id = 1",
+    ) {
+        if let Ok(row) = stmt.query_row([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, u32>(4)?,
+                r.get::<_, u64>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, i64>(7)?,
+            ))
+        }) {
+            let _ = incoming.execute(
+                "INSERT OR REPLACE INTO cloud_sync_state (id, uid, email, portal_origin, api_origin, key_epoch, last_cloud_seq, last_cloud_sync_at, server_clock_offset_ms)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7],
+            );
+        }
+    }
     Ok(())
 }
 

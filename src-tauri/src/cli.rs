@@ -28,6 +28,7 @@ use rusqlite::OptionalExtension;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 
+mod auth;
 mod card;
 mod dict;
 mod feeds;
@@ -43,6 +44,7 @@ mod storage;
 mod store;
 mod sync;
 
+use auth::*;
 pub(crate) use card::*;
 use dict::*;
 use feeds::*;
@@ -171,10 +173,15 @@ enum Command {
         #[command(subcommand)]
         command: OpdsCommand,
     },
-    /// Manage P2P device sync
+    /// Manage P2P device sync and Cloud Sync
     Sync {
         #[command(subcommand)]
         command: SyncCommand,
+    },
+    /// Manage Theorem Cloud Sync sign-in, coupons, and sync keys
+    Auth {
+        #[command(subcommand)]
+        command: AuthCommand,
     },
     /// Storage usage and cleanup
     Storage {
@@ -214,6 +221,7 @@ const SUBCOMMANDS: &[&str] = &[
     "feeds",
     "opds",
     "sync",
+    "auth",
     "storage",
     "stats",
     "export",
@@ -358,6 +366,7 @@ fn command_writes(command: &Command) -> bool {
         Command::Opds { command } => matches!(command, OpdsCommand::Download { .. }),
         Command::Storage { command } => matches!(command, StorageCommand::Cleanup),
         Command::Sync { .. } => true,
+        Command::Auth { command } => !matches!(command, AuthCommand::Status),
         _ => false,
     }
 }
@@ -386,7 +395,17 @@ fn run(command: Command, output: &Output, data_dir: &std::path::Path) -> i32 {
                 0
             }
         }
-        // Sync needs the iroh engine, which runs inside a Tauri app context.
+        // P2P sync needs the iroh engine, which runs inside a Tauri app context.
+        // `theorem sync cloud` runs directly against SQLite + Cloud Sync without a display.
+        Command::Sync {
+            command: SyncCommand::Cloud,
+        } => {
+            let ctx = match Ctx::open_at(data_dir) {
+                Ok(ctx) => ctx,
+                Err(e) => return output.error(&e),
+            };
+            run_sync_cloud(output, &ctx)
+        }
         Command::Sync { command } => {
             with_sync_app(output, data_dir, |app| run_sync(output, app, command))
         }
@@ -397,6 +416,7 @@ fn run(command: Command, output: &Output, data_dir: &std::path::Path) -> i32 {
             };
             let ctx = &ctx;
             match other {
+                Command::Auth { command } => run_auth(output, ctx, command),
                 Command::Search {
                     query,
                     book_id,
@@ -569,6 +589,8 @@ mod tests {
 
         assert!(!launches_gui(&args(&["library", "list"])));
         assert!(!launches_gui(&args(&["--json", "library", "list"])));
+        assert!(!launches_gui(&args(&["auth", "status"])));
+        assert!(!launches_gui(&args(&["sync", "cloud"])));
         assert!(!launches_gui(&args(&["help"])));
         // Typos, flags alone and missing files are usage errors, not the app.
         assert!(!launches_gui(&args(&["libary"])));
@@ -583,5 +605,21 @@ mod tests {
             "list"
         ])));
         assert!(!launches_gui(&args(&["--data-dir", "/tmp/custom"])));
+    }
+
+    #[test]
+    fn auth_status_runs_headlessly_without_display() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = Output::new(true, true);
+        let code = dispatch(&[
+            "--json".to_string(),
+            "--data-dir".to_string(),
+            dir.path().to_string_lossy().into_owned(),
+            "auth".to_string(),
+            "status".to_string(),
+        ]);
+        assert_eq!(code, 0);
+        let ctx = Ctx::open_at(dir.path()).unwrap();
+        assert_eq!(run_auth(&output, &ctx, AuthCommand::Status), 0);
     }
 }

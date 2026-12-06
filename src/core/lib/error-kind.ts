@@ -17,6 +17,12 @@ export type ErrorKind =
     | "invalid_input"
     | "io"
     | "network"
+    | "unauthorized"
+    | "forbidden"
+    | "quota_exceeded"
+    | "rate_limited"
+    | "crypto"
+    | "conflict"
     | "internal";
 
 const KINDS: ReadonlySet<string> = new Set<ErrorKind>([
@@ -27,6 +33,12 @@ const KINDS: ReadonlySet<string> = new Set<ErrorKind>([
     "invalid_input",
     "io",
     "network",
+    "unauthorized",
+    "forbidden",
+    "quota_exceeded",
+    "rate_limited",
+    "crypto",
+    "conflict",
     "internal",
 ]);
 

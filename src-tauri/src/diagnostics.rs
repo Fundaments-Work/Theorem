@@ -239,6 +239,67 @@ fn read_tail(path: &Path, max: u64) -> std::io::Result<(Vec<u8>, bool)> {
     Ok((buf, truncated))
 }
 
+fn redact_sensitive_text(text: &str, home: Option<&Path>) -> String {
+    let mut out = redact_home(text, home);
+    out = scrub_bearer_tokens(&out);
+    out = scrub_sensitive_query_params(&out);
+    out = scrub_emails(&out);
+    out
+}
+
+fn scrub_bearer_tokens(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("Bearer ") {
+        result.push_str(&rest[..pos]);
+        result.push_str("Bearer <redacted>");
+        let after = &rest[pos + "Bearer ".len()..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    result.push_str(rest);
+    result
+}
+
+fn scrub_sensitive_query_params(text: &str) -> String {
+    let mut current = text.to_string();
+    for key in ["X-Amz-Signature=", "X-Amz-Credential=", "code=", "token="] {
+        let mut out = String::with_capacity(current.len());
+        let mut rest = current.as_str();
+        while let Some(pos) = rest.find(key) {
+            out.push_str(&rest[..pos]);
+            out.push_str(key);
+            out.push_str("<redacted>");
+            let after = &rest[pos + key.len()..];
+            let end = after
+                .find(|c: char| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | ')' | '>'))
+                .unwrap_or(after.len());
+            rest = &after[end..];
+        }
+        out.push_str(rest);
+        current = out;
+    }
+    current
+}
+
+fn scrub_emails(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for token in text.split_inclusive(char::is_whitespace) {
+        if let Some((local, domain)) = token.trim().split_once('@') {
+            if !local.is_empty() && domain.contains('.') && !token.contains("://") {
+                let trailing = &token[token.trim_end().len()..];
+                out.push_str("<email-redacted>");
+                out.push_str(trailing);
+                continue;
+            }
+        }
+        out.push_str(token);
+    }
+    out
+}
+
 fn redact_home(text: &str, home: Option<&Path>) -> String {
     let Some(home) = home.map(|h| h.to_string_lossy().into_owned()) else {
         return text.to_string();
@@ -283,7 +344,7 @@ pub fn build_log_bundle(
             bytes.len(),
             if truncated { " (newest part only)" } else { "" }
         ));
-        let text = redact_home(&String::from_utf8_lossy(&bytes), home);
+        let text = redact_sensitive_text(&String::from_utf8_lossy(&bytes), home);
         zip.start_file(format!("logs/{name}"), options)
             .map_err(|e| format!("Failed to add {name}: {e}"))?;
         zip.write_all(text.as_bytes())

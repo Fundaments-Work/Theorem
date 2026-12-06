@@ -135,6 +135,7 @@ pub(super) fn setup_db() -> Connection {
     .unwrap();
     conn.execute_batch(SYNC_CONFLICTS_SCHEMA).unwrap();
     conn.execute_batch(SYNC_PROVISION_STATE_SCHEMA).unwrap();
+    conn.execute_batch(CLOUD_SYNC_SCHEMA).unwrap();
     conn
 }
 

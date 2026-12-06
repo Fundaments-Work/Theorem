@@ -18,6 +18,8 @@ pub mod cli;
 mod cli_text;
 #[cfg(not(target_os = "android"))]
 pub mod cli_tui;
+pub mod cloud_keystore;
+pub mod cloud_sync;
 pub mod cover_protocol;
 mod database;
 mod db_backup;
@@ -458,6 +460,16 @@ pub fn run() {
             sync_commands::sync_run_round_rust,
             file_transfer::download_book_file,
             sync_commands::clear_sync_databases,
+            cloud_sync::cloud_auth_status,
+            cloud_sync::cloud_auth_start_device_login,
+            cloud_sync::cloud_auth_poll_device_login,
+            cloud_sync::cloud_auth_logout,
+            cloud_sync::cloud_redeem_coupon,
+            cloud_sync::cloud_key_setup,
+            cloud_sync::cloud_key_unlock,
+            cloud_sync::cloud_sync_now,
+            cloud_sync::cloud_upload_book_blob,
+            cloud_sync::cloud_download_book_blob,
             android::set_android_fingerprint,
             android::reminder_status,
             android::system_insets,

@@ -58,6 +58,8 @@ fn open_migration_connection(db_path: &Path) -> Result<Connection, String> {
         .map_err(|e| format!("Failed to run schema migrations: {e}"))?;
     conn.execute_batch(SYNC_PROVISION_STATE_SCHEMA)
         .map_err(|e| format!("Failed to run schema migrations: {e}"))?;
+    conn.execute_batch(CLOUD_SYNC_SCHEMA)
+        .map_err(|e| format!("Failed to run schema migrations: {e}"))?;
     conn.execute_batch(DB_PER_CONNECTION_PRAGMAS)
         .map_err(|e| format!("Failed to set connection PRAGMAs: {e}"))?;
     Ok(conn)
@@ -278,6 +280,37 @@ pub(super) const SYNC_PROVISION_STATE_SCHEMA: &str = r#"
     CREATE TABLE IF NOT EXISTS sync_provision_state (
         entity_key TEXT PRIMARY KEY,
         content_hash TEXT NOT NULL,
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+"#;
+
+/// Device-local Cloud Sync cursors, blinded deletion markers, and encrypted
+/// book blob state (excluded from `.theorem-backup` and `AppSettings`).
+pub(super) const CLOUD_SYNC_SCHEMA: &str = r#"
+    CREATE TABLE IF NOT EXISTS cloud_sync_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        uid TEXT NOT NULL,
+        email TEXT,
+        portal_origin TEXT NOT NULL,
+        api_origin TEXT NOT NULL,
+        key_epoch INTEGER NOT NULL DEFAULT 0,
+        last_cloud_seq INTEGER NOT NULL DEFAULT 0,
+        last_cloud_sync_at TEXT,
+        server_clock_offset_ms INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS cloud_deleted_markers (
+        entity_key TEXT PRIMARY KEY,
+        entity_hmac TEXT NOT NULL,
+        deleted_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS cloud_blob_state (
+        book_id TEXT PRIMARY KEY,
+        blob_hash TEXT NOT NULL,
+        blob_hmac TEXT NOT NULL,
+        remote_status TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
 "#;

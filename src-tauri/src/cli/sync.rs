@@ -15,6 +15,8 @@ pub(super) enum SyncCommand {
         #[arg(long)]
         device: Option<String>,
     },
+    /// Run a Theorem Cloud Sync round now (headless)
+    Cloud,
 }
 
 const SYNC_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -26,6 +28,56 @@ pub(super) fn run_sync(output: &Output, app: &tauri::AppHandle, command: SyncCom
         SyncCommand::Pair { code } => sync_pair(output, app, &code),
         SyncCommand::Unpair { device_id } => sync_unpair(output, app, &device_id),
         SyncCommand::Now { device } => sync_now(output, app, device.as_deref()),
+        SyncCommand::Cloud => {
+            let Some(store) = tauri::Manager::path(app)
+                .app_data_dir()
+                .ok()
+                .and_then(|dir| crate::database::DataStore::open(&dir).ok())
+            else {
+                return output.error("failed to open library database");
+            };
+            let dir = store.dir().to_path_buf();
+            run_cloud_sync_inner(output, &dir, &store)
+        }
+    }
+}
+
+pub(super) fn run_sync_cloud(output: &Output, ctx: &Ctx) -> i32 {
+    run_cloud_sync_inner(output, ctx.dir(), &ctx.store)
+}
+
+fn run_cloud_sync_inner(
+    output: &Output,
+    dir: &std::path::Path,
+    store: &crate::database::DataStore,
+) -> i32 {
+    let origin = crate::cloud_sync::resolve_api_origin();
+    let dir_buf = dir.to_path_buf();
+    let store_owned = store.clone();
+    match block_on(move || async move {
+        tokio::time::timeout(
+            SYNC_ROUND_TIMEOUT,
+            crate::cloud_sync::run_cloud_sync_round_in(&dir_buf, &store_owned, &origin),
+        )
+        .await
+    }) {
+        Ok(Ok(report)) => {
+            if output.json {
+                output.print_json(&report)
+            } else {
+                println!(
+                    "{}: pulled {} delta(s) ({} entries), pushed seq {:?}, cloud seq {}",
+                    output.green("cloud sync"),
+                    report.pulled_deltas,
+                    report.merged_entries,
+                    report.pushed_seq,
+                    report.last_cloud_seq
+                );
+                0
+            }
+        }
+        Ok(Err(e)) => output.error(&e),
+        Err(_) => output.error("cloud sync timed out"),
     }
 }
 

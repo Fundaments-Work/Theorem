@@ -38,6 +38,18 @@ pub enum ErrorKind {
     Io,
     /// A network request failed.
     Network,
+    /// Authentication is missing, expired, or revoked.
+    Unauthorized,
+    /// The account lacks permission or an active entitlement.
+    Forbidden,
+    /// A storage quota or size ceiling was exceeded.
+    QuotaExceeded,
+    /// The remote service asked the client to slow down.
+    RateLimited,
+    /// Client-side encryption, decryption, or key verification failed.
+    Crypto,
+    /// An optimistic concurrency check failed (e.g. stale sequence or epoch).
+    Conflict,
     /// Anything else.
     Internal,
 }
@@ -52,6 +64,12 @@ impl ErrorKind {
             Self::InvalidInput => "invalid_input",
             Self::Io => "io",
             Self::Network => "network",
+            Self::Unauthorized => "unauthorized",
+            Self::Forbidden => "forbidden",
+            Self::QuotaExceeded => "quota_exceeded",
+            Self::RateLimited => "rate_limited",
+            Self::Crypto => "crypto",
+            Self::Conflict => "conflict",
             Self::Internal => "internal",
         }
     }

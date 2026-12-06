@@ -23,10 +23,20 @@ export async function initSentry(
         ],
         tracesSampleRate: environment === "production" ? 0.1 : 1.0,
         beforeSend(event) {
+            const scrub = (s?: string) =>
+                s
+                    ?.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer <redacted>")
+                    .replace(/([?&](?:code|token|X-Amz-Signature|X-Amz-Credential)=)[^&\s]+/gi, "$1<redacted>")
+                    .replace(/\b[^\s@]+@[^\s@]+\.[^\s@]+\b/g, "<email-redacted>");
+            if (event.message) event.message = scrub(event.message);
             if (event.breadcrumbs) {
                 for (const crumb of event.breadcrumbs) {
+                    if (crumb.message) crumb.message = scrub(crumb.message);
                     if (crumb.data && "filePath" in crumb.data) {
                         delete crumb.data.filePath;
+                    }
+                    if (crumb.data && typeof crumb.data.url === "string") {
+                        crumb.data.url = scrub(crumb.data.url);
                     }
                 }
             }
