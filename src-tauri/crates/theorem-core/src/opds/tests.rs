@@ -624,3 +624,28 @@ fn xml_base_on_the_feed_changes_resolution() {
         "https://cdn.example/books/b.epub"
     );
 }
+
+#[test]
+fn opds2_separates_primary_ebook_and_companion_audiobook() {
+    let doc = r#"{
+        "metadata": { "title": "Catalog" },
+        "publications": [{
+            "metadata": { "identifier": "urn:1342", "title": "Pride and Prejudice" },
+            "links": [
+                { "rel": "http://opds-spec.org/acquisition/open-access", "href": "https://catalog.fundaments.work/opds/audio?id=1342", "type": "application/audiobook+json", "title": "Audiobook · 13h 06m" },
+                { "rel": "http://opds-spec.org/acquisition/open-access", "href": "https://www.gutenberg.org/ebooks/1342.epub3.images", "type": "application/epub+zip" }
+            ]
+        }]
+    }"#;
+    let f = feed(
+        doc.as_bytes(),
+        "application/opds+json",
+        "https://catalog.fundaments.work/opds/index.json",
+    );
+    let e = &f.entries[0];
+    assert_eq!(e.primary, Some(1));
+    assert_eq!(e.audiobook_primary, Some(0));
+    assert_eq!(e.acquisitions[1].format, Some("epub"));
+    assert_eq!(e.acquisitions[0].format, Some("audiobook"));
+    assert!(e.acquisitions[0].downloadable);
+}

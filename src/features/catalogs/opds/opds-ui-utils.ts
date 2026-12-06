@@ -1,6 +1,22 @@
 import type { OpdsAcquisition, OpdsEntry } from "../../../core/types";
 import { formatLabel } from "../catalog-facets";
 
+export const AUDIOBOOK_FORMATS = new Set<string>(["m4b", "m4a", "mp3", "aac", "opus", "audiobook"]);
+
+export function isAudiobookAcquisition(a: Pick<OpdsAcquisition, "format" | "mime">): boolean {
+    if (a.format && AUDIOBOOK_FORMATS.has(a.format)) return true;
+    const m = a.mime.toLowerCase();
+    return m.startsWith("audio/") || m.startsWith("application/audiobook+json");
+}
+
+export function companionAudiobook(entry: OpdsEntry): OpdsAcquisition | undefined {
+    const acquisitions = entry.acquisitions ?? [];
+    if (entry.audiobookPrimary !== undefined && acquisitions[entry.audiobookPrimary]) {
+        return acquisitions[entry.audiobookPrimary];
+    }
+    return acquisitions.find((a) => a.downloadable && a.kind !== "sample" && isAudiobookAcquisition(a));
+}
+
 export function formatBytes(bytes?: number): string {
     if (!bytes || bytes <= 0) return "";
     if (bytes < 1024) return `${bytes} B`;

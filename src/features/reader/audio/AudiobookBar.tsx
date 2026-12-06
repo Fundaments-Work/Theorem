@@ -8,6 +8,7 @@ import { useLibraryStore } from "../../../core/store";
 import type { BookAudioTrack } from "../../../core/types";
 import type { AudioChapter } from "../../../core/types";
 import { NativeAudiobookAudio, type AudiobookAudio } from "./native-audiobook";
+import { PlaylistAudio } from "./PlaylistAudio";
 
 const SKIP_SECONDS = 15;
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
@@ -102,14 +103,20 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
 
     // Create the audio element once per recording and resume at the saved position.
     const filePath = audioTrack.filePath;
+    const parts = audioTrack.parts;
     const hasChapters = audioTrack.chapters.length > 0;
     useEffect(() => {
-        const useNativeOpus = isTauri() && !isWebKitGTK() && (audioTrack.format === "opus" || /\.og[ga]$/i.test(filePath)) && !browserCanPlayOggOpus();
-        const audio: AudiobookAudio = isWebKitGTK()
-            ? new NativeAudiobookAudio(filePath, "linux_audiobook")
-            : useNativeOpus
-                ? new NativeAudiobookAudio(filePath, "opus_audiobook")
-                : new Audio(convertFileSrc(filePath));
+        const isRemoteUrl = /^(?:https?|blob):/i.test(filePath);
+        const useNativeOpus = !isRemoteUrl && isTauri() && !isWebKitGTK() && (audioTrack.format === "opus" || /\.og[ga]$/i.test(filePath)) && !browserCanPlayOggOpus();
+        const audio: AudiobookAudio = parts && parts.length > 1
+            ? new PlaylistAudio(parts)
+            : isRemoteUrl
+                ? new Audio(filePath)
+                : isWebKitGTK()
+                    ? new NativeAudiobookAudio(filePath, "linux_audiobook")
+                    : useNativeOpus
+                        ? new NativeAudiobookAudio(filePath, "opus_audiobook")
+                        : new Audio(convertFileSrc(filePath));
         audio.preload = "metadata";
         audio.playbackRate = trackRef.current.playbackSpeed || 1;
         audioRef.current = audio;
@@ -194,7 +201,7 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
             audio.src = "";
             audioRef.current = null;
         };
-    }, [bookId, filePath, saveProgress]);
+    }, [bookId, filePath, parts, saveProgress]);
 
     // Sleep timer: pause and clear once the deadline passes.
     useEffect(() => {

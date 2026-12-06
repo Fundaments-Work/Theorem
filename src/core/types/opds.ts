@@ -7,7 +7,19 @@
 export type OpdsDialect = "atom" | "opds2";
 export type OpdsFeedKind = "navigation" | "acquisition" | "mixed" | "empty";
 export type OpdsAcquisitionKind = "generic" | "openAccess" | "borrow" | "buy" | "sample" | "subscribe";
-export type OpdsFormat = "epub" | "pdf" | "cbz" | "cbr" | "mobi" | "fb2";
+export type OpdsFormat =
+    | "epub"
+    | "pdf"
+    | "cbz"
+    | "cbr"
+    | "mobi"
+    | "fb2"
+    | "m4b"
+    | "m4a"
+    | "mp3"
+    | "aac"
+    | "opus"
+    | "audiobook";
 
 export interface OpdsPrice {
     value: string;
@@ -59,8 +71,10 @@ export interface OpdsEntry {
     cover?: string;
     thumbnail?: string;
     acquisitions: OpdsAcquisition[];
-    /** Index into `acquisitions` of the best direct download. */
+    /** Index into `acquisitions` of the best direct ebook download. */
     primary?: number;
+    /** Index into `acquisitions` of the best companion audiobook download. */
+    audiobookPrimary?: number;
     detailHref?: string;
     webUrl?: string;
     related?: OpdsLink[];

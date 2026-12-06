@@ -146,9 +146,8 @@ mod cloud_wasm {
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         let subkeys =
             cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let check_tag =
-            cloud_crypto::compute_key_check_tag(&subkeys.key_check_key, uid, key_epoch)
-                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let check_tag = cloud_crypto::compute_key_check_tag(&subkeys.key_check_key, uid, key_epoch)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
         let recovery_words = cloud_crypto::dek_to_recovery_words(&dek)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
@@ -228,8 +227,14 @@ mod cloud_wasm {
         let dek = decode_dek(dek_b64)?;
         let subkeys =
             cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        cloud_crypto::decrypt_delta_payload(&subkeys.batch_key, uid, key_epoch, device_id, ciphertext)
-            .map_err(|_| JsValue::from_str("Failed to decrypt delta batch"))
+        cloud_crypto::decrypt_delta_payload(
+            &subkeys.batch_key,
+            uid,
+            key_epoch,
+            device_id,
+            ciphertext,
+        )
+        .map_err(|_| JsValue::from_str("Failed to decrypt delta batch"))
     }
 
     #[wasm_bindgen]
@@ -264,8 +269,14 @@ mod cloud_wasm {
         let dek = decode_dek(dek_b64)?;
         let subkeys =
             cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        cloud_crypto::decrypt_external_object(&subkeys.batch_key, uid, key_epoch, obj_hmac, ciphertext)
-            .map_err(|_| JsValue::from_str("Failed to decrypt external object"))
+        cloud_crypto::decrypt_external_object(
+            &subkeys.batch_key,
+            uid,
+            key_epoch,
+            obj_hmac,
+            ciphertext,
+        )
+        .map_err(|_| JsValue::from_str("Failed to decrypt external object"))
     }
 
     #[wasm_bindgen]
@@ -314,7 +325,10 @@ mod cloud_wasm {
     }
 
     #[wasm_bindgen]
-    pub fn wasm_cloud_blinded_entity_hmac(dek_b64: &str, entity_key: &str) -> Result<String, JsValue> {
+    pub fn wasm_cloud_blinded_entity_hmac(
+        dek_b64: &str,
+        entity_key: &str,
+    ) -> Result<String, JsValue> {
         let dek = decode_dek(dek_b64)?;
         let subkeys =
             cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -345,8 +359,14 @@ mod cloud_wasm {
         let dek = decode_dek(dek_b64)?;
         let subkeys =
             cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        cloud_crypto::encrypt_external_object(&subkeys.batch_key, uid, key_epoch, obj_hmac, plaintext)
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+        cloud_crypto::encrypt_external_object(
+            &subkeys.batch_key,
+            uid,
+            key_epoch,
+            obj_hmac,
+            plaintext,
+        )
+        .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     #[wasm_bindgen]

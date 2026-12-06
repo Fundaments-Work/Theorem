@@ -357,6 +357,7 @@ fn parse_entry(e: &Node, base: &str) -> Item {
         thumbnail: thumbnail.clone().or_else(|| cover.clone()),
         cover: cover.or(thumbnail),
         primary: pick_primary(&acquisitions),
+        audiobook_primary: pick_primary_audiobook(&acquisitions),
         acquisitions,
         detail_href,
         web_url,

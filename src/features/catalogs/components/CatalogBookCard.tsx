@@ -1,9 +1,9 @@
 import { memo } from "react";
-import { Check, Download, ExternalLink, Loader2 } from "lucide-react";
+import { Check, Download, ExternalLink, Headphones, Loader2 } from "lucide-react";
 import { cn } from "../../../core/lib/utils";
 import type { OpdsEntry } from "../../../core/types";
 import { TheoremBookCover } from "../../../ui";
-import { entryAction, entryAuthor } from "../opds/opds-ui-utils";
+import { companionAudiobook, entryAction, entryAuthor } from "../opds/opds-ui-utils";
 
 export interface CatalogBookCardProps {
     entry: OpdsEntry;
@@ -37,6 +37,7 @@ export const CatalogBookCard = memo(function CatalogBookCard({
 }: CatalogBookCardProps) {
     const action = entryAction(entry);
     const author = entryAuthor(entry);
+    const hasAudio = Boolean(companionAudiobook(entry));
     // Catalogs commonly serve a full-size image several times larger than the thumbnail.
     const coverSrc = entry.thumbnail || entry.cover;
     const canGet = action.kind === "download" || action.kind === "partial";
@@ -49,6 +50,17 @@ export const CatalogBookCard = memo(function CatalogBookCard({
         >
             <div className="relative aspect-[2/3] w-full overflow-hidden border border-[var(--color-border)] transition-[transform,box-shadow] duration-300 ease-out group-hover:-translate-y-1">
                 <TheoremBookCover title={entry.title} author={author || undefined} coverUrl={coverSrc} />
+
+                {hasAudio && (
+                    <span
+                        data-catalog-audio-badge=""
+                        className="absolute bottom-2 left-2 z-20 flex h-6 items-center gap-1 border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 text-[9px] text-[color:var(--color-text-secondary)]"
+                        title="Companion audiobook available"
+                    >
+                        <Headphones className="h-3 w-3 text-[color:var(--color-accent)]" />
+                        <span>Audio</span>
+                    </span>
+                )}
 
                 {(inLibrary || canGet || action.kind === "website") && (
                     <button

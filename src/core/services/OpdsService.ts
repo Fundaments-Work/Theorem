@@ -4,7 +4,11 @@ import { initTheoremCoreWasm, wasmOpdsExpandSearch, wasmOpdsParse } from "../lib
 import { importBooksFromFilesIncremental, importBooksIncremental } from "../lib/import";
 import { useLibraryStore } from "../store";
 import type {
+    AudioChapter,
+    AudioTrackPart,
     Book,
+    BookAudioTrack,
+    BookAudioTrackFormat,
     OpdsAcquisition,
     OpdsCatalog,
     OpdsCredentials,
@@ -198,11 +202,86 @@ const FEED_TTL_MS = 5 * 60 * 1000;
 const FEED_CACHE_MAX = 80;
 const feedCache = new Map<string, { at: number; loaded: OpdsLoaded }>();
 
+const IDB_NAME = "theorem-opds-swr";
+const IDB_STORE = "feeds";
+const IDB_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+const IDB_MAX_ENTRIES = 60;
+
+function openFeedSwrDb(): Promise<IDBDatabase | null> {
+    if (typeof indexedDB === "undefined") return Promise.resolve(null);
+    return new Promise((resolve) => {
+        try {
+            const req = indexedDB.open(IDB_NAME, 1);
+            req.onupgradeneeded = () => {
+                if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+                    req.result.createObjectStore(IDB_STORE, { keyPath: "key" });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+        } catch {
+            resolve(null);
+        }
+    });
+}
+
+async function readIdbFeed(key: string): Promise<{ at: number; loaded: OpdsLoaded } | null> {
+    const db = await openFeedSwrDb();
+    if (!db) return null;
+    try {
+        return await new Promise((resolve) => {
+            const tx = db.transaction(IDB_STORE, "readonly");
+            const get = tx.objectStore(IDB_STORE).get(key);
+            get.onsuccess = () => {
+                const val = get.result as { at?: number; loaded?: OpdsLoaded } | undefined;
+                if (!val?.loaded || typeof val.at !== "number" || Date.now() - val.at > IDB_STALE_MS) {
+                    resolve(null);
+                    return;
+                }
+                resolve({ at: val.at, loaded: val.loaded });
+            };
+            get.onerror = () => resolve(null);
+        });
+    } catch {
+        return null;
+    } finally {
+        db.close();
+    }
+}
+
+async function writeIdbFeed(key: string, loaded: OpdsLoaded): Promise<void> {
+    const db = await openFeedSwrDb();
+    if (!db) return;
+    try {
+        await new Promise<void>((resolve) => {
+            const tx = db.transaction(IDB_STORE, "readwrite");
+            const store = tx.objectStore(IDB_STORE);
+            store.put({ key, at: Date.now(), loaded });
+            const allReq = store.getAll();
+            allReq.onsuccess = () => {
+                const items = (allReq.result as { key: string; at: number }[] | undefined) ?? [];
+                if (items.length > IDB_MAX_ENTRIES) {
+                    items.sort((a, b) => a.at - b.at);
+                    for (const stale of items.slice(0, items.length - IDB_MAX_ENTRIES)) {
+                        store.delete(stale.key);
+                    }
+                }
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+        });
+    } catch {
+        // Non-critical cache failure.
+    } finally {
+        db.close();
+    }
+}
+
 function cacheKey(url: string, auth?: OpdsCredentials): string {
     return `${auth?.username ?? ""}@${url}`;
 }
 
-function remember(key: string, loaded: OpdsLoaded) {
+function remember(key: string, loaded: OpdsLoaded, persistSwr = false) {
     feedCache.delete(key);
     feedCache.set(key, { at: Date.now(), loaded });
     while (feedCache.size > FEED_CACHE_MAX) {
@@ -210,6 +289,7 @@ function remember(key: string, loaded: OpdsLoaded) {
         if (oldest === undefined) break;
         feedCache.delete(oldest);
     }
+    if (persistSwr) void writeIdbFeed(key, loaded);
 }
 
 export function clearOpdsCache(): void {
@@ -224,6 +304,8 @@ export interface LoadOptions {
     force?: boolean;
     /** Catalog origin for scoping Basic Auth credentials. */
     originUrl?: string;
+    /** Invoked asynchronously when a cached feed finishes refreshing in the background. */
+    onBackgroundRefresh?: (feed: LoadedFeed) => void;
 }
 
 export interface LoadedFeed {
@@ -276,11 +358,8 @@ function readOffline(url: string): OpdsLoaded | null {
     }
 }
 
-async function loadRaw(url: string, opts: LoadOptions = {}): Promise<OpdsLoaded> {
-    const scopedAuth = sameOrigin(opts.originUrl, url) ? opts.auth : undefined;
+async function fetchRawFromNetwork(url: string, opts: LoadOptions, scopedAuth?: OpdsCredentials): Promise<OpdsLoaded> {
     const key = cacheKey(url, scopedAuth);
-    const hit = feedCache.get(key);
-    if (!opts.force && hit && Date.now() - hit.at < FEED_TTL_MS) return hit.loaded;
     let loaded: OpdsLoaded;
     try {
         loaded = isTauri()
@@ -293,10 +372,35 @@ async function loadRaw(url: string, opts: LoadOptions = {}): Promise<OpdsLoaded>
     }
     // Only documents that are feeds are worth keeping; an auth challenge must be re-asked.
     if (loaded.outcome.type === "feed") {
-        remember(key, loaded);
+        remember(key, loaded, !scopedAuth);
         if (offlineEligible(url, scopedAuth)) saveOffline(url, loaded);
     }
     return loaded;
+}
+
+async function loadRaw(url: string, opts: LoadOptions = {}): Promise<OpdsLoaded> {
+    const scopedAuth = sameOrigin(opts.originUrl, url) ? opts.auth : undefined;
+    const key = cacheKey(url, scopedAuth);
+    const hit = feedCache.get(key);
+    if (!opts.force && hit && Date.now() - hit.at < FEED_TTL_MS) return hit.loaded;
+
+    if (!opts.force && !scopedAuth) {
+        const swr = await readIdbFeed(key);
+        if (swr) {
+            remember(key, swr.loaded, false);
+            if (Date.now() - swr.at >= FEED_TTL_MS) {
+                void fetchRawFromNetwork(url, opts, scopedAuth)
+                    .then((fresh) => {
+                        if (fresh.outcome.type === "feed") {
+                            opts.onBackgroundRefresh?.(expectFeed(fresh));
+                        }
+                    })
+                    .catch(() => undefined);
+            }
+            return swr.loaded;
+        }
+    }
+    return fetchRawFromNetwork(url, opts, scopedAuth);
 }
 
 export const OpdsService = {
@@ -416,6 +520,82 @@ export const OpdsService = {
         const imported = await importBooksFromFilesIncremental([new File([blob], name, { type: blob.type })], addBook, (_s, err) => failures.push(err));
         if (imported[0]) return imported[0];
         throw failures[0] instanceof Error ? failures[0] : new OpdsError("unsupported", "Theorem could not import this file.");
+    },
+
+    /** Resolve an OPDS companion audiobook acquisition (`application/audiobook+json` or direct audio file). */
+    async fetchAudiobookTrack(
+        acquisition: OpdsAcquisition,
+        opts: { auth?: OpdsCredentials; originUrl?: string } = {},
+    ): Promise<BookAudioTrack> {
+        const scopedAuth = sameOrigin(opts.originUrl, acquisition.href) ? opts.auth : undefined;
+        const headers = basicAuth(scopedAuth);
+        if (acquisition.format === "audiobook" || acquisition.mime.toLowerCase().includes("audiobook+json")) {
+            const targetUrl = isTauri() ? acquisition.href : browserCatalogUrl(acquisition.href);
+            const res = await fetch(targetUrl, { headers: { Accept: "application/audiobook+json, application/json", ...headers } });
+            if (!res.ok) throw statusError(res.status, res.headers);
+            const manifest = (await res.json()) as {
+                metadata?: { duration?: number };
+                readingOrder?: Array<{ href?: string; type?: string; title?: string; duration?: number }>;
+            };
+            const rawOrder = Array.isArray(manifest.readingOrder) ? manifest.readingOrder : [];
+            const parts: AudioTrackPart[] = [];
+            const chapters: AudioChapter[] = [];
+            let cursorSec = 0;
+            for (let i = 0; i < rawOrder.length; i++) {
+                const item = rawOrder[i];
+                if (!item?.href || !/^https?:\/\//i.test(item.href)) continue;
+                const dur = typeof item.duration === "number" && Number.isFinite(item.duration) && item.duration > 0 ? item.duration : 0;
+                const partTitle = item.title?.trim() || `Part ${parts.length + 1}`;
+                parts.push({
+                    title: partTitle,
+                    url: item.href,
+                    mime: item.type,
+                    durationSec: dur,
+                });
+                chapters.push({
+                    id: `part-${parts.length}`,
+                    title: partTitle,
+                    startSec: cursorSec,
+                    endSec: cursorSec + dur,
+                });
+                cursorSec += dur;
+            }
+            if (parts.length === 0) {
+                throw new OpdsError("unsupported", "This audiobook manifest contains no playable audio tracks.");
+            }
+            const firstMime = (parts[0].mime || "").toLowerCase();
+            const trackFormat: BookAudioTrackFormat = firstMime.includes("mp4") || parts[0].url.toLowerCase().endsWith(".m4b")
+                ? "m4b"
+                : firstMime.includes("ogg") || firstMime.includes("opus")
+                  ? "opus"
+                  : firstMime.includes("aac")
+                    ? "aac"
+                    : "mp3";
+            const totalDuration = typeof manifest.metadata?.duration === "number" && manifest.metadata.duration > 0
+                ? manifest.metadata.duration
+                : cursorSec;
+            return {
+                filePath: parts[0].url,
+                format: trackFormat,
+                durationSec: totalDuration,
+                currentPositionSec: 0,
+                playbackSpeed: 1,
+                chapters: parts.length > 1 ? chapters : [],
+                parts,
+            };
+        }
+
+        const format: BookAudioTrackFormat = acquisition.format === "m4b" || acquisition.format === "m4a" || acquisition.format === "aac" || acquisition.format === "opus"
+            ? acquisition.format
+            : "mp3";
+        return {
+            filePath: acquisition.href,
+            format,
+            durationSec: 0,
+            currentPositionSec: 0,
+            playbackSpeed: 1,
+            chapters: [],
+        };
     },
 };
 

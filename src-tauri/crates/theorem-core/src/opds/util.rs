@@ -85,6 +85,10 @@ pub fn is_drm_type(mime: &str) -> bool {
     DRM_TYPES.contains(&e.as_str())
 }
 
+pub fn is_audio_format(fmt: &str) -> bool {
+    matches!(fmt, "m4b" | "m4a" | "mp3" | "aac" | "opus" | "audiobook")
+}
+
 /// Importable format for a media type or file name.
 pub fn format_of(mime: &str, href: &str) -> Option<&'static str> {
     let t = essence(mime);
@@ -107,6 +111,18 @@ pub fn format_of(mime: &str, href: &str) -> Option<&'static str> {
         | "application/fb2+xml"
         | "application/x-zip-compressed-fb2"
         | "application/fb2+zip" => Some("fb2"),
+        "application/audiobook+json" => Some("audiobook"),
+        "audio/mp4" | "audio/x-m4b" | "audio/m4b" => {
+            if path.ends_with(".m4a") {
+                Some("m4a")
+            } else {
+                Some("m4b")
+            }
+        }
+        "audio/x-m4a" | "audio/m4a" => Some("m4a"),
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        "audio/aac" | "audio/x-aac" => Some("aac"),
+        "audio/ogg" | "audio/opus" => Some("opus"),
         _ => None,
     };
     if by_type.is_some() {
@@ -129,6 +145,12 @@ pub fn format_of(mime: &str, href: &str) -> Option<&'static str> {
             (".prc", "mobi"),
             (".fb2", "fb2"),
             (".fb2.zip", "fb2"),
+            (".m4b", "m4b"),
+            (".m4a", "m4a"),
+            (".mp3", "mp3"),
+            (".aac", "aac"),
+            (".ogg", "opus"),
+            (".opus", "opus"),
         ] {
             if path.ends_with(ext) {
                 return Some(f);
@@ -194,6 +216,12 @@ fn rank(a: &Acquisition) -> i32 {
         Some("cbr") => 44,
         Some("mobi") => 40,
         Some("fb2") => 35,
+        Some("audiobook") => 25,
+        Some("m4b") => 20,
+        Some("m4a") => 18,
+        Some("mp3") => 17,
+        Some("aac") => 16,
+        Some("opus") => 15,
         _ => 0,
     };
     score += match a.kind {
@@ -226,8 +254,24 @@ fn rank(a: &Acquisition) -> i32 {
 pub fn pick_primary(acqs: &[Acquisition]) -> Option<usize> {
     acqs.iter()
         .enumerate()
-        // A sample is never "the book"; it is offered separately.
-        .filter(|(_, a)| a.downloadable && a.kind != AcquisitionKind::Sample)
+        // A sample is never "the book"; companion audiobooks are picked separately.
+        .filter(|(_, a)| {
+            a.downloadable
+                && a.kind != AcquisitionKind::Sample
+                && !a.format.is_some_and(is_audio_format)
+        })
+        .max_by_key(|(i, a)| (rank(a), -(*i as i32)))
+        .map(|(i, _)| i)
+}
+
+pub fn pick_primary_audiobook(acqs: &[Acquisition]) -> Option<usize> {
+    acqs.iter()
+        .enumerate()
+        .filter(|(_, a)| {
+            a.downloadable
+                && a.kind != AcquisitionKind::Sample
+                && a.format.is_some_and(is_audio_format)
+        })
         .max_by_key(|(i, a)| (rank(a), -(*i as i32)))
         .map(|(i, _)| i)
 }

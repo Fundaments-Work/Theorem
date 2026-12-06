@@ -128,16 +128,24 @@ export interface AudioChapter {
     endSec: number;
 }
 
+export interface AudioTrackPart {
+    title: string;
+    url: string;
+    mime?: string;
+    durationSec: number;
+}
+
 export type BookAudioTrackFormat = BookAudioTrack["format"];
 
 export interface BookAudioTrack {
-    /** Local path to the .m4b/.m4a/.mp3 file */
+    /** Local path to the .m4b/.m4a/.mp3 file, or streaming URL of the first part */
     filePath: string;
     format: "m4b" | "mp3" | "aac" | "m4a" | "opus";
     durationSec: number;
     currentPositionSec: number;
     playbackSpeed: number;
     chapters: AudioChapter[];
+    parts?: AudioTrackPart[];
     lastListenedAt?: string;
 }
 

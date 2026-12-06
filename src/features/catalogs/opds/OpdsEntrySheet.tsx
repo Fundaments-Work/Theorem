@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { BookOpen, Download, ExternalLink, Loader2, Lock } from "lucide-react";
+import { BookOpen, Download, ExternalLink, Headphones, Loader2, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { sanitizeHtmlForDisplay } from "../../../core/lib/sanitize";
 import { openExternalUrl } from "../../../core/lib/open-external-url";
@@ -12,8 +12,10 @@ import { useCatalogDownload } from "./useCatalogDownload";
 import {
     WEBSITE_REASON_LABEL,
     acquisitionLabel,
+    companionAudiobook,
     entryAction,
     entryAuthor,
+    isAudiobookAcquisition,
     languageName,
     priceLabel,
 } from "./opds-ui-utils";
@@ -32,7 +34,7 @@ const chip = "border border-[var(--color-border)] bg-[var(--color-surface-muted)
 export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: OpdsEntrySheetProps) {
     const setRoute = useUIStore((state) => state.setRoute);
     const books = useLibraryStore((state) => state.books);
-    const { download, isBusy } = useCatalogDownload(auth, originUrl);
+    const { download, attachCompanion, isBusy } = useCatalogDownload(auth, originUrl);
 
     const [full, setFull] = useState<OpdsEntry | null>(entry);
     const [loadingDetail, setLoadingDetail] = useState(false);
@@ -73,11 +75,24 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
     const action = entryAction(shown);
     const author = entryAuthor(shown);
     const direct = shown.acquisitions.filter((a) => a.downloadable && a.kind !== "sample");
+    const ebookDirect = direct.filter((a) => !isAudiobookAcquisition(a));
+    const audioDirect = direct.filter(isAudiobookAcquisition);
+    const audiobook = companionAudiobook(shown);
     const samples = shown.acquisitions.filter((a) => a.kind === "sample" && a.downloadable);
     const others = shown.acquisitions.filter((a) => !a.downloadable && a.kind !== "sample");
     const busy = isBusy(shown.id);
 
     const getAcquisition = async (acquisition: OpdsAcquisition) => {
+        if (isAudiobookAcquisition(acquisition)) {
+            if (existingBook) {
+                const ok = await attachCompanion(existingBook, acquisition, shown.id);
+                if (ok) onClose();
+            } else {
+                const ok = await download({ ...shown, acquisitions: [acquisition, ...(shown.primary !== undefined ? [shown.acquisitions[shown.primary]] : [])], primary: shown.primary !== undefined ? 1 : undefined, audiobookPrimary: 0 }, { includeAudiobook: true });
+                if (ok) onClose();
+            }
+            return;
+        }
         // Reuse the shared flow, pointing it at the chosen file rather than the "best" one.
         const ok = await download({ ...shown, acquisitions: [acquisition], primary: 0 });
         if (ok) onClose();
@@ -127,9 +142,9 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                     )}
                     {detailError && <p className="text-xs text-[color:var(--color-error)]">{detailError}</p>}
 
-                    {direct.length > 0 && (
+                    {ebookDirect.length > 0 && (
                         <ul className="space-y-1.5">
-                            {direct.map((a) => {
+                            {ebookDirect.map((a) => {
                                 const isPrimary = shown.primary !== undefined && shown.acquisitions[shown.primary] === a;
                                 return (
                                     <li key={a.href}>
@@ -151,6 +166,32 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                                 );
                             })}
                         </ul>
+                    )}
+
+                    {audioDirect.length > 0 && (
+                        <div className="space-y-1.5 pt-1">
+                            <p className="text-[11px] text-[color:var(--color-text-muted)]">Companion audiobook</p>
+                            <ul className="space-y-1.5">
+                                {audioDirect.map((a) => (
+                                    <li key={a.href}>
+                                        <button
+                                            type="button"
+                                            disabled={busy || Boolean(existingBook?.audioTrack)}
+                                            onClick={() => void getAcquisition(a)}
+                                            className="flex w-full items-center justify-between gap-3 border border-[var(--color-border)] px-3 py-2 text-left text-xs text-[color:var(--color-text-secondary)] transition-colors hover:border-[var(--color-accent)] disabled:opacity-50"
+                                        >
+                                            <span className="flex min-w-0 items-center gap-2 truncate">
+                                                <Headphones className="h-3.5 w-3.5 shrink-0 text-[color:var(--color-accent)]" />
+                                                <span className="truncate">{acquisitionLabel(a)}</span>
+                                            </span>
+                                            <span className="shrink-0 text-[11px] text-[color:var(--color-text-muted)]">
+                                                {existingBook?.audioTrack ? "Attached" : existingBook ? "Attach" : "Ebook + Audio"}
+                                            </span>
+                                        </button>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
                     )}
 
                     {samples.length > 0 && direct.length === 0 && (
@@ -238,16 +279,31 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                 </button>
 
                 {existingBook ? (
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setRoute("reader", existingBook.id);
-                            onClose();
-                        }}
-                        className="flex items-center gap-1.5 bg-[var(--color-text-primary)] px-4 py-2 text-xs text-[var(--color-background)] transition-opacity hover:opacity-90"
-                    >
-                        <BookOpen className="h-3.5 w-3.5" /> Read Now
-                    </button>
+                    <>
+                        {audiobook && !existingBook.audioTrack && (
+                            <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                    void attachCompanion(existingBook, audiobook, shown.id).then((ok) => ok && onClose());
+                                }}
+                                className="flex items-center gap-1.5 border border-[var(--color-accent)] px-4 py-2 text-xs text-[color:var(--color-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Headphones className="h-3.5 w-3.5" />}
+                                Attach Audiobook
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setRoute("reader", existingBook.id);
+                                onClose();
+                            }}
+                            className="flex items-center gap-1.5 bg-[var(--color-text-primary)] px-4 py-2 text-xs text-[var(--color-background)] transition-opacity hover:opacity-90"
+                        >
+                            <BookOpen className="h-3.5 w-3.5" /> Read Now
+                        </button>
+                    </>
                 ) : action.kind === "website" ? (
                     action.url ? (
                         <button
@@ -259,17 +315,37 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                         </button>
                     ) : null
                 ) : action.kind === "none" ? null : (
-                    <button
-                        type="button"
-                        disabled={busy || loadingDetail}
-                        onClick={() => {
-                            void download(shown).then((ok) => ok && onClose());
-                        }}
-                        className="flex items-center gap-1.5 bg-[var(--color-text-primary)] px-4 py-2 text-xs text-[var(--color-background)] transition-opacity hover:opacity-90 disabled:opacity-50"
-                    >
-                        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                        {busy ? "Adding…" : "Add to Library"}
-                    </button>
+                    <>
+                        <button
+                            type="button"
+                            disabled={busy || loadingDetail}
+                            onClick={() => {
+                                void download(shown).then((ok) => ok && onClose());
+                            }}
+                            className={cn(
+                                "flex items-center gap-1.5 px-4 py-2 text-xs transition-opacity hover:opacity-90 disabled:opacity-50",
+                                audiobook
+                                    ? "border border-[var(--color-border)] text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]"
+                                    : "bg-[var(--color-text-primary)] text-[var(--color-background)]",
+                            )}
+                        >
+                            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                            {busy ? "Adding…" : audiobook ? "Add Ebook Only" : "Add to Library"}
+                        </button>
+                        {audiobook && (
+                            <button
+                                type="button"
+                                disabled={busy || loadingDetail}
+                                onClick={() => {
+                                    void download(shown, { includeAudiobook: true }).then((ok) => ok && onClose());
+                                }}
+                                className="flex items-center gap-1.5 bg-[var(--color-accent)] px-4 py-2 text-xs text-[color:var(--color-accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Headphones className="h-3.5 w-3.5" />}
+                                {busy ? "Adding…" : "Add Ebook + Audiobook"}
+                            </button>
+                        )}
+                    </>
                 )}
             </ModalFooter>
         </Modal>

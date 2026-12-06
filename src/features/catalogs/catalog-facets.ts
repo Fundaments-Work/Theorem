@@ -30,6 +30,12 @@ const FORMAT_LABELS: Record<string, string> = {
     mobi: "MOBI",
     azw3: "AZW3",
     fb2: "FB2",
+    audiobook: "Audiobook",
+    m4b: "M4B",
+    m4a: "M4A",
+    mp3: "MP3",
+    aac: "AAC",
+    opus: "OPUS",
 };
 
 /**

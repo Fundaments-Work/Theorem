@@ -163,9 +163,12 @@ pub struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
     pub acquisitions: Vec<Acquisition>,
-    /// Index into `acquisitions` of the best direct download, if any.
+    /// Index into `acquisitions` of the best direct ebook download, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub primary: Option<usize>,
+    /// Index into `acquisitions` of the best companion audiobook download, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audiobook_primary: Option<usize>,
     /// Full-entry document for catalogs that list partial entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail_href: Option<String>,

@@ -131,6 +131,10 @@ export function useOpdsBrowser(catalog: OpdsCatalog) {
                     auth: creds,
                     force: opts.force,
                     ...(creds ? { originUrl: catalog.url } : {}),
+                    onBackgroundRefresh: (fresh) => {
+                        if (id !== requestId.current) return;
+                        apply(crumbs, fresh.feed, opts.searchQuery ?? null);
+                    },
                 });
                 if (id !== requestId.current) return;
                 const save = pendingSave.current;

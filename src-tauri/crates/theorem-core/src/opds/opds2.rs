@@ -232,6 +232,7 @@ fn publication(p: &Value, base: &str) -> Entry {
         e.cover = e.thumbnail.clone();
     }
     e.primary = pick_primary(&e.acquisitions);
+    e.audiobook_primary = pick_primary_audiobook(&e.acquisitions);
     e
 }
 
