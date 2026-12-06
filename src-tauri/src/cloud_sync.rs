@@ -26,7 +26,7 @@ use crate::database::{
 };
 use crate::error::{AppError, ErrorKind};
 
-pub const DEFAULT_CLOUD_API_ORIGIN: &str = "https://api.theorem.fundaments.work";
+pub const DEFAULT_CLOUD_API_ORIGIN: &str = "https://theorem-api.fundaments.work";
 pub const DEFAULT_CLOUD_PORTAL_ORIGIN: &str = "https://theorem.fundaments.work";
 const EXTERNAL_OBJECT_THRESHOLD_BYTES: usize = 16 * 1024;
 const CLOUD_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
