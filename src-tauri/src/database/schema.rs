@@ -56,6 +56,8 @@ fn open_migration_connection(db_path: &Path) -> Result<Connection, String> {
         .map_err(|e| format!("Failed to run schema migrations: {e}"))?;
     conn.execute_batch(SYNC_CONFLICTS_SCHEMA)
         .map_err(|e| format!("Failed to run schema migrations: {e}"))?;
+    conn.execute_batch(SYNC_PROVISION_STATE_SCHEMA)
+        .map_err(|e| format!("Failed to run schema migrations: {e}"))?;
     conn.execute_batch(DB_PER_CONNECTION_PRAGMAS)
         .map_err(|e| format!("Failed to set connection PRAGMAs: {e}"))?;
     Ok(conn)
@@ -267,6 +269,16 @@ pub(super) const SYNC_CONFLICTS_SCHEMA: &str = r#"
         discarded_at INTEGER NOT NULL,
         detected_at INTEGER NOT NULL,
         dismissed INTEGER NOT NULL DEFAULT 0
+    );
+"#;
+
+/// Provisioned entry fingerprints (`entity_key -> content_hash`) shared across
+/// desktop, Android, and headless CLI sync runs.
+pub(super) const SYNC_PROVISION_STATE_SCHEMA: &str = r#"
+    CREATE TABLE IF NOT EXISTS sync_provision_state (
+        entity_key TEXT PRIMARY KEY,
+        content_hash TEXT NOT NULL,
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
 "#;
 

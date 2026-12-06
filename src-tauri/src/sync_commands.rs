@@ -1,9 +1,11 @@
 mod doc_merge;
 mod doc_ops;
+mod engine;
 mod pairing;
 
 pub use doc_merge::{ChangedDocEntries, DeletedEntity};
 pub use doc_ops::{DocEntryInput, DocWriteResult};
+pub use engine::{HydrateReport, ProvisionReport, RustSyncRoundReport};
 
 use crate::iroh_sync::{self};
 pub use crate::sync_state::SyncState;
@@ -104,6 +106,10 @@ pub async fn iroh_start(app: tauri::AppHandle) -> Result<IrohNodeIdResponse, Str
             let docs_path = data_dir.join("iroh-docs");
             let _ = std::fs::remove_dir_all(&blobs_path);
             let _ = std::fs::remove_dir_all(&docs_path);
+            let _ = crate::database::with_connection(
+                &app,
+                crate::database::clear_provision_hashes_inner,
+            );
             let _ = app.emit("sync-needs-reprovision", ());
         }
     }
@@ -445,6 +451,27 @@ pub async fn docs_purge_entities(
 ) -> Result<usize, String> {
     doc_merge::docs_purge_entities(app, entities).await
 }
+
+#[tauri::command]
+pub async fn sync_provision_from_sqlite(app: tauri::AppHandle) -> Result<ProvisionReport, String> {
+    engine::sync_provision_from_sqlite(app).await
+}
+
+#[tauri::command]
+pub async fn sync_hydrate_from_docs(
+    app: tauri::AppHandle,
+    full: Option<bool>,
+) -> Result<HydrateReport, String> {
+    engine::sync_hydrate_from_docs(app, full).await
+}
+
+#[tauri::command]
+pub async fn sync_run_round_rust(
+    app: tauri::AppHandle,
+    peer_device_id: String,
+) -> Result<RustSyncRoundReport, String> {
+    engine::sync_run_round_rust(app, peer_device_id).await
+}
 async fn get_docs_api_or_init(app: &tauri::AppHandle) -> Result<iroh_docs::api::DocsApi, String> {
     match get_docs_api(app).await {
         Ok(api) => Ok(api),
@@ -617,6 +644,7 @@ pub async fn clear_sync_databases(app: tauri::AppHandle) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&docs_path);
     let _ = std::fs::remove_file(&key_path);
     let _ = std::fs::remove_file(&paired_path);
+    let _ = crate::database::with_connection(&app, crate::database::clear_provision_hashes_inner);
 
     log::info!("[iroh-sync] Cleared sync databases, identity key, and paired devices");
     Ok(())

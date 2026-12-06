@@ -819,6 +819,14 @@ fn merge_sync_entries_rows(
                 connection.execute("DELETE FROM rss_articles WHERE id = ?1", params![id])?;
                 deleted_rss_articles.push(id.to_string());
             }
+            "rss_feed" => {
+                connection.execute(
+                    "DELETE FROM rss_article_content WHERE article_id IN (SELECT id FROM rss_articles WHERE feed_id = ?1)",
+                    params![id],
+                )?;
+                connection.execute("DELETE FROM rss_articles WHERE feed_id = ?1", params![id])?;
+                connection.execute("DELETE FROM rss_feeds WHERE id = ?1", params![id])?;
+            }
             _ => {}
         }
     }

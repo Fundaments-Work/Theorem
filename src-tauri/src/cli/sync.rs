@@ -140,9 +140,10 @@ fn sync_now(output: &Output, app: &tauri::AppHandle, device: Option<&str>) -> i3
     let started = std::time::Instant::now();
     let mut results = Vec::new();
     for device_id in targets {
-        let future = crate::sync_commands::docs_sync_now(app.clone(), device_id.clone());
+        let future = crate::sync_commands::sync_run_round_rust(app.clone(), device_id.clone());
         let outcome = match block_on(|| tokio::time::timeout(SYNC_ROUND_TIMEOUT, future)) {
-            Ok(Ok(())) => "ok".to_string(),
+            Ok(Ok(report)) if report.reached_peer => "ok".to_string(),
+            Ok(Ok(_)) => "peer offline".to_string(),
             Ok(Err(e)) => format!("failed: {e}"),
             Err(_) => "timed out".to_string(),
         };

@@ -596,18 +596,7 @@ pub(crate) async fn content_of(
 /// Keys of items the app deletes when another device deleted them. (Covers
 /// go with their book; deletion records and lists are not items.)
 pub(crate) fn is_deletable_key(key: &str) -> bool {
-    [
-        "book:",
-        "anno:",
-        "annotation:",
-        "collection:",
-        "rss_article:",
-        "rss_feed:",
-        "vocab:",
-        "vocabulary:",
-    ]
-    .iter()
-    .any(|prefix| key.starts_with(prefix))
+    theorem_sync_core::sync_engine::is_deletable_key(key)
 }
 
 pub(crate) fn stamp_of(record: &serde_json::Value) -> Option<i64> {

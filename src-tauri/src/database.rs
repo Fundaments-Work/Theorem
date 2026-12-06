@@ -27,6 +27,7 @@ mod schema;
 mod storage;
 mod sync_conflicts;
 mod sync_merge;
+mod sync_provision;
 #[cfg(test)]
 mod test_support;
 mod vocabulary;
@@ -43,6 +44,7 @@ pub use schema::*;
 pub use storage::*;
 pub use sync_conflicts::*;
 pub use sync_merge::*;
+pub use sync_provision::*;
 pub use vocabulary::*;
 
 type DbPool = Pool<SqliteConnectionManager>;

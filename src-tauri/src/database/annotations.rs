@@ -71,7 +71,6 @@ pub fn sqlite_get_book_annotations(
     })
 }
 
-#[cfg(test)]
 pub fn sqlite_get_all_annotations_inner(connection: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut stmt =
         connection.prepare("SELECT annotation_json FROM book_annotations ORDER BY updated_at")?;
