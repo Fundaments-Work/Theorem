@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 /// Legacy statistics remain present for peers that do not understand the extension.
 /// 5: optional cover edit stamps and removal markers. Cover entries retain
 /// their image data URL for older peers (a fallback image for removals).
-pub const SYNC_PROTOCOL: u8 = 5;
+/// 6: optional `blobHash` (cached file SHA-256) and `storeBookId` on `Book`
+/// entries; older peers (`<= 5`) ignore unknown optional fields.
+pub const SYNC_PROTOCOL: u8 = 6;
 
 /// The longest device name shown or sent.
 pub const MAX_DEVICE_NAME_CHARS: usize = 64;
