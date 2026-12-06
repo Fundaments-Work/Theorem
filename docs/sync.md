@@ -323,3 +323,12 @@ Both the Rust and TypeScript sync layers maintain strict downward dependency ord
 
 - **Rust**: `sync_state.rs` owns shared transport state (`SyncState`), device identity/pairing metadata, and diagnostics, imported downward by `sync_commands.rs` + `sync_commands/{pairing,doc_ops,doc_merge}.rs`, `sync_annotations.rs`, and `file_transfer.rs` (zero upward dependency from leaf modules back into `sync_commands`).
 - **TypeScript**: `sync-runtime-state.ts` (peer presence/round coordination & counters) → `sync-merge-engine.ts` (incoming entry reconciliation) → `sync-live-events.ts` (debounced live batches) → `sync-provision.ts` (outbox diffing & purge) → `sync-orchestrator.ts` (public coordinator & re-exports).
+
+## Optional Encrypted Cloud Sync
+
+Alongside offline P2P device sync (`iroh`), Theorem includes an optional end-to-end encrypted **Theorem Cloud Sync** client (`https://sync.fundaments.work`, account portal at `https://cloud.fundaments.work`, and browser reader at `https://read.fundaments.work`):
+
+- **Desktop & mobile (`src/core/lib/cloud-sync.ts`):** Signs in via RFC 8628 device flow, derives an Argonaut-wrapped DEK from a passphrase/recovery key inside `theorem-sync-core`, pushes/pulls zstd-compressed encrypted deltas + blinded entity/object HMACs, and optionally syncs encrypted book blobs via R2 presigned/gateway URLs.
+- **Web reader (`src/core/lib/web-cloud-sync.ts`):** Authenticates via same-site HttpOnly session cookies, executes the exact same `theorem-sync-core` crypto/delta primitives via `wasm_cloud_*` bindings, and persists delta cursors/manifests per `uid` in IndexedDB (`theorem-web-cloud-state:*`).
+- **Tier & auto-sync gating:** Free accounts (`plan = free`) keep `autoSync: false` (manual **Sync now**, 32 MiB metadata quota, zero blob quota, and daily push cap) so users only sync when requested. Paid/Beta tiers unlock encrypted book file sync (`blobQuotaBytes > 0`) and background auto-sync (`autoSync: true`).
+- **Settings UI (`src/features/settings/CloudSyncSection.tsx`):** Displays account tier/quota status (`webFetchAccountStatus` / `cloudAuthStatus`), passphrase/recovery setup, coupon redemption, and manual sync controls without altering local reading or free P2P sync.

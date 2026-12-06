@@ -60,15 +60,17 @@ readers, but a static redirect carries no CORS header, so browsers must skip it)
 (`DEFAULT_OPDS_PRESETS` in `OpdsService.ts`), shown as the Discover home.
 
 - **Curated on the server.** Shelves, the spotlight, search and categories are decided by the
-  private `fundaments-catalog` service (a Cloudflare Worker reading D1 and KV, refreshed by a sync
-  job). Changing them needs no app release, and later the same address carries the free eLibrary,
-  sign-in and a store section (store links never appear in the free shelves).
+  private `fundaments-catalog` service (static OPDS feeds served via Cloudflare Workers Static
+  Assets, plus VM-backed FTS5 search and LibriVox companion audio manifests). Changing them needs
+  no app release, and later the same address carries the free eLibrary, sign-in and a store section
+  (store links never appear in the free shelves).
 - **Its home has its own layout** (`DiscoverHome`, above); everything below the home is the normal
   catalog browser, so shelves, subjects and search behave exactly as in any catalog.
 - **Content.** Today it serves curated Project Gutenberg books (from Gutenberg's public catalog
-  data, with full-text search over all ~78,000 texts and 72 categories) and Standard Ebooks' new
-  releases. Book files and covers still download straight from gutenberg.org and
-  standardebooks.org.
+  data, with full-text search over all ~78,000 texts and 72 categories), LibriVox companion
+  audiobook links (`/opds/audio?id=<book_id>`), and Standard Ebooks' new releases. Book files and
+  covers download straight from gutenberg.org / standardebooks.org, and LibriVox streams play from
+  their public archive audio URLs.
 - **Gutenberg and Standard Ebooks themselves** are no longer in the app at all: their books reach
   readers through the home. Anyone can still add either by address, like any catalog. On upgrade
   the old built-in tabs are removed, except one the reader had signed in to (see Persistence).
@@ -109,11 +111,17 @@ maps between shapes and never knows which dialect it is browsing.
 | OPDS Authentication Document | Recognised on a 401 so the sign-in panel can use the server's own wording |
 | Acquisition detail | `opds:price`, nested `opds:indirectAcquisition`, acquisition kinds (open-access, borrow, buy, sample, subscribe), DRM media types (Adobe ADEPT, Readium LCP, …) |
 
-Each entry gets `acquisitions[]` with `format` (`epub`, `pdf`, `cbz`, `cbr`, `mobi`, `fb2`),
-`downloadable` (a direct, DRM-free, importable file) and `drm`, plus a ranked `primary` index: EPUB
-before PDF before comics before MOBI, open-access before generic, never a sample, the illustrated
-edition over "no images", plain EPUB over Kobo/"advanced" variants. Only a `primary` gives a
-one-tap "Get"; purchases, loans, subscriptions and DRM files are shown for what they are.
+Each entry gets `acquisitions[]` with `format` (`epub`, `pdf`, `cbz`, `cbr`, `mobi`, `fb2`, plus
+audiobook manifest/stream types such as `audiobook+json` and `mp3`/`m4b`/`ogg`/`opus`),
+`downloadable` (a direct, DRM-free, importable ebook file) and `drm`, plus a ranked `primary` index
+for the best ebook (EPUB before PDF before comics before MOBI, open-access before generic, never a
+sample, illustrated over "no images", plain EPUB over Kobo/"advanced" variants) and an optional
+`audiobookPrimary` index for a companion audiobook. Only a `primary` gives a one-tap get action;
+entries that also carry `audiobookPrimary` offer **Add Ebook Only**, **Add Ebook + Audiobook**, and
+(when the ebook is already imported without audio) **Attach Audiobook** (`useCatalogDownload` calls
+`OpdsService.fetchAudiobookTrack` to resolve Readium `application/audiobook+json` track playlists
+or direct audio streams into `BookAudioTrack`). Purchases, loans, subscriptions and DRM files are
+shown for what they are.
 
 Relative links are resolved against the **final** URL after redirects, not the one requested.
 
@@ -238,8 +246,11 @@ Library  (same import pipeline as "Add Books": metadata, cover extraction, dupli
   no image, the image fails to load, or its scheme is unsafe.
 - **Virtualization.** `OpdsGrid` mounts only the rows near the viewport (`@tanstack/react-virtual`,
   fixed row height, `ResizeObserver` for the column count); 3,000 books cost the same DOM as 30.
-- **Caching.** Feeds are cached 5 minutes in memory (cleared by Refresh). The built-in catalog's
-  home feed is also kept on disk and shown when offline (see The built-in catalog).
+- **Caching.** Feeds are cached in memory for 5 minutes (80-entry LRU, cleared by Refresh). Public
+  unauthenticated catalog feeds also use an IndexedDB stale-while-revalidate store (`theorem-opds-swr`,
+  7-day retention, 60-entry LRU) so repeat browsing paints immediately and updates via
+  `onBackgroundRefresh`. The built-in catalog's home feed is also kept on disk (`theorem-opds-offline:`)
+  and shown when offline.
 
 ## Testing
 

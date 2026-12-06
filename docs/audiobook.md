@@ -9,6 +9,8 @@ synthetic TTS into a full audiobook player. Audiobooks can also be
 
 ## Attaching Audio
 
+### Local files (desktop & mobile)
+
 Book context menu (library) → **Attach Audiobook...** → pick an
 `.m4b`/`.m4a`/`.mp3` file. The Rust command `extract_audiobook_metadata`
 (`src-tauri/src/audiobook.rs`) parses duration, title, author, cover art and
@@ -40,16 +42,27 @@ which only ever deletes inside `app_data_dir()/audiobooks`); an attached
 recording from anywhere else is never touched. Deleting the book, or replacing
 its recording with a different file, cleans up the same way.
 
+### OPDS / LibriVox companion audiobooks (all platforms, including web)
+
+Entries in Discover that carry a companion audiobook link (`audiobookPrimary`, e.g. LibriVox
+Readium `application/audiobook+json` manifests from `catalog.fundaments.work/opds/audio?id=<book_id>`)
+can be added via **Add Ebook + Audiobook** or linked to an already-imported book with **Attach
+Audiobook** (`OpdsService.fetchAudiobookTrack`). Theorem resolves the manifest `readingOrder` into
+streaming `parts[]` (`AudioTrackPart`) on `BookAudioTrack` without downloading multi-hundred-megabyte
+archives upfront, so companion audiobooks work across desktop, Android, and `read.fundaments.work`.
+
 ## The Player
 
 Opening a book with an attached track and toggling immersion mode swaps the
 reader's TTS row for `src/features/reader/audio/AudiobookBar.tsx`:
 
-- Streaming playback from the local file. On Linux desktop, a native GStreamer
-  `playbin` reads the selected file directly: WebKitGTK's GStreamer player does
-  not load Tauri's `asset://` scheme. Other platforms use `HTMLAudioElement`
-  through the Tauri asset protocol. No whole-audiobook copy enters the webview.
-  Container duration is replaced by the decoded duration once known.
+- Streaming playback from local files or remote playlists. On Linux desktop, local files use a
+  native GStreamer `playbin` because WebKitGTK's GStreamer player does not load Tauri's `asset://`
+  scheme. Other platforms (and remote HTTPS URLs) use `HTMLAudioElement` through Tauri's asset
+  protocol or direct streaming. Multi-part Readium/OPDS companion tracks (`parts[]`) use
+  `PlaylistAudio` (`src/features/reader/audio/PlaylistAudio.ts`), presenting cumulative duration and
+  seeking seamlessly across chapters/parts. No whole-audiobook copy enters the webview, and
+  container duration is replaced by the decoded duration once known.
 
 - Scrubber over the actual duration (click, drag, or arrow keys / Home / End
   when focused), ±15s skip buttons, speed chips (0.75–2×, `aria-pressed`),
