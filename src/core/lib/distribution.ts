@@ -7,7 +7,7 @@
  */
 export type DistributionChannel = "direct" | "play";
 
-export const CLOUD_PORTAL_ACCOUNT_URL = "https://theorem.fundaments.work/account/";
+export const CLOUD_PORTAL_ACCOUNT_URL = "https://cloud.fundaments.work/";
 
 export function getDistributionChannel(): DistributionChannel {
     if (typeof __DISTRIBUTION_CHANNEL__ !== "undefined" && __DISTRIBUTION_CHANNEL__ === "play") {
