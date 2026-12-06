@@ -1,0 +1,623 @@
+/**
+ * Browser end-to-end encrypted Cloud Sync client for `read.fundaments.work`.
+ *
+ * Uses the shared `.fundaments.work` HttpOnly session cookie with
+ * `credentials: "include"` against `https://sync.fundaments.work`, derives and
+ * unwraps keys inside `theorem-core` WASM (`Argon2id` + `ChaCha20-Poly1305`),
+ * and writes synced books/metadata into browser storage so every desktop and
+ * mobile book opens on the web.
+ */
+import { decompress as decompressZstd } from "fzstd";
+import { get as idbGet, set as idbSet } from "idb-keyval";
+import { useLibraryStore } from "../store";
+import { saveBookData } from "./storage";
+import { CLOUD_SYNC_API_ORIGIN } from "./distribution";
+import { initTheoremCoreWasm } from "./theorem-core";
+import { buildCoverEntry, coverEntryKey, needsCoverEntry } from "./sync-covers";
+import { mergeIncomingData } from "./sync-merge-engine";
+import { serializeBookForSync } from "./sync-provision";
+import {
+    annotationEntryKey,
+    tombstoneEntryKey,
+} from "./sync-runtime-state";
+import {
+    wasm_cloud_blinded_entity_hmac,
+    wasm_cloud_blinded_object_hmac,
+    wasm_cloud_decrypt_blob,
+    wasm_cloud_decrypt_delta,
+    wasm_cloud_decrypt_object,
+    wasm_cloud_encrypt_delta,
+    wasm_cloud_encrypt_object,
+    wasm_cloud_setup_key,
+    wasm_cloud_unlock_key,
+    wasm_cloud_zstd_raw_frame,
+} from "../wasm/theorem_core.js";
+import type { CloudSyncReport } from "./cloud-sync";
+
+const SYNC_PROTOCOL = 6;
+const WEB_DEVICE_ID = "web";
+const EXTERNAL_OBJECT_THRESHOLD_BYTES = 16 * 1024;
+const SESSION_DEK_PREFIX = "theorem_web_cloud_dek:";
+const WEB_SYNC_STATE_PREFIX = "theorem-web-cloud-state:";
+
+export interface WebAccountStatus {
+    signedIn: boolean;
+    uid: string | null;
+    email: string | null;
+    plan: string;
+    keyEpoch: number;
+    keyUnlocked: boolean;
+    lastCloudSeq: number;
+    lastCloudSyncAt: string | null;
+}
+
+interface UnlockedDekSession {
+    uid: string;
+    keyEpoch: number;
+    dekB64: string;
+}
+
+interface PersistedWebSyncState {
+    keyEpoch: number;
+    lastCloudSeq: number;
+    lastCloudSyncAt: string | null;
+    markers: Record<string, string>;
+}
+
+interface DeltaEnvelopePayload {
+    formatVersion: number;
+    protocol: number;
+    uid: string;
+    deviceId: string;
+    keyEpoch: number;
+    sentAtMs: number;
+    entries: Record<string, string>;
+    externalObjects: Record<string, string>;
+    deletedKeys: string[];
+}
+
+interface PullDeltaDescriptor {
+    seq: number;
+    deviceId: string;
+    sizeBytes: number;
+    downloadUrl: string;
+}
+
+interface PullResponse {
+    keyEpoch: number;
+    latestSeq: number;
+    deltas: PullDeltaDescriptor[];
+    serverTimeMs: number;
+}
+
+interface PushPrepareResponse {
+    reservationId: string;
+    deltaTarget: {
+        key: string;
+        uploadUrl: string;
+    };
+    objectTargets: Array<{
+        key: string;
+        uploadUrl: string;
+    }>;
+}
+
+interface PushCommitResponse {
+    seq: number;
+    keyEpoch: number;
+    serverTimeMs: number;
+}
+
+async function parseApiError(res: Response, fallback: string): Promise<string> {
+    try {
+        const body = (await res.json()) as { title?: string };
+        return body.title || fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+function getUnlockedDek(uid: string): UnlockedDekSession | null {
+    try {
+        const raw = sessionStorage.getItem(`${SESSION_DEK_PREFIX}${uid}`);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<UnlockedDekSession>;
+        if (parsed.uid !== uid || typeof parsed.dekB64 !== "string" || !parsed.dekB64) {
+            return null;
+        }
+        return {
+            uid: parsed.uid,
+            keyEpoch: typeof parsed.keyEpoch === "number" ? parsed.keyEpoch : 1,
+            dekB64: parsed.dekB64,
+        };
+    } catch {
+        return null;
+    }
+}
+
+function setUnlockedDek(session: UnlockedDekSession): void {
+    try {
+        sessionStorage.setItem(`${SESSION_DEK_PREFIX}${session.uid}`, JSON.stringify(session));
+    } catch {
+        // Ignore restricted sessionStorage contexts.
+    }
+}
+
+export function clearUnlockedWebDek(uid?: string): void {
+    try {
+        if (uid) {
+            sessionStorage.removeItem(`${SESSION_DEK_PREFIX}${uid}`);
+            return;
+        }
+        const toDelete: string[] = [];
+        for (let i = 0; i < sessionStorage.length; i++) {
+            const k = sessionStorage.key(i);
+            if (k && k.startsWith(SESSION_DEK_PREFIX)) toDelete.push(k);
+        }
+        for (const k of toDelete) sessionStorage.removeItem(k);
+    } catch {
+        // Ignore restricted sessionStorage contexts.
+    }
+}
+
+async function loadSyncState(uid: string): Promise<PersistedWebSyncState> {
+    try {
+        const saved = await idbGet<PersistedWebSyncState>(`${WEB_SYNC_STATE_PREFIX}${uid}`);
+        if (saved && typeof saved === "object") {
+            return {
+                keyEpoch: saved.keyEpoch || 0,
+                lastCloudSeq: saved.lastCloudSeq || 0,
+                lastCloudSyncAt: saved.lastCloudSyncAt ?? null,
+                markers: saved.markers ?? {},
+            };
+        }
+    } catch {
+        // Fall through to clean initial state.
+    }
+    return { keyEpoch: 0, lastCloudSeq: 0, lastCloudSyncAt: null, markers: {} };
+}
+
+async function saveSyncState(uid: string, state: PersistedWebSyncState): Promise<void> {
+    await idbSet(`${WEB_SYNC_STATE_PREFIX}${uid}`, state);
+}
+
+export async function webFetchAccountStatus(): Promise<WebAccountStatus> {
+    const res = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/me`, {
+        credentials: "include",
+    });
+    if (!res.ok) {
+        return {
+            signedIn: false,
+            uid: null,
+            email: null,
+            plan: "none",
+            keyEpoch: 0,
+            keyUnlocked: false,
+            lastCloudSeq: 0,
+            lastCloudSyncAt: null,
+        };
+    }
+    const profile = (await res.json()) as {
+        uid: string;
+        email: string | null;
+        entitlement?: { plan?: string };
+        keyEpoch: number | null;
+    };
+    const unlocked = getUnlockedDek(profile.uid);
+    const localState = await loadSyncState(profile.uid);
+    const keyEpoch = profile.keyEpoch ?? localState.keyEpoch ?? 0;
+    const keyMatches = Boolean(unlocked && (keyEpoch === 0 || unlocked.keyEpoch === keyEpoch));
+    return {
+        signedIn: true,
+        uid: profile.uid,
+        email: profile.email,
+        plan: profile.entitlement?.plan ?? "none",
+        keyEpoch,
+        keyUnlocked: keyMatches,
+        lastCloudSeq: localState.lastCloudSeq,
+        lastCloudSyncAt: localState.lastCloudSyncAt,
+    };
+}
+
+export async function webCloudLogout(uid?: string | null): Promise<void> {
+    clearUnlockedWebDek(uid ?? undefined);
+    await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/auth/logout`, {
+        method: "POST",
+        credentials: "include",
+    }).catch(() => undefined);
+}
+
+export async function webCloudKeySetup(
+    passphrase: string,
+    resetExisting = false,
+): Promise<{ keyEpoch: number; recoveryWords: string }> {
+    const status = await webFetchAccountStatus();
+    if (!status.signedIn || !status.uid) {
+        throw new Error("Sign in first via Theorem Cloud.");
+    }
+    const ok = await initTheoremCoreWasm();
+    if (!ok) throw new Error("Crypto WASM runtime unavailable");
+
+    let targetEpoch = 1;
+    if (resetExisting) {
+        const keyRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/key`, {
+            credentials: "include",
+        });
+        if (keyRes.ok) {
+            const cur = (await keyRes.json()) as { keyEpoch: number };
+            targetEpoch = cur.keyEpoch + 1;
+        }
+    }
+
+    const setupJson = wasm_cloud_setup_key(status.uid, targetEpoch, passphrase);
+    const parsed = JSON.parse(setupJson) as {
+        envelope: Record<string, unknown>;
+        dekB64: string;
+        recoveryWords: string;
+    };
+
+    const path = resetExisting ? "/v1/sync/key/reset" : "/v1/sync/key/init";
+    const res = await fetch(`${CLOUD_SYNC_API_ORIGIN}${path}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(parsed.envelope),
+    });
+    if (!res.ok) {
+        throw new Error(await parseApiError(res, "Failed to save sync key"));
+    }
+    const stored = (await res.json()) as { keyEpoch: number };
+    setUnlockedDek({
+        uid: status.uid,
+        keyEpoch: stored.keyEpoch,
+        dekB64: parsed.dekB64,
+    });
+    const prev = await loadSyncState(status.uid);
+    await saveSyncState(status.uid, {
+        keyEpoch: stored.keyEpoch,
+        lastCloudSeq: resetExisting ? 0 : prev.lastCloudSeq,
+        lastCloudSyncAt: prev.lastCloudSyncAt,
+        markers: resetExisting ? {} : prev.markers,
+    });
+    return { keyEpoch: stored.keyEpoch, recoveryWords: parsed.recoveryWords };
+}
+
+export async function webCloudKeyUnlock(
+    passphrase?: string,
+    recoveryWords?: string,
+): Promise<number> {
+    const status = await webFetchAccountStatus();
+    if (!status.signedIn || !status.uid) {
+        throw new Error("Sign in first via Theorem Cloud.");
+    }
+    const ok = await initTheoremCoreWasm();
+    if (!ok) throw new Error("Crypto WASM runtime unavailable");
+
+    const envRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/key`, {
+        credentials: "include",
+    });
+    if (envRes.status === 404) {
+        throw new Error("Cloud Sync key is not initialized yet. Set up your passphrase first.");
+    }
+    if (!envRes.ok) {
+        throw new Error(await parseApiError(envRes, "Failed to fetch sync key envelope"));
+    }
+    const envelopeJson = await envRes.text();
+    const unlockedJson = wasm_cloud_unlock_key(
+        envelopeJson,
+        status.uid,
+        passphrase || null,
+        recoveryWords || null,
+    );
+    const unlocked = JSON.parse(unlockedJson) as { dekB64: string; keyEpoch: number };
+    setUnlockedDek({
+        uid: status.uid,
+        keyEpoch: unlocked.keyEpoch,
+        dekB64: unlocked.dekB64,
+    });
+    return unlocked.keyEpoch;
+}
+
+function toMarkerString(val: string | Date | undefined | null, fallback = ""): string {
+    if (!val) return fallback;
+    return val instanceof Date ? val.toISOString() : String(val);
+}
+
+async function collectChangedEntries(
+    existingMarkers: Record<string, string>,
+): Promise<{
+    changed: Array<{ key: string; value: string; marker: string }>;
+    deletedKeys: string[];
+}> {
+    const lib = useLibraryStore.getState();
+    const candidates: Array<{ key: string; value: string; marker: string }> = [];
+
+    for (const book of lib.books) {
+        if (book.syncedWithoutFile) continue;
+        const val = serializeBookForSync(book);
+        const key = `book:${book.id}`;
+        const marker = toMarkerString(book.metadataUpdatedAt) || toMarkerString(book.lastReadAt) || String(val.length);
+        candidates.push({ key, value: val, marker });
+
+        if (needsCoverEntry(book.coverPath, book.coverUpdatedAt)) {
+            const coverVal = await buildCoverEntry(book.id, book);
+            if (coverVal) {
+                const cMarker = book.coverUpdatedAt ? `${book.coverUpdatedAt}:${book.coverPath ?? ""}` : (book.coverPath ?? "");
+                candidates.push({ key: coverEntryKey(book.id), value: coverVal, marker: cMarker });
+            }
+        }
+    }
+
+    for (const anno of lib.annotations) {
+        const key = annotationEntryKey(anno);
+        const value = JSON.stringify(anno);
+        candidates.push({ key, value, marker: toMarkerString(anno.updatedAt) || toMarkerString(anno.createdAt) });
+    }
+
+    for (const col of lib.collections) {
+        const key = `collection:${col.id}`;
+        const value = JSON.stringify(col);
+        candidates.push({ key, value, marker: toMarkerString(col.updatedAt) || toMarkerString(col.createdAt) });
+    }
+
+    const deletedKeys: string[] = [];
+    for (const tomb of lib.deletionTombstones) {
+        const key = tombstoneEntryKey(tomb);
+        const value = JSON.stringify(tomb);
+        candidates.push({ key, value, marker: toMarkerString(tomb.deletedAt) });
+        deletedKeys.push(`${tomb.entityType}:${tomb.entityId}`);
+    }
+
+    const changed = candidates.filter((c) => existingMarkers[c.key] !== c.marker);
+    return { changed, deletedKeys };
+}
+
+export async function webCloudSyncNow(): Promise<CloudSyncReport> {
+    const status = await webFetchAccountStatus();
+    if (!status.signedIn || !status.uid) {
+        throw new Error("Sign in first via Theorem Cloud.");
+    }
+    const uid = status.uid;
+    const dekSession = getUnlockedDek(uid);
+    if (!dekSession) {
+        throw new Error("Cloud Sync key is locked; unlock with your passphrase first.");
+    }
+    const ok = await initTheoremCoreWasm();
+    if (!ok) throw new Error("Crypto WASM runtime unavailable");
+
+    const syncState = await loadSyncState(uid);
+    let lastCloudSeq = syncState.lastCloudSeq;
+    let currentEpoch = dekSession.keyEpoch;
+
+    // 1. Pull unseen encrypted deltas and external objects.
+    const pullRes = await fetch(
+        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/pull?since=${lastCloudSeq}&limit=100`,
+        { credentials: "include" },
+    );
+    if (!pullRes.ok) {
+        throw new Error(await parseApiError(pullRes, "Failed to pull cloud updates"));
+    }
+    const pull = (await pullRes.json()) as PullResponse;
+    currentEpoch = pull.keyEpoch || currentEpoch;
+
+    let pulledDeltas = 0;
+    const mergedBatch: Record<string, string> = {};
+    const decoder = new TextDecoder();
+
+    for (const delta of pull.deltas) {
+        const dlRes = await fetch(delta.downloadUrl);
+        if (!dlRes.ok) {
+            throw new Error(`Download delta seq ${delta.seq} failed (HTTP ${dlRes.status})`);
+        }
+        const ct = new Uint8Array(await dlRes.arrayBuffer());
+        const compressed = wasm_cloud_decrypt_delta(
+            dekSession.dekB64,
+            uid,
+            currentEpoch,
+            delta.deviceId,
+            ct,
+        );
+        const plainBytes = decompressZstd(compressed);
+        const envelope = JSON.parse(decoder.decode(plainBytes)) as DeltaEnvelopePayload;
+
+        for (const [k, v] of Object.entries(envelope.entries ?? {})) {
+            mergedBatch[k] = v;
+        }
+        for (const [entryKey, objHmac] of Object.entries(envelope.externalObjects ?? {})) {
+            const objMetaRes = await fetch(
+                `${CLOUD_SYNC_API_ORIGIN}/v1/sync/objects/${encodeURIComponent(objHmac)}`,
+                { credentials: "include" },
+            );
+            if (!objMetaRes.ok) continue;
+            const objMeta = (await objMetaRes.json()) as { downloadUrl: string };
+            const objRes = await fetch(objMeta.downloadUrl);
+            if (!objRes.ok) continue;
+            const objCt = new Uint8Array(await objRes.arrayBuffer());
+            const objPlain = wasm_cloud_decrypt_object(
+                dekSession.dekB64,
+                uid,
+                currentEpoch,
+                objHmac,
+                objCt,
+            );
+            mergedBatch[entryKey] = decoder.decode(objPlain);
+        }
+        pulledDeltas += 1;
+    }
+
+    const mergedEntries = Object.keys(mergedBatch).length;
+    if (mergedEntries > 0) {
+        await mergeIncomingData(mergedBatch);
+    }
+    lastCloudSeq = pull.latestSeq;
+
+    // 2. Push changed local web entries (reading progress, annotations, tombstones).
+    const { changed, deletedKeys } = await collectChangedEntries(syncState.markers);
+    let pushedSeq: number | null = null;
+    const nextMarkers = { ...syncState.markers };
+
+    if (changed.length > 0) {
+        const inlineEntries: Record<string, string> = {};
+        const externalObjects: Record<string, string> = {};
+        const objectSpecs: Array<{ objHmac: string; sizeBytes: number }> = [];
+        const extPayloads = new Map<string, Uint8Array>();
+        const encoder = new TextEncoder();
+
+        for (const item of changed) {
+            if (item.marker) nextMarkers[item.key] = item.marker;
+            const itemBytes = encoder.encode(item.value);
+            if (itemBytes.byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES) {
+                const objHmac = wasm_cloud_blinded_object_hmac(dekSession.dekB64, itemBytes);
+                const objCt = wasm_cloud_encrypt_object(
+                    dekSession.dekB64,
+                    uid,
+                    currentEpoch,
+                    objHmac,
+                    itemBytes,
+                );
+                externalObjects[item.key] = objHmac;
+                objectSpecs.push({ objHmac, sizeBytes: objCt.byteLength });
+                extPayloads.set(objHmac, objCt);
+            } else {
+                inlineEntries[item.key] = item.value;
+            }
+        }
+
+        const deletedMarkers = deletedKeys.map((ek) => ({
+            entityHmac: wasm_cloud_blinded_entity_hmac(dekSession.dekB64, ek),
+            deletedAtMs: Date.now(),
+        }));
+
+        const envPayload: DeltaEnvelopePayload = {
+            formatVersion: 1,
+            protocol: SYNC_PROTOCOL,
+            uid,
+            deviceId: WEB_DEVICE_ID,
+            keyEpoch: currentEpoch,
+            sentAtMs: Date.now(),
+            entries: inlineEntries,
+            externalObjects,
+            deletedKeys,
+        };
+        const zstdFrame = wasm_cloud_zstd_raw_frame(encoder.encode(JSON.stringify(envPayload)));
+        const deltaCt = wasm_cloud_encrypt_delta(
+            dekSession.dekB64,
+            uid,
+            currentEpoch,
+            WEB_DEVICE_ID,
+            zstdFrame,
+        );
+
+        const prepRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/prepare`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                keyEpoch: currentEpoch,
+                deltaSizeBytes: deltaCt.byteLength,
+                objects: objectSpecs,
+            }),
+        });
+        if (!prepRes.ok) {
+            throw new Error(await parseApiError(prepRes, "Failed to prepare sync upload"));
+        }
+        const prep = (await prepRes.json()) as PushPrepareResponse;
+
+        for (const target of prep.objectTargets) {
+            const objHmac = target.key.split("/").pop() ?? "";
+            const ct = extPayloads.get(objHmac);
+            if (!ct) continue;
+            const putObj = await fetch(target.uploadUrl, {
+                method: "PUT",
+                body: new Uint8Array(ct),
+            });
+            if (!putObj.ok) throw new Error(`Object upload failed (HTTP ${putObj.status})`);
+        }
+
+        const putDelta = await fetch(prep.deltaTarget.uploadUrl, {
+            method: "PUT",
+            body: new Uint8Array(deltaCt),
+        });
+        if (!putDelta.ok) throw new Error(`Delta upload failed (HTTP ${putDelta.status})`);
+
+        const commitRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/commit`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                reservationId: prep.reservationId,
+                keyEpoch: currentEpoch,
+                baseSeq: lastCloudSeq,
+                deletedMarkers,
+            }),
+        });
+        if (!commitRes.ok) {
+            throw new Error(await parseApiError(commitRes, "Failed to commit sync delta"));
+        }
+        const commit = (await commitRes.json()) as PushCommitResponse;
+        lastCloudSeq = commit.seq;
+        pushedSeq = commit.seq;
+    }
+
+    const nowIso = new Date().toISOString();
+    await saveSyncState(uid, {
+        keyEpoch: currentEpoch,
+        lastCloudSeq,
+        lastCloudSyncAt: nowIso,
+        markers: nextMarkers,
+    });
+
+    return {
+        pulledDeltas,
+        mergedEntries,
+        pushedSeq,
+        lastCloudSeq,
+    };
+}
+
+/**
+ * Downloads and decrypts a synced personal book blob into browser OPFS/IndexedDB
+ * when opened in `read.fundaments.work`.
+ */
+export async function webDownloadBookOnDemand(bookId: string): Promise<boolean> {
+    const book = useLibraryStore.getState().getBook(bookId);
+    if (!book?.blobHash) return false;
+
+    const status = await webFetchAccountStatus();
+    if (!status.signedIn || !status.uid) return false;
+
+    const dekSession = getUnlockedDek(status.uid);
+    if (!dekSession) {
+        throw new Error("Unlock your Cloud Sync key in Settings -> Devices to open this book.");
+    }
+    const ok = await initTheoremCoreWasm();
+    if (!ok) throw new Error("Crypto WASM runtime unavailable");
+
+    const dlMetaRes = await fetch(
+        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/blobs/${encodeURIComponent(book.blobHash)}`,
+        { credentials: "include" },
+    );
+    if (!dlMetaRes.ok) return false;
+    const dlMeta = (await dlMetaRes.json()) as { downloadUrl: string };
+
+    const blobRes = await fetch(dlMeta.downloadUrl);
+    if (!blobRes.ok) return false;
+    const encrypted = new Uint8Array(await blobRes.arrayBuffer());
+
+    const epoch = status.keyEpoch || dekSession.keyEpoch || 1;
+    const plaintext = wasm_cloud_decrypt_blob(
+        dekSession.dekB64,
+        status.uid,
+        epoch,
+        book.blobHash,
+        encrypted,
+    );
+    const buffer = plaintext.slice().buffer;
+    const storagePath = await saveBookData(book.id, buffer);
+    useLibraryStore.getState().updateBook(book.id, {
+        syncedWithoutFile: false,
+        storagePath,
+        filePath: storagePath,
+    });
+    return true;
+}

@@ -431,7 +431,19 @@ export function cancelRunningSync(): void {
 const DOWNLOAD_CONCURRENCY = 3;
 
 export async function downloadBookOnDemand(bookId: string): Promise<boolean> {
-    if (!isTauri()) return false;
+    if (!isTauri()) {
+        const { useUIStore } = await import("../store");
+        setStatus("syncing", "Downloading encrypted book...");
+        useUIStore.getState().setDownloadingBook(bookId);
+        try {
+            const { webDownloadBookOnDemand } = await import("./web-cloud-sync");
+            const ok = await webDownloadBookOnDemand(bookId);
+            setStatus(ok ? "synced" : "idle", ok ? "Book downloaded" : "Cloud book unavailable");
+            return ok;
+        } finally {
+            useUIStore.getState().setDownloadingBook(undefined);
+        }
+    }
 
     const { useUIStore } = await import("../store");
     const cancelToken = syncRuntime.cancelGeneration;

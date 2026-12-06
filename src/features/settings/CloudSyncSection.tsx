@@ -3,11 +3,7 @@ import { Cloud, KeyRound, Lock, RefreshCw, LogOut, ShieldCheck, ExternalLink } f
 import { Button } from "../../ui";
 import { isMobile, isTauri } from "../../core/lib/env";
 import { openExternalUrl } from "../../core/lib/open-external-url";
-import {
-    canShowExternalUpgradeLinks,
-    CLOUD_PORTAL_ACCOUNT_URL,
-    CLOUD_SYNC_API_ORIGIN,
-} from "../../core/lib/distribution";
+import { canShowExternalUpgradeLinks, CLOUD_PORTAL_ACCOUNT_URL } from "../../core/lib/distribution";
 import { errorKind } from "../../core/lib/error-kind";
 import {
     cloudAuthLogout,
@@ -22,6 +18,14 @@ import {
     type CloudSyncReport,
     type DeviceLoginStart,
 } from "../../core/lib/cloud-sync";
+import {
+    webCloudKeySetup,
+    webCloudKeyUnlock,
+    webCloudLogout,
+    webCloudSyncNow,
+    webFetchAccountStatus,
+    type WebAccountStatus,
+} from "../../core/lib/web-cloud-sync";
 
 function formatError(err: unknown): string {
     const kind = errorKind(err);
@@ -38,32 +42,25 @@ function formatError(err: unknown): string {
     return raw;
 }
 
-interface WebAccountProfile {
-    uid: string;
-    email: string | null;
-    entitlement: {
-        plan: string;
-        status: string;
-    };
-}
-
 function WebCloudAccountCard() {
     const [loading, setLoading] = useState(true);
-    const [profile, setProfile] = useState<WebAccountProfile | null>(null);
-    const [busy, setBusy] = useState(false);
+    const [status, setStatus] = useState<WebAccountStatus | null>(null);
+    const [busy, setBusy] = useState<string | null>(null);
+    const [notice, setNotice] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(null);
+
+    const [setupPassphrase, setSetupPassphrase] = useState("");
+    const [recoveryReveal, setRecoveryReveal] = useState<string | null>(null);
+    const [unlockMode, setUnlockMode] = useState<"passphrase" | "recovery">("passphrase");
+    const [unlockSecret, setUnlockSecret] = useState("");
+    const [lastReport, setLastReport] = useState<CloudSyncReport | null>(null);
 
     const refresh = useCallback(async () => {
         try {
-            const res = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/me`, {
-                credentials: "include",
-            });
-            if (res.ok) {
-                setProfile((await res.json()) as WebAccountProfile);
-            } else {
-                setProfile(null);
-            }
+            const next = await webFetchAccountStatus();
+            setStatus(next);
         } catch {
-            setProfile(null);
+            setStatus(null);
         } finally {
             setLoading(false);
         }
@@ -74,21 +71,82 @@ function WebCloudAccountCard() {
     }, [refresh]);
 
     const handleSignOut = async () => {
-        setBusy(true);
+        setBusy("logout");
+        setError(null);
         try {
-            await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/auth/logout`, {
-                method: "POST",
-                credentials: "include",
-            });
-            setProfile(null);
+            await webCloudLogout(status?.uid);
+            setLastReport(null);
+            setRecoveryReveal(null);
+            await refresh();
         } finally {
-            setBusy(false);
+            setBusy(null);
+        }
+    };
+
+    const handleKeySetup = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setError(null);
+        setNotice(null);
+        setBusy("key-setup");
+        try {
+            const res = await webCloudKeySetup(setupPassphrase, false);
+            setSetupPassphrase("");
+            setRecoveryReveal(res.recoveryWords);
+            setNotice(`Encryption key initialized (epoch ${res.keyEpoch}). Save your 24 recovery words.`);
+            await refresh();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusy(null);
+        }
+    };
+
+    const handleKeyUnlock = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setError(null);
+        setNotice(null);
+        setBusy("key-unlock");
+        try {
+            const epoch =
+                unlockMode === "passphrase"
+                    ? await webCloudKeyUnlock(unlockSecret, undefined)
+                    : await webCloudKeyUnlock(undefined, unlockSecret);
+            setUnlockSecret("");
+            setNotice(`Sync key unlocked (epoch ${epoch}). Running first sync…`);
+            await refresh();
+            const report = await webCloudSyncNow();
+            setLastReport(report);
+            setNotice(null);
+            await refresh();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusy(null);
+        }
+    };
+
+    const handleSyncNow = async () => {
+        setError(null);
+        setNotice(null);
+        setBusy("sync");
+        try {
+            const report = await webCloudSyncNow();
+            setLastReport(report);
+            await refresh();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusy(null);
         }
     };
 
     const returnNext =
-        typeof window !== "undefined" ? encodeURIComponent(window.location.origin + "/") : "";
+        typeof window !== "undefined" ? encodeURIComponent(`${window.location.origin}/`) : "";
     const signInUrl = `${CLOUD_PORTAL_ACCOUNT_URL}${returnNext ? `?next=${returnNext}` : ""}`;
+
+    const signedIn = Boolean(status?.signedIn);
+    const unlocked = Boolean(status?.keyUnlocked);
+    const keyInitialized = (status?.keyEpoch ?? 0) > 0;
 
     return (
         <div className="space-y-4">
@@ -97,26 +155,78 @@ function WebCloudAccountCard() {
                     <Cloud className="w-5 h-5" />
                 </div>
                 <div>
-                    <h2 className="text-[color:var(--color-text-primary)]">Theorem Cloud</h2>
+                    <h2 className="text-[color:var(--color-text-primary)]">Theorem Cloud Sync</h2>
                     <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
-                        Your account session is shared across cloud.fundaments.work and read.fundaments.work.
+                        Unlock your end-to-end encrypted library to read synced books, highlights, and progress on the web.
                     </p>
                 </div>
             </div>
 
-            <div className="border border-[var(--color-border)] bg-[var(--color-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
-                {loading ? (
-                    <p className="text-xs text-[color:var(--color-text-muted)]">
-                        Checking session…
+            {error && (
+                <div
+                    role="alert"
+                    className="border border-[var(--color-error)] bg-[var(--color-surface)] px-4 py-3 text-xs text-[color:var(--color-error)]"
+                >
+                    {error}
+                </div>
+            )}
+
+            {notice && (
+                <div className="border border-[var(--color-accent)] bg-[var(--color-surface)] px-4 py-3 text-xs text-[color:var(--color-text-primary)]">
+                    {notice}
+                </div>
+            )}
+
+            {recoveryReveal && (
+                <div className="border border-[var(--color-accent)] bg-[var(--color-surface)] p-4 space-y-3">
+                    <div className="flex items-center gap-2 text-xs text-[color:var(--color-text-primary)]">
+                        <KeyRound className="w-4 h-4" />
+                        <span>24-word recovery key — write these down; they cannot be shown again</span>
+                    </div>
+                    <p className="font-mono text-xs bg-[var(--color-background)] border border-[var(--color-border)] p-3 select-all text-[color:var(--color-text-primary)]">
+                        {recoveryReveal}
                     </p>
-                ) : profile ? (
-                    <>
+                    <Button variant="ghost" onClick={() => setRecoveryReveal(null)}>
+                        I saved my recovery key
+                    </Button>
+                </div>
+            )}
+
+            {loading ? (
+                <div className="border border-[var(--color-border)] bg-[var(--color-surface)] p-4 text-xs text-[color:var(--color-text-muted)]">
+                    Checking session…
+                </div>
+            ) : !signedIn ? (
+                <div className="border border-[var(--color-border)] bg-[var(--color-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <p className="text-sm text-[color:var(--color-text-primary)]">
+                            Not signed in
+                        </p>
+                        <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
+                            Sign in once via Theorem Cloud to share your account session here.
+                        </p>
+                    </div>
+                    <Button
+                        onClick={() => {
+                            window.location.assign(signInUrl);
+                        }}
+                    >
+                        Sign in
+                    </Button>
+                </div>
+            ) : (
+                <div className="border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
+                    <div className="p-4 flex flex-wrap items-center justify-between gap-3">
                         <div>
                             <p className="text-sm text-[color:var(--color-text-primary)]">
-                                {profile.email || profile.uid}
+                                {status?.email || status?.uid}
                             </p>
                             <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
-                                Plan: {profile.entitlement.plan} · Encrypted library sync runs in Desktop, Android, and CLI; web library decryption is not enabled yet.
+                                {unlocked
+                                    ? `Key unlocked (epoch ${status?.keyEpoch ?? 1}) • seq ${status?.lastCloudSeq ?? 0}`
+                                    : keyInitialized
+                                      ? "Sync key locked — enter your passphrase or recovery key"
+                                      : "Initialize a sync passphrase to encrypt this library"}
                             </p>
                         </div>
                         <div className="flex flex-wrap gap-2">
@@ -132,33 +242,112 @@ function WebCloudAccountCard() {
                             <Button
                                 variant="ghost"
                                 onClick={() => void handleSignOut()}
-                                disabled={busy}
+                                disabled={busy !== null}
                             >
                                 <LogOut className="w-3.5 h-3.5 mr-1.5" />
-                                {busy ? "Signing out…" : "Sign out"}
+                                {busy === "logout" ? "Signing out…" : "Sign out"}
                             </Button>
                         </div>
-                    </>
-                ) : (
-                    <>
-                        <div>
-                            <p className="text-sm text-[color:var(--color-text-primary)]">
-                                Not signed in
-                            </p>
-                            <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
-                                Sign in once via Theorem Cloud to share your account session here.
-                            </p>
+                    </div>
+
+                    {unlocked ? (
+                        <div className="p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex items-center gap-2 text-xs text-[color:var(--color-text-muted)]">
+                                    <ShieldCheck className="w-4 h-4 text-[color:var(--color-accent)]" />
+                                    <span>
+                                        {status?.lastCloudSyncAt
+                                            ? `Last synced ${status.lastCloudSyncAt}`
+                                            : "Ready to pull encrypted books and progress"}
+                                    </span>
+                                </div>
+                                <Button onClick={() => void handleSyncNow()} disabled={busy !== null}>
+                                    <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                                    {busy === "sync" ? "Syncing..." : "Sync Now"}
+                                </Button>
+                            </div>
+                            {lastReport && (
+                                <p className="text-xs font-mono text-[color:var(--color-text-muted)]">
+                                    Pulled {lastReport.pulledDeltas} delta(s), merged {lastReport.mergedEntries} item(s)
+                                    {lastReport.pushedSeq ? `, pushed seq ${lastReport.pushedSeq}` : ""}
+                                    .
+                                </p>
+                            )}
                         </div>
-                        <Button
-                            onClick={() => {
-                                window.location.assign(signInUrl);
-                            }}
-                        >
-                            Sign in
-                        </Button>
-                    </>
-                )}
-            </div>
+                    ) : !keyInitialized ? (
+                        <form onSubmit={(e) => void handleKeySetup(e)} className="p-4 space-y-3">
+                            <div className="flex items-center gap-2 text-xs text-[color:var(--color-text-primary)]">
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>Set a sync passphrase (minimum 8 characters)</span>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                                <input
+                                    type="password"
+                                    required
+                                    minLength={8}
+                                    value={setupPassphrase}
+                                    onChange={(e) => setSetupPassphrase(e.target.value)}
+                                    placeholder="New sync passphrase"
+                                    className="flex-1 min-w-[200px] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                />
+                                <Button type="submit" disabled={busy !== null}>
+                                    {busy === "key-setup" ? "Initializing..." : "Initialize key"}
+                                </Button>
+                            </div>
+                        </form>
+                    ) : (
+                        <form onSubmit={(e) => void handleKeyUnlock(e)} className="p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs text-[color:var(--color-text-primary)] flex items-center gap-1.5">
+                                    <KeyRound className="w-3.5 h-3.5" />
+                                    Unlock your existing sync key
+                                </span>
+                                <div className="flex gap-3 text-xs">
+                                    <button
+                                        type="button"
+                                        onClick={() => setUnlockMode("passphrase")}
+                                        className={
+                                            unlockMode === "passphrase"
+                                                ? "text-[color:var(--color-accent)] underline"
+                                                : "text-[color:var(--color-text-muted)]"
+                                        }
+                                    >
+                                        Passphrase
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setUnlockMode("recovery")}
+                                        className={
+                                            unlockMode === "recovery"
+                                                ? "text-[color:var(--color-accent)] underline"
+                                                : "text-[color:var(--color-text-muted)]"
+                                        }
+                                    >
+                                        24-word recovery key
+                                    </button>
+                                </div>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                                <input
+                                    type={unlockMode === "passphrase" ? "password" : "text"}
+                                    required
+                                    value={unlockSecret}
+                                    onChange={(e) => setUnlockSecret(e.target.value)}
+                                    placeholder={
+                                        unlockMode === "passphrase"
+                                            ? "Enter sync passphrase"
+                                            : "Enter 24 recovery words separated by spaces"
+                                    }
+                                    className="flex-1 min-w-[200px] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                />
+                                <Button type="submit" disabled={busy !== null}>
+                                    {busy === "key-unlock" ? "Unlocking..." : "Unlock & Sync"}
+                                </Button>
+                            </div>
+                        </form>
+                    )}
+                </div>
+            )}
         </div>
     );
 }

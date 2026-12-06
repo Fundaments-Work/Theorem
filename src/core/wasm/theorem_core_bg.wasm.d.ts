@@ -1,6 +1,18 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const wasm_cloud_blinded_blob_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
+export const wasm_cloud_blinded_entity_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
+export const wasm_cloud_blinded_object_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
+export const wasm_cloud_decrypt_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const wasm_cloud_decrypt_delta: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const wasm_cloud_decrypt_object: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const wasm_cloud_encrypt_blob_framed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const wasm_cloud_encrypt_delta: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const wasm_cloud_encrypt_object: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const wasm_cloud_setup_key: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+export const wasm_cloud_unlock_key: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+export const wasm_cloud_zstd_raw_frame: (a: number, b: number, c: number) => void;
 export const wasm_fuzzy_rank: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasm_markdown_to_html: (a: number, b: number, c: number) => void;
 export const wasm_normalize_speech_text: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -11,7 +23,8 @@ export const wasm_ordinal_to_words: (a: number, b: bigint) => void;
 export const wasm_reading_rhythm: (a: number, b: number, c: number) => void;
 export const wasm_safe_vault_filename: (a: number, b: number, c: number) => void;
 export const wasm_year_to_words: (a: number, b: number) => void;
+export const __wbindgen_export: (a: number) => void;
 export const __wbindgen_add_to_stack_pointer: (a: number) => number;
-export const __wbindgen_export: (a: number, b: number) => number;
-export const __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
-export const __wbindgen_export3: (a: number, b: number, c: number) => void;
+export const __wbindgen_export2: (a: number, b: number) => number;
+export const __wbindgen_export3: (a: number, b: number, c: number, d: number) => number;
+export const __wbindgen_export4: (a: number, b: number, c: number) => void;

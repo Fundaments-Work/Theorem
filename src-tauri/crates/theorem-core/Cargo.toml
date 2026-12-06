@@ -19,3 +19,5 @@ percent-encoding = "2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
+base64 = "0.23"
+theorem-sync-core = { path = "../theorem-sync-core" }

@@ -1,6 +1,34 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export function wasm_cloud_blinded_blob_hmac(dek_b64: string, file_sha256: Uint8Array): string;
+
+export function wasm_cloud_blinded_entity_hmac(dek_b64: string, entity_key: string): string;
+
+export function wasm_cloud_blinded_object_hmac(dek_b64: string, plaintext: Uint8Array): string;
+
+export function wasm_cloud_decrypt_blob(dek_b64: string, uid: string, key_epoch: number, blob_hmac: string, encrypted: Uint8Array): Uint8Array;
+
+export function wasm_cloud_decrypt_delta(dek_b64: string, uid: string, key_epoch: number, device_id: string, ciphertext: Uint8Array): Uint8Array;
+
+export function wasm_cloud_decrypt_object(dek_b64: string, uid: string, key_epoch: number, obj_hmac: string, ciphertext: Uint8Array): Uint8Array;
+
+export function wasm_cloud_encrypt_blob_framed(dek_b64: string, uid: string, key_epoch: number, blob_hmac: string, plaintext: Uint8Array): Uint8Array;
+
+export function wasm_cloud_encrypt_delta(dek_b64: string, uid: string, key_epoch: number, device_id: string, compressed_payload: Uint8Array): Uint8Array;
+
+export function wasm_cloud_encrypt_object(dek_b64: string, uid: string, key_epoch: number, obj_hmac: string, plaintext: Uint8Array): Uint8Array;
+
+export function wasm_cloud_setup_key(uid: string, key_epoch: number, passphrase: string): string;
+
+export function wasm_cloud_unlock_key(envelope_json: string, uid: string, passphrase?: string | null, recovery_words?: string | null): string;
+
+/**
+ * Packs arbitrary plaintext into a valid RFC 8878 Zstd frame using uncompressed blocks.
+ * Accepted by both `zstd::Decoder` on native clients and `fzstd` on web clients.
+ */
+export function wasm_cloud_zstd_raw_frame(input: Uint8Array): Uint8Array;
+
 export function wasm_fuzzy_rank(candidates_json: string, query: string): string;
 
 export function wasm_markdown_to_html(markdown: string): string;
@@ -35,6 +63,18 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly wasm_cloud_blinded_blob_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasm_cloud_blinded_entity_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasm_cloud_blinded_object_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasm_cloud_decrypt_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly wasm_cloud_decrypt_delta: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly wasm_cloud_decrypt_object: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly wasm_cloud_encrypt_blob_framed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly wasm_cloud_encrypt_delta: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly wasm_cloud_encrypt_object: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly wasm_cloud_setup_key: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasm_cloud_unlock_key: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+    readonly wasm_cloud_zstd_raw_frame: (a: number, b: number, c: number) => void;
     readonly wasm_fuzzy_rank: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasm_markdown_to_html: (a: number, b: number, c: number) => void;
     readonly wasm_normalize_speech_text: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -45,10 +85,11 @@ export interface InitOutput {
     readonly wasm_reading_rhythm: (a: number, b: number, c: number) => void;
     readonly wasm_safe_vault_filename: (a: number, b: number, c: number) => void;
     readonly wasm_year_to_words: (a: number, b: number) => void;
+    readonly __wbindgen_export: (a: number) => void;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
-    readonly __wbindgen_export: (a: number, b: number) => number;
-    readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
-    readonly __wbindgen_export3: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_export2: (a: number, b: number) => number;
+    readonly __wbindgen_export3: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_export4: (a: number, b: number, c: number) => void;
 }
 
 export type SyncInitInput = BufferSource | WebAssembly.Module;
