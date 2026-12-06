@@ -3,7 +3,11 @@ import { Cloud, KeyRound, Lock, RefreshCw, LogOut, ShieldCheck, ExternalLink } f
 import { Button } from "../../ui";
 import { isMobile, isTauri } from "../../core/lib/env";
 import { openExternalUrl } from "../../core/lib/open-external-url";
-import { canShowExternalUpgradeLinks, CLOUD_PORTAL_ACCOUNT_URL } from "../../core/lib/distribution";
+import {
+    canShowExternalUpgradeLinks,
+    CLOUD_PORTAL_ACCOUNT_URL,
+    CLOUD_SYNC_API_ORIGIN,
+} from "../../core/lib/distribution";
 import { errorKind } from "../../core/lib/error-kind";
 import {
     cloudAuthLogout,
@@ -32,6 +36,131 @@ function formatError(err: unknown): string {
         return "This device authorization expired or was revoked. Sign in again.";
     }
     return raw;
+}
+
+interface WebAccountProfile {
+    uid: string;
+    email: string | null;
+    entitlement: {
+        plan: string;
+        status: string;
+    };
+}
+
+function WebCloudAccountCard() {
+    const [loading, setLoading] = useState(true);
+    const [profile, setProfile] = useState<WebAccountProfile | null>(null);
+    const [busy, setBusy] = useState(false);
+
+    const refresh = useCallback(async () => {
+        try {
+            const res = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/me`, {
+                credentials: "include",
+            });
+            if (res.ok) {
+                setProfile((await res.json()) as WebAccountProfile);
+            } else {
+                setProfile(null);
+            }
+        } catch {
+            setProfile(null);
+        } finally {
+            setLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        void refresh();
+    }, [refresh]);
+
+    const handleSignOut = async () => {
+        setBusy(true);
+        try {
+            await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/auth/logout`, {
+                method: "POST",
+                credentials: "include",
+            });
+            setProfile(null);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const returnNext =
+        typeof window !== "undefined" ? encodeURIComponent(window.location.origin + "/") : "";
+    const signInUrl = `${CLOUD_PORTAL_ACCOUNT_URL}${returnNext ? `?next=${returnNext}` : ""}`;
+
+    return (
+        <div className="space-y-4">
+            <div className="flex items-start gap-3">
+                <div className="p-2 bg-[var(--color-surface-muted)] text-[color:var(--color-text-muted)]">
+                    <Cloud className="w-5 h-5" />
+                </div>
+                <div>
+                    <h2 className="text-[color:var(--color-text-primary)]">Theorem Cloud</h2>
+                    <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
+                        Your account session is shared across cloud.fundaments.work and read.fundaments.work.
+                    </p>
+                </div>
+            </div>
+
+            <div className="border border-[var(--color-border)] bg-[var(--color-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
+                {loading ? (
+                    <p className="text-xs text-[color:var(--color-text-muted)]">
+                        Checking session…
+                    </p>
+                ) : profile ? (
+                    <>
+                        <div>
+                            <p className="text-sm text-[color:var(--color-text-primary)]">
+                                {profile.email || profile.uid}
+                            </p>
+                            <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
+                                Plan: {profile.entitlement.plan} · Encrypted library sync runs in Desktop, Android, and CLI; web library decryption is not enabled yet.
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                            <Button
+                                variant="ghost"
+                                onClick={() => {
+                                    window.open(CLOUD_PORTAL_ACCOUNT_URL, "_blank", "noopener");
+                                }}
+                            >
+                                <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
+                                Manage account
+                            </Button>
+                            <Button
+                                variant="ghost"
+                                onClick={() => void handleSignOut()}
+                                disabled={busy}
+                            >
+                                <LogOut className="w-3.5 h-3.5 mr-1.5" />
+                                {busy ? "Signing out…" : "Sign out"}
+                            </Button>
+                        </div>
+                    </>
+                ) : (
+                    <>
+                        <div>
+                            <p className="text-sm text-[color:var(--color-text-primary)]">
+                                Not signed in
+                            </p>
+                            <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
+                                Sign in once via Theorem Cloud to share your account session here.
+                            </p>
+                        </div>
+                        <Button
+                            onClick={() => {
+                                window.location.assign(signInUrl);
+                            }}
+                        >
+                            Sign in
+                        </Button>
+                    </>
+                )}
+            </div>
+        </div>
+    );
 }
 
 export function CloudSyncSection() {
@@ -213,7 +342,7 @@ export function CloudSyncSection() {
     };
 
     if (!available) {
-        return null;
+        return <WebCloudAccountCard />;
     }
 
     const signedIn = Boolean(status?.signedIn);
