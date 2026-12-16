@@ -16,3 +16,20 @@ export function browserCatalogUrl(url: string): string {
     }
     return url;
 }
+
+/** Same-origin HTTPS fallback for external catalogs that lack CORS headers in web browsers. */
+export function browserOpdsProxyUrl(url: string): string | null {
+    if (isTauri()) return null;
+    try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== "https:" || parsed.port || parsed.username || parsed.password) return null;
+        const h = parsed.hostname.toLowerCase();
+        if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || !h.includes(".")) {
+            return null;
+        }
+        if (/^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(":")) return null;
+        return `/api/opds?url=${encodeURIComponent(parsed.href)}`;
+    } catch {
+        return null;
+    }
+}

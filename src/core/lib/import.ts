@@ -206,6 +206,8 @@ function defaultFilenameForFormat(format: BookFormat): string {
             return 'book.cbr';
         case 'pdf':
             return 'book.pdf';
+        case 'audiobook':
+            return 'audiobook.m4b';
     }
 }
 

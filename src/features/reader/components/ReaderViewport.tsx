@@ -18,6 +18,7 @@ const FORMAT_EXTENSION_MAP: Record<BookFormat, string> = {
     cbz: 'cbz',
     cbr: 'cbr',
     pdf: 'pdf',
+    audiobook: 'm4b',
 };
 
 export interface ReaderViewportHandle {

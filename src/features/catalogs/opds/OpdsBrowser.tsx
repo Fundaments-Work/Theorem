@@ -7,7 +7,7 @@ import { joinFields } from "../../../core/lib/search/native-rank";
 import { useFuzzyRank } from "../../../core/lib/search/useFuzzyRank";
 import { useOpdsStore } from "../../../core/store";
 import { sanitizeHtml } from "../../../core/lib/sanitize";
-import type { OpdsCatalog, OpdsEntry, OpdsFeed, OpdsGroup, OpdsNavItem } from "../../../core/types";
+import type { CatalogSearchMedia, OpdsCatalog, OpdsEntry, OpdsFeed, OpdsGroup, OpdsNavItem } from "../../../core/types";
 import { ConfirmDialog } from "../../../ui";
 import { DiscoverCarousel } from "../components/DiscoverCarousel";
 import {
@@ -87,7 +87,7 @@ export interface OpdsHomeContext {
     isBusy: (id: string) => boolean;
     onSelectBook: (entry: OpdsEntry) => void;
     onGetBook: (entry: OpdsEntry) => void;
-    onSearch: (query: string) => void;
+    onSearch: (query: string, media?: CatalogSearchMedia) => void;
     onOpen: (href: string, title: string) => void;
     onRefresh: () => void;
 }
@@ -119,6 +119,7 @@ export function OpdsBrowser({
 
     const [selected, setSelected] = useState<OpdsEntry | null>(null);
     const [query, setQuery] = useState("");
+    const [searchMedia, setSearchMedia] = useState<CatalogSearchMedia>("all");
     const [localOnly, setLocalOnly] = useState(false);
     const [selection, setSelection] = useState<CatalogFacetSelection>(DEFAULT_SELECTION);
     const [confirmRemove, setConfirmRemove] = useState(false);
@@ -178,7 +179,7 @@ export function OpdsBrowser({
         e.preventDefault();
         const q = query.trim();
         if (!q || !serverSearch) return;
-        const ok = await browser.search(q);
+        const ok = await browser.search(q, searchMedia);
         if (!ok) {
             setLocalOnly(true);
             toast.message("This catalog's search isn't available right now. Filtering what's loaded instead.");
@@ -213,8 +214,9 @@ export function OpdsBrowser({
                         isBusy,
                         onSelectBook: setSelected,
                         onGetBook: getEntry,
-                        onSearch: (q) => {
-                            void browser.search(q).then((ok) => {
+                        onSearch: (q, m = "all") => {
+                            setSearchMedia(m);
+                            void browser.search(q, m).then((ok) => {
                                 if (!ok) toast.error("Search isn't available right now. Try again in a moment.");
                             });
                         },
@@ -318,30 +320,60 @@ export function OpdsBrowser({
                 <Trail crumbs={state.crumbs} onGo={browser.openAt} />
 
                 {state.status !== "auth" && (feed || state.entries.length > 0 || browser.canSearch) && (
-                    <form onSubmit={submitSearch} role="search" className="relative w-full sm:max-w-[28rem]">
-                        <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[color:var(--color-text-muted)]" />
-                        <input
-                            type="search"
-                            value={query}
-                            onChange={(e) => {
-                                setQuery(e.target.value);
-                                if (!e.target.value.trim() && state.searchQuery) browser.clearSearch();
-                            }}
-                            placeholder={serverSearch ? (searchPlaceholder ?? `Search ${catalog.title}`) : "Filter this list"}
-                            aria-label={serverSearch ? (searchPlaceholder ?? `Search ${catalog.title}`) : "Filter this list"}
-                            className="h-8 w-full border border-[var(--color-border)] bg-[var(--color-surface)] pl-8 pr-7 text-xs text-[color:var(--color-text-primary)] placeholder-[color:var(--color-text-muted)] transition-colors focus:border-[var(--color-text-primary)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
-                        />
-                        {query && (
-                            <button
-                                type="button"
-                                onClick={clearSearchBox}
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
-                                aria-label="Clear search"
-                            >
-                                <X className="h-3 w-3" />
-                            </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <form onSubmit={submitSearch} role="search" className="relative w-full sm:max-w-[24rem]">
+                            <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[color:var(--color-text-muted)]" />
+                            <input
+                                type="search"
+                                value={query}
+                                onChange={(e) => {
+                                    setQuery(e.target.value);
+                                    if (!e.target.value.trim() && state.searchQuery) browser.clearSearch();
+                                }}
+                                placeholder={serverSearch ? (searchPlaceholder ?? `Search ${catalog.title}`) : "Filter this list"}
+                                aria-label={serverSearch ? (searchPlaceholder ?? `Search ${catalog.title}`) : "Filter this list"}
+                                className="h-8 w-full border border-[var(--color-border)] bg-[var(--color-surface)] pl-8 pr-7 text-xs text-[color:var(--color-text-primary)] placeholder-[color:var(--color-text-muted)] transition-colors focus:border-[var(--color-text-primary)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+                            />
+                            {query && (
+                                <button
+                                    type="button"
+                                    onClick={clearSearchBox}
+                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
+                                    aria-label="Clear search"
+                                >
+                                    <X className="h-3 w-3" />
+                                </button>
+                            )}
+                        </form>
+                        {serverSearch && catalog.url.includes("catalog.fundaments.work") && (
+                            <div className="flex items-center gap-1" role="group" aria-label="Search scope">
+                                {([
+                                    { id: "all", label: "All" },
+                                    { id: "ebook", label: "Books" },
+                                    { id: "audiobook", label: "Audiobooks" },
+                                ] as const).map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        aria-pressed={searchMedia === opt.id}
+                                        onClick={() => {
+                                            setSearchMedia(opt.id);
+                                            const activeQ = (query || state.searchQuery || "").trim();
+                                            if (activeQ) void browser.search(activeQ, opt.id);
+                                        }}
+                                        className={cn(
+                                            "h-8 border px-2.5 text-xs transition-colors",
+                                            searchMedia === opt.id
+                                                ? "border-[var(--color-accent)] text-[color:var(--color-accent)]"
+                                                : "border-[var(--color-border)] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)]",
+                                        )}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
                         )}
-                    </form>
+                    </div>
                 )}
             </div>
 

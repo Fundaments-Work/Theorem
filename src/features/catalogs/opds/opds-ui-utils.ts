@@ -47,6 +47,8 @@ export function entryAction(entry: OpdsEntry): EntryAction {
         const acquisition = acquisitions[entry.primary];
         if (acquisition) return { kind: "download", acquisition };
     }
+    const audio = companionAudiobook(entry);
+    if (audio) return { kind: "download", acquisition: audio };
     if (acquisitions.length === 0 && entry.detailHref) return { kind: "partial" };
 
     const first = acquisitions.find((a) => a.kind !== "sample") ?? acquisitions[0];
@@ -97,10 +99,12 @@ export function priceLabel(a: OpdsAcquisition): string {
     return a.price.currency ? `${v} ${a.price.currency}` : v;
 }
 
-/** Short badge for a card/sheet describing the entry's best format ("EPUB"), if any. */
+/** Short badge for a card/sheet describing the entry's best format ("EPUB" or "Audiobook"), if any. */
 export function entryFormatBadge(entry: OpdsEntry): string | undefined {
-    const best = entry.primary !== undefined ? entry.acquisitions[entry.primary] : undefined;
-    return best?.format ? formatLabel(best.format) : undefined;
+    const best = entry.primary !== undefined ? entry.acquisitions[entry.primary] : companionAudiobook(entry);
+    if (!best) return undefined;
+    if (best.format) return formatLabel(best.format);
+    return isAudiobookAcquisition(best) ? "Audiobook" : undefined;
 }
 
 /** A readable language name for a BCP-47 tag, falling back to the tag. */

@@ -322,6 +322,7 @@ pub async fn opds_load(url: String, auth: Option<Credentials>) -> Result<Loaded,
 pub async fn opds_search(
     search_ref: SearchRequest,
     query: String,
+    media: Option<String>,
     auth: Option<Credentials>,
 ) -> Result<Loaded, OpdsError> {
     let origin = match search_ref.catalog_url.as_deref() {
@@ -348,12 +349,20 @@ pub async fn opds_search(
             }
         },
     };
-    load_with_origin(
-        &search::expand(&template, query.trim()),
-        &origin,
-        auth.as_ref(),
-    )
-    .await
+    let mut expanded = search::expand(&template, query.trim());
+    if let Some(m) = media
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| matches!(*m, "ebook" | "audiobook"))
+    {
+        if let Ok(mut parsed) = reqwest::Url::parse(&expanded) {
+            if !parsed.query_pairs().any(|(k, _)| k == "media") {
+                parsed.query_pairs_mut().append_pair("media", m);
+                expanded = parsed.to_string();
+            }
+        }
+    }
+    load_with_origin(&expanded, &origin, auth.as_ref()).await
 }
 
 // ── downloads ────────────────────────────────────────────────────────────────
@@ -1115,6 +1124,7 @@ mod tests {
                 catalog_url: Some(catalog_base.clone()),
             },
             "test".into(),
+            None,
             Some(creds.clone()),
         )
         .await

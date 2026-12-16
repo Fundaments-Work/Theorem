@@ -326,6 +326,14 @@ export function useReaderBookLoader({
             try {
                 const storagePath = book.storagePath || book.filePath;
 
+                if (book.format === "audiobook") {
+                    setFile(null);
+                    setPdfData(null);
+                    setResolvedPdfPath("");
+                    setResolvedNativePath("");
+                    return;
+                }
+
                 if (book.format === "pdf") {
                     if (isTauri()) {
                         const materializedPath = await getBookMaterializedPath(book.id, storagePath);

@@ -1,5 +1,5 @@
 
-export type BookFormat = "epub" | "mobi" | "azw" | "azw3" | "fb2" | "cbz" | "cbr" | "pdf";
+export type BookFormat = "epub" | "mobi" | "azw" | "azw3" | "fb2" | "cbz" | "cbr" | "pdf" | "audiobook";
 
 export const FIXED_LAYOUT_FORMATS: BookFormat[] = ["cbz", "cbr", "pdf"];
 export const REFLOWABLE_FORMATS: BookFormat[] = ["epub", "mobi", "azw", "azw3", "fb2"];
@@ -19,6 +19,7 @@ export const FORMAT_DISPLAY_NAMES: Record<BookFormat, string> = {
     cbz: 'CBZ',
     cbr: 'CBR',
     pdf: 'PDF',
+    audiobook: 'Audiobook',
 };
 
 export const FORMAT_COLORS: Record<BookFormat, string> = {
@@ -30,6 +31,7 @@ export const FORMAT_COLORS: Record<BookFormat, string> = {
     cbz: "#5f5f5f",
     cbr: "#5f5f5f",
     pdf: "#7a7a7a",
+    audiobook: "#111111",
 };
 
 export type HighlightColor = 'yellow' | 'green' | 'blue' | 'red' | 'orange' | 'purple';
@@ -616,6 +618,7 @@ export interface OpdsCatalog {
 }
 
 export type {
+    CatalogSearchMedia,
     OpdsAcquisition,
     OpdsAcquisitionKind,
     OpdsAuthFlow,

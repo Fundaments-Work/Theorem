@@ -7,6 +7,8 @@
 export type OpdsDialect = "atom" | "opds2";
 export type OpdsFeedKind = "navigation" | "acquisition" | "mixed" | "empty";
 export type OpdsAcquisitionKind = "generic" | "openAccess" | "borrow" | "buy" | "sample" | "subscribe";
+export type CatalogSearchMedia = "all" | "ebook" | "audiobook";
+
 export type OpdsFormat =
     | "epub"
     | "pdf"

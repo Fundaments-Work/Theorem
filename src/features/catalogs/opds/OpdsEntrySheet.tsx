@@ -316,6 +316,7 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                     ) : null
                 ) : action.kind === "none" ? null : (
                     <>
+                        {(ebookDirect.length > 0 || !audiobook) && (
                         <button
                             type="button"
                             disabled={busy || loadingDetail}
@@ -332,6 +333,7 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                             {busy ? "Adding…" : audiobook ? "Add Ebook Only" : "Add to Library"}
                         </button>
+                        )}
                         {audiobook && (
                             <button
                                 type="button"
@@ -342,7 +344,7 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                                 className="flex items-center gap-1.5 bg-[var(--color-accent)] px-4 py-2 text-xs text-[color:var(--color-accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-50"
                             >
                                 {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Headphones className="h-3.5 w-3.5" />}
-                                {busy ? "Adding…" : "Add Ebook + Audiobook"}
+                                {busy ? "Adding…" : ebookDirect.length > 0 ? "Add Ebook + Audiobook" : "Add Audiobook"}
                             </button>
                         )}
                     </>

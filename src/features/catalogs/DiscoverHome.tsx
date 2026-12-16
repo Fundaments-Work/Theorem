@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { ArrowRight, Check, Download, Library, Loader2, Plus, RefreshCw, Search, X } from "lucide-react";
 import { cn } from "../../core/lib/utils";
-import type { OpdsEntry, OpdsFeed, OpdsGroup, OpdsNavItem } from "../../core/types";
+import type { CatalogSearchMedia, OpdsEntry, OpdsFeed, OpdsGroup, OpdsNavItem } from "../../core/types";
 import { TheoremBookCover } from "../../ui";
 import { DiscoverCarousel } from "./components/DiscoverCarousel";
 import { entryAction, entryAuthor } from "./opds/opds-ui-utils";
@@ -183,7 +183,7 @@ export interface DiscoverHomeProps {
     isBusy: (id: string) => boolean;
     onSelectBook: (entry: OpdsEntry) => void;
     onGetBook: (entry: OpdsEntry) => void;
-    onSearch: (query: string) => void;
+    onSearch: (query: string, media?: CatalogSearchMedia) => void;
     onOpen: (href: string, title: string) => void;
     onRefresh: () => void;
     onAddCatalog?: () => void;
@@ -214,6 +214,7 @@ export function DiscoverHome({
     addInHeader = false,
 }: DiscoverHomeProps) {
     const [query, setQuery] = useState("");
+    const [media, setMedia] = useState<CatalogSearchMedia>("all");
     const [recent, setRecent] = useState<string[]>(readRecentSearches);
 
     const shelves = groups.filter((g) => g.entries.length > 0);
@@ -222,13 +223,13 @@ export function DiscoverHome({
     const heroes = lead ? lead.entries.slice(0, 2) : [];
     const leadRemainder = lead ? lead.entries.slice(heroes.length) : [];
 
-    const runSearch = (q: string) => {
+    const runSearch = (q: string, m: CatalogSearchMedia = media) => {
         const trimmed = q.trim();
         if (!trimmed || !canSearch) return;
         const next = addRecentSearch(recent, trimmed);
         setRecent(next);
         writeRecentSearches(next);
-        onSearch(trimmed);
+        onSearch(trimmed, m);
     };
     const submit = (e: FormEvent) => {
         e.preventDefault();
@@ -279,28 +280,55 @@ export function DiscoverHome({
                 </div>
 
                 {canSearch && (
-                    <form onSubmit={submit} role="search" className="relative max-w-[44rem]">
-                        <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[color:var(--color-text-muted)]" />
-                        <input
-                            type="search"
-                            value={query}
-                            onChange={(e) => setQuery(e.target.value)}
-                            placeholder="Search free books, authors, subjects…"
-                            aria-label="Search free books"
-                            enterKeyHint="search"
-                            className="h-12 w-full border border-[var(--color-border)] bg-[var(--color-surface)] pl-11 pr-10 text-sm text-[color:var(--color-text-primary)] placeholder-[color:var(--color-text-muted)] transition-colors focus:border-[var(--color-accent)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
-                        />
-                        {query && (
-                            <button
-                                type="button"
-                                onClick={() => setQuery("")}
-                                aria-label="Clear search"
-                                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[color:var(--color-text-muted)] transition-colors hover:text-[color:var(--color-accent)]"
-                            >
-                                <X className="h-3.5 w-3.5" />
-                            </button>
-                        )}
-                    </form>
+                    <div className="max-w-[44rem] space-y-2.5">
+                        <form onSubmit={submit} role="search" className="relative">
+                            <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[color:var(--color-text-muted)]" />
+                            <input
+                                type="search"
+                                value={query}
+                                onChange={(e) => setQuery(e.target.value)}
+                                placeholder={media === "audiobook" ? "Search audiobooks, authors, genres…" : media === "ebook" ? "Search ebooks, authors, subjects…" : "Search free books, audiobooks, authors…"}
+                                aria-label={media === "audiobook" ? "Search free audiobooks" : "Search free books"}
+                                enterKeyHint="search"
+                                className="h-12 w-full border border-[var(--color-border)] bg-[var(--color-surface)] pl-11 pr-10 text-sm text-[color:var(--color-text-primary)] placeholder-[color:var(--color-text-muted)] transition-colors focus:border-[var(--color-accent)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+                            />
+                            {query && (
+                                <button
+                                    type="button"
+                                    onClick={() => setQuery("")}
+                                    aria-label="Clear search"
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[color:var(--color-text-muted)] transition-colors hover:text-[color:var(--color-accent)]"
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            )}
+                        </form>
+                        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Search scope">
+                            {([
+                                { id: "all", label: "All" },
+                                { id: "ebook", label: "Books" },
+                                { id: "audiobook", label: "Audiobooks" },
+                            ] as const).map((opt) => (
+                                <button
+                                    key={opt.id}
+                                    type="button"
+                                    aria-pressed={media === opt.id}
+                                    onClick={() => {
+                                        setMedia(opt.id);
+                                        if (query.trim()) runSearch(query, opt.id);
+                                    }}
+                                    className={cn(
+                                        "border px-2.5 py-1 text-xs transition-colors",
+                                        media === opt.id
+                                            ? "border-[var(--color-accent)] text-[color:var(--color-accent)]"
+                                            : "border-[var(--color-border)] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)]",
+                                    )}
+                                >
+                                    {opt.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
                 )}
 
                 {canSearch && recent.length > 0 && (

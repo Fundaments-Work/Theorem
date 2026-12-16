@@ -1,4 +1,5 @@
 import type { OpdsEntry } from "../../core/types";
+import { AUDIOBOOK_FORMATS, companionAudiobook } from "./opds/opds-ui-utils";
 
 export const CATALOG_SORT_ORDERS = [
     // The server's own order (popularity, newest first, relevance) is often the point of a list.
@@ -43,9 +44,14 @@ const FORMAT_LABELS: Record<string, string> = {
  * file extension of its address (plenty of OPDS servers omit the media type), else "other".
  */
 export function entryFormat(entry: OpdsEntry): string {
-    const best = entry.primary !== undefined ? entry.acquisitions[entry.primary] : entry.acquisitions[0];
+    const best =
+        entry.primary !== undefined
+            ? entry.acquisitions[entry.primary]
+            : (companionAudiobook(entry) ?? entry.acquisitions[0]);
     if (!best) return "other";
     if (best.format) return best.format;
+    const mime = best.mime.toLowerCase();
+    if (mime.startsWith("audio/") || mime.includes("audiobook+json")) return "audiobook";
     const url = best.href;
     const withoutQuery = url.split(/[?#]/)[0];
     const lastSegment = withoutQuery.slice(withoutQuery.lastIndexOf("/") + 1);
@@ -96,6 +102,9 @@ export function collectCatalogFacets(entries: OpdsEntry[]): CatalogFacets {
         if (entry.acquisitions.length === 0) continue;
         const format = entryFormat(entry);
         formatCounts.set(format, (formatCounts.get(format) ?? 0) + 1);
+        if (format !== "audiobook" && !AUDIOBOOK_FORMATS.has(format) && companionAudiobook(entry)) {
+            formatCounts.set("audiobook", (formatCounts.get("audiobook") ?? 0) + 1);
+        }
     }
 
     const byFrequency = (counts: Map<string, number>) =>
@@ -118,7 +127,16 @@ export function applyCatalogFacets(
         if (selection.language) {
             if (entryLanguage(entry) !== selection.language) return false;
         }
-        if (selection.format && entryFormat(entry) !== selection.format) return false;
+        if (selection.format) {
+            const fmt = entryFormat(entry);
+            if (selection.format === "audiobook") {
+                if (fmt !== "audiobook" && !AUDIOBOOK_FORMATS.has(fmt) && !companionAudiobook(entry)) {
+                    return false;
+                }
+            } else if (fmt !== selection.format) {
+                return false;
+            }
+        }
         return true;
     });
 

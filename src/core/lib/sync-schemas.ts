@@ -11,7 +11,7 @@ export const BookSchema = z.object({
     author: z.string(),
     filePath: z.string().optional(),
     storagePath: z.string().optional(),
-    format: z.enum(["epub", "mobi", "azw", "azw3", "fb2", "cbz", "cbr", "pdf"]),
+    format: z.enum(["epub", "mobi", "azw", "azw3", "fb2", "cbz", "cbr", "pdf", "audiobook"]),
     contentHash: z.string().optional(),
     coverPath: z.string().optional(),
     coverExtractionDone: z.boolean().optional(),
@@ -112,7 +112,7 @@ export const SmartShelfDefinitionSchema = z.object({
         operator: z.enum(["equals", "contains"]),
         value: z.string().trim().min(1).max(256),
     }).superRefine((rule, context) => {
-        const allowed = rule.field === "format" ? ["epub", "pdf", "mobi", "azw", "azw3", "fb2", "cbz", "cbr"]
+        const allowed = rule.field === "format" ? ["epub", "pdf", "mobi", "azw", "azw3", "fb2", "cbz", "cbr", "audiobook"]
             : rule.field === "status" ? ["unread", "reading", "completed"]
             : rule.field === "favorite" ? ["true", "false"] : null;
         if (allowed && (rule.operator !== "equals" || !allowed.includes(rule.value))) {

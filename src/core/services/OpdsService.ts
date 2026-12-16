@@ -1,5 +1,5 @@
 import { isTauri } from "../lib/env";
-import { browserCatalogUrl } from "../lib/catalog-fetch-url";
+import { browserCatalogUrl, browserOpdsProxyUrl } from "../lib/catalog-fetch-url";
 import { isSafeWebUrl } from "../lib/url-safety";
 import { initTheoremCoreWasm, wasmOpdsExpandSearch, wasmOpdsParse } from "../lib/theorem-core";
 import { importBooksFromFilesIncremental, importBooksIncremental } from "../lib/import";
@@ -10,6 +10,7 @@ import type {
     Book,
     BookAudioTrack,
     BookAudioTrackFormat,
+    CatalogSearchMedia,
     OpdsAcquisition,
     OpdsCatalog,
     OpdsCredentials,
@@ -153,6 +154,36 @@ function sameOrigin(originUrl: string | undefined, targetUrl: string): boolean {
     }
 }
 
+async function browserFetchWithCorsFallback(
+    url: string,
+    init: RequestInit,
+): Promise<{ response: Response; resolvedUrl: string }> {
+    const firstUrl = browserCatalogUrl(url);
+    try {
+        const response = await fetch(firstUrl, init);
+        const resolvedUrl =
+            response.url && !response.url.includes("/api/gutenberg") ? response.url : url;
+        return { response, resolvedUrl };
+    } catch {
+        const proxyUrl = firstUrl === url ? browserOpdsProxyUrl(url) : null;
+        if (!proxyUrl) {
+            throw new OpdsError("cors", ERROR_MESSAGES.cors);
+        }
+        let proxied: Response;
+        try {
+            proxied = await fetch(proxyUrl, init);
+        } catch {
+            throw new OpdsError("cors", ERROR_MESSAGES.cors);
+        }
+        const ct = (proxied.headers.get("content-type") ?? "").toLowerCase();
+        if (proxied.status === 404 && ct.includes("text/html")) {
+            throw new OpdsError("cors", ERROR_MESSAGES.cors);
+        }
+        const resolvedUrl = proxied.headers.get("x-opds-final-url") || url;
+        return { response: proxied, resolvedUrl };
+    }
+}
+
 /** Browser (web build) path: fetch, then hand the bytes to the same Rust parser via WebAssembly. */
 async function loadInBrowser(startUrl: string, auth?: OpdsCredentials, originUrl?: string): Promise<OpdsLoaded> {
     if (!(await initTheoremCoreWasm())) {
@@ -164,19 +195,14 @@ async function loadInBrowser(startUrl: string, auth?: OpdsCredentials, originUrl
     for (let hop = 0; hop <= MAX_HOPS; hop++) {
         if (seen.has(url)) break;
         seen.add(url);
-        let response: Response;
-        try {
-            if (!/^https?:\/\//i.test(url)) throw new OpdsError("invalidUrl", ERROR_MESSAGES.invalidUrl);
-            const scopedAuth = sameOrigin(origin, url) ? auth : undefined;
-            response = await fetch(browserCatalogUrl(url), { headers: { Accept: ACCEPT, ...basicAuth(scopedAuth) } });
-        } catch (e) {
-            if (e instanceof OpdsError) throw e;
-            // A cross-origin block and an unreachable host look identical to fetch(); say the useful thing.
-            throw new OpdsError("cors", ERROR_MESSAGES.cors);
-        }
+        if (!/^https?:\/\//i.test(url)) throw new OpdsError("invalidUrl", ERROR_MESSAGES.invalidUrl);
+        const scopedAuth = sameOrigin(origin, url) ? auth : undefined;
+        const { response, resolvedUrl } = await browserFetchWithCorsFallback(url, {
+            headers: { Accept: ACCEPT, ...basicAuth(scopedAuth) },
+        });
         if (!response.ok) throw statusError(response.status, response.headers);
         const bytes = new Uint8Array(await response.arrayBuffer());
-        const finalUrl = response.url && !response.url.includes("/api/gutenberg") ? response.url : url;
+        const finalUrl = resolvedUrl;
         const outcome = wasmOpdsParse(bytes, response.headers.get("content-type") ?? "", finalUrl) as OpdsOutcome | null;
         if (!outcome) throw new OpdsError("unsupported", "The catalog could not be read.");
         if (outcome.type === "discovery") {
@@ -417,14 +443,26 @@ export const OpdsService = {
     },
 
     /** Run the catalog's own search. Resolves OpenSearch description documents on the way. */
-    async search(ref: OpdsSearchRef, query: string, auth?: OpdsCredentials, originUrl?: string): Promise<LoadedFeed> {
+    async search(
+        ref: OpdsSearchRef,
+        query: string,
+        auth?: OpdsCredentials,
+        originUrl?: string,
+        media: CatalogSearchMedia = "all",
+    ): Promise<LoadedFeed> {
         const q = query.trim();
         if (!q) throw new OpdsError("invalidUrl", "Enter something to search for.");
         const origin = originUrl ?? ref.href;
+        const cleanMedia = media === "audiobook" || media === "ebook" ? media : undefined;
         if (isTauri()) {
             const { invoke } = await import("@tauri-apps/api/core");
             try {
-                return expectFeed(await invoke<OpdsLoaded>("opds_search", { searchRef: { ...ref, catalogUrl: origin }, query: q, auth: auth ?? null }));
+                return expectFeed(await invoke<OpdsLoaded>("opds_search", {
+                    searchRef: { ...ref, catalogUrl: origin },
+                    query: q,
+                    media: cleanMedia ?? null,
+                    auth: auth ?? null,
+                }));
             } catch (e) {
                 throw fromNative(e);
             }
@@ -438,8 +476,19 @@ export const OpdsService = {
             template = described.outcome.templates[0].template;
         }
         await initTheoremCoreWasm();
-        const url = wasmOpdsExpandSearch(template, q);
+        let url = wasmOpdsExpandSearch(template, q);
         if (!url) throw new OpdsError("unsupported", "This catalog's search could not be started.");
+        if (cleanMedia) {
+            try {
+                const parsed = new URL(url);
+                if (!parsed.searchParams.has("media")) {
+                    parsed.searchParams.set("media", cleanMedia);
+                    url = parsed.toString();
+                }
+            } catch {
+                // Keep expanded URL intact if non-standard.
+            }
+        }
         return expectFeed(await loadRaw(url, { auth, originUrl: origin }));
     },
 
@@ -501,13 +550,10 @@ export const OpdsService = {
             }
         }
 
-        let response: Response;
-        try {
-            const scopedAuth = sameOrigin(opts.originUrl, acquisition.href) ? opts.auth : undefined;
-            response = await fetch(browserCatalogUrl(acquisition.href), { headers: basicAuth(scopedAuth) });
-        } catch {
-            throw new OpdsError("cors", ERROR_MESSAGES.cors);
-        }
+        const scopedAuth = sameOrigin(opts.originUrl, acquisition.href) ? opts.auth : undefined;
+        const { response } = await browserFetchWithCorsFallback(acquisition.href, {
+            headers: basicAuth(scopedAuth),
+        });
         if (!response.ok) throw statusError(response.status, response.headers);
         const blob = await response.blob();
         // A login, loan or purchase page answers 200 OK where a book should be; never import that.
@@ -532,8 +578,9 @@ export const OpdsService = {
         const scopedAuth = sameOrigin(opts.originUrl, acquisition.href) ? opts.auth : undefined;
         const headers = basicAuth(scopedAuth);
         if (acquisition.format === "audiobook" || acquisition.mime.toLowerCase().includes("audiobook+json")) {
-            const targetUrl = isTauri() ? acquisition.href : browserCatalogUrl(acquisition.href);
-            const res = await fetch(targetUrl, { headers: { Accept: "application/audiobook+json, application/json", ...headers } });
+            const { response: res } = await browserFetchWithCorsFallback(acquisition.href, {
+                headers: { Accept: "application/audiobook+json, application/json", ...headers },
+            });
             if (!res.ok) throw statusError(res.status, res.headers);
             const manifest = (await res.json()) as {
                 metadata?: { duration?: number };
@@ -545,7 +592,7 @@ export const OpdsService = {
             let cursorSec = 0;
             for (let i = 0; i < rawOrder.length; i++) {
                 const item = rawOrder[i];
-                if (!item?.href || !/^https?:\/\//i.test(item.href)) continue;
+                if (!item?.href || !isSafeWebUrl(item.href)) continue;
                 const dur = typeof item.duration === "number" && Number.isFinite(item.duration) && item.duration > 0 ? item.duration : 0;
                 const partTitle = item.title?.trim() || `Part ${parts.length + 1}`;
                 parts.push({

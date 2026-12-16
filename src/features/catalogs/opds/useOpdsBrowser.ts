@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { OpdsError, OpdsService } from "../../../core/services/OpdsService";
 import { useOpdsStore } from "../../../core/store";
 import type {
+    CatalogSearchMedia,
     OpdsCatalog,
     OpdsCredentials,
     OpdsEntry,
@@ -254,7 +255,7 @@ export function useOpdsBrowser(catalog: OpdsCatalog) {
      * A sign-in challenge is the exception: that replaces the page with the sign-in panel.
      */
     const search = useCallback(
-        async (query: string): Promise<boolean> => {
+        async (query: string, media: CatalogSearchMedia = "all"): Promise<boolean> => {
             const ref = state.feed?.search ?? rootSearch.current;
             const q = query.trim();
             if (!ref || !q) return false;
@@ -262,14 +263,17 @@ export function useOpdsBrowser(catalog: OpdsCatalog) {
             setState((prev) => ({ ...prev, status: "loading", error: null }));
             try {
                 const { feed, finalUrl } = await (
-                    authRef.current
-                        ? OpdsService.search(ref, q, authRef.current, catalog.url)
-                        : OpdsService.search(ref, q, authRef.current)
+                    media !== "all"
+                        ? OpdsService.search(ref, q, authRef.current, authRef.current ? catalog.url : undefined, media)
+                        : authRef.current
+                            ? OpdsService.search(ref, q, authRef.current, catalog.url)
+                            : OpdsService.search(ref, q, authRef.current)
                 );
                 if (id !== requestId.current) return false;
                 // Searching from a search replaces it instead of stacking results on results.
                 const base = state.searchQuery ? state.crumbs.slice(0, -1) : state.crumbs;
-                apply([...base, { url: finalUrl, title: `Search: ${q}` }], feed, q);
+                const label = media === "audiobook" ? `Audiobooks: ${q}` : media === "ebook" ? `Books: ${q}` : `Search: ${q}`;
+                apply([...base, { url: finalUrl, title: label }], feed, q);
                 return true;
             } catch (error) {
                 if (id !== requestId.current) return false;
@@ -281,7 +285,7 @@ export function useOpdsBrowser(catalog: OpdsCatalog) {
                 return false;
             }
         },
-        [apply, fail, state.crumbs, state.feed, state.searchQuery],
+        [apply, catalog.url, fail, state.crumbs, state.feed, state.searchQuery],
     );
 
     const clearSearch = useCallback(() => {

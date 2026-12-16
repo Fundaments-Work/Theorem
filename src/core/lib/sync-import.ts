@@ -1,6 +1,7 @@
 import { normalizeShelfHierarchy } from "./shelf-hierarchy";
 import { BOOK_EDITABLE_FIELDS } from "./book-edit-stamp";
 import { calculateCurrentStreak, calculateLongestStreak } from "./statistics";
+import { isSafeImageUrl, isSafeWebUrl } from "./url-safety";
 
 import type {
     Book,
@@ -93,9 +94,35 @@ export function mergeBooks(
             byId.get(inc.id);
 
         if (!match) {
-            
+            const safeRemoteCover = (typeof inc.coverPath === "string" && (inc.coverPath.startsWith("data:") || isSafeImageUrl(inc.coverPath)))
+                ? inc.coverPath
+                : undefined;
+            const streamParts = inc.format === "audiobook" && Array.isArray(inc.audioTrack?.parts)
+                ? inc.audioTrack.parts.filter((p) => typeof p?.url === "string" && isSafeWebUrl(p.url))
+                : [];
+            const firstStreamUrl = streamParts[0]?.url;
+            if (inc.format === "audiobook" && inc.audioTrack && firstStreamUrl) {
+                const remoteBook: Book = {
+                    ...inc,
+                    filePath: firstStreamUrl,
+                    storagePath: undefined,
+                    coverPath: safeRemoteCover,
+                    coverExtractionDone: Boolean(safeRemoteCover),
+                    syncedWithoutFile: false,
+                    audioTrack: {
+                        ...inc.audioTrack,
+                        filePath: firstStreamUrl,
+                        parts: streamParts,
+                    },
+                };
+                byId.set(inc.id, remoteBook);
+                if (inc.contentHash) byHash.set(inc.contentHash, remoteBook);
+                if (inc.blobHash) byBlobHash.set(inc.blobHash, remoteBook);
+                continue;
+            }
+
             const localPlaceholderPath = `sqlite://${inc.id}`;
-            
+
             const incomingCover = (typeof inc.coverPath === "string" && inc.coverPath.startsWith("data:"))
                 ? inc.coverPath
                 : undefined;

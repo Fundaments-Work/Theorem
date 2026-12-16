@@ -36,6 +36,7 @@ import type {
     TocItem,
 } from "../../core/types";
 import { List } from "lucide-react";
+import { TheoremBookCover } from "../../ui";
 
 import { useReadingTime } from "./hooks/useReadingTime";
 import { WindowTitlebar } from "./components/WindowTitlebar";
@@ -301,6 +302,15 @@ const BookReaderPage = memo(function BookReaderPage() {
     }, [immersionMode, audioTrack, mediaOverlay]);
 
     const isPdfFormat = currentBook?.format === 'pdf';
+    const isAudiobookFormat = currentBook?.format === 'audiobook';
+
+    useEffect(() => {
+        if (!isAudiobookFormat) return;
+        setIsBookReady(true);
+        if (audioTrack) {
+            setImmersionMode(true);
+        }
+    }, [isAudiobookFormat, audioTrack]);
 
     const effectiveReaderSettings = useMemo<ReaderSettingsState>(() => {
         if (isPdfFormat) {
@@ -1833,7 +1843,7 @@ const BookReaderPage = memo(function BookReaderPage() {
         );
     }
 
-    if (currentBookId && currentBook?.syncedWithoutFile && downloadingBookId !== currentBookId) {
+    if (currentBookId && !isAudiobookFormat && currentBook?.syncedWithoutFile && downloadingBookId !== currentBookId) {
         return (
             <div className="fixed inset-0 flex items-center justify-center bg-[var(--color-background)] px-4 sm:px-8 py-8">
                 <div className="mx-auto w-full max-w-[26rem] min-w-0 flex flex-col items-center text-center">
@@ -1881,13 +1891,13 @@ const BookReaderPage = memo(function BookReaderPage() {
             aria-label="Reader"
             className={cn(
                 "fixed inset-0 overflow-clip",
-                !isPdfFormat && `theme-${settings.readerSettings.theme}`
+                !isPdfFormat && !isAudiobookFormat && `theme-${settings.readerSettings.theme}`
             )}
             style={{
-                backgroundColor: isPdfFormat ? 'var(--color-surface)' : 'var(--reader-bg)',
+                backgroundColor: isAudiobookFormat ? 'var(--color-background)' : isPdfFormat ? 'var(--color-surface)' : 'var(--reader-bg)',
                 overscrollBehavior: 'none',
             }}
-            data-reading-mode={isPdfFormat ? undefined : settings.readerSettings.flow}
+            data-reading-mode={isPdfFormat || isAudiobookFormat ? undefined : settings.readerSettings.flow}
         >
             
             <div
@@ -1930,14 +1940,14 @@ const BookReaderPage = memo(function BookReaderPage() {
                     onPresent={isPdfFormat ? startPresentation : undefined}
                     onPrint={isPdfFormat && !isTauriMobile() ? () => { void handlePrint(); } : undefined}
                     immersionMode={immersionMode}
-                    onToggleImmersion={!isPdfFormat ? () => {
+                    onToggleImmersion={!isPdfFormat && !isAudiobookFormat ? () => {
                         if (!ttsEnabled && immersionUsesTts(bookImmersionSource)) {
                             updateTtsSettings({ enabled: true });
                         }
                         setImmersionMode(v => !v);
                     } : undefined}
                     speedReadMode={speedReadMode}
-                    onToggleSpeedRead={(!isPdfFormat && settings.speedReadEnabled) ? () => {
+                    onToggleSpeedRead={(!isPdfFormat && !isAudiobookFormat && settings.speedReadEnabled) ? () => {
                         if (speedReadMode) {
                             setSpeedReadMode(false);
                             setSpeedReadText("");
@@ -1956,7 +1966,40 @@ const BookReaderPage = memo(function BookReaderPage() {
             </div>
 
             <div className="absolute inset-0 overflow-hidden z-0 isolate">
-                {isPdfFormat ? (
+                {isAudiobookFormat ? (
+                    <div className="flex h-full w-full flex-col items-center justify-center overflow-y-auto px-6 py-24 pb-44">
+                        <div className="mx-auto flex w-full max-w-[32rem] flex-col items-center text-center">
+                            <div className="aspect-[2/3] w-44 overflow-hidden border border-[var(--color-border)] sm:w-52">
+                                <TheoremBookCover
+                                    title={currentBook?.title || "Audiobook"}
+                                    author={currentBook?.author || undefined}
+                                    coverUrl={currentBook?.coverPath}
+                                />
+                            </div>
+                            <h1 className="mt-6 text-xl font-normal tracking-tight text-[color:var(--color-text-primary)] text-balance sm:text-2xl">
+                                {currentBook?.title}
+                            </h1>
+                            {currentBook?.author && (
+                                <p className="mt-1.5 text-sm text-[color:var(--color-text-secondary)]">
+                                    {currentBook.author}
+                                </p>
+                            )}
+                            {audioTrack ? (
+                                <p className="mt-3 text-xs uppercase tracking-[0.14em] text-[color:var(--color-text-muted)]">
+                                    {audioTrack.chapters.length > 0
+                                        ? `${audioTrack.chapters.length} chapters`
+                                        : audioTrack.parts && audioTrack.parts.length > 0
+                                            ? `${audioTrack.parts.length} parts`
+                                            : "Streaming audiobook"}
+                                </p>
+                            ) : (
+                                <p className="mt-4 max-w-[24rem] text-sm text-[color:var(--color-text-secondary)]">
+                                    Audiobook stream metadata is unavailable on this device. Remove and re-add it from Discover to restore playback.
+                                </p>
+                            )}
+                        </div>
+                    </div>
+                ) : isPdfFormat ? (
                     <Suspense fallback={<div className="flex items-center justify-center h-full font-sans text-sm text-[color:var(--color-text-secondary)]">Loading PDF...</div>}>
                         {resolvedPdfPath || pdfData ? (
                             <PDFReader
@@ -2116,17 +2159,17 @@ const BookReaderPage = memo(function BookReaderPage() {
                         />
                     )}
 
-                    {immersionMode && currentBook && audioTrack && (
+                    {(immersionMode || isAudiobookFormat) && currentBook && audioTrack && (
                         <AudiobookBar
                             key={currentBook.id}
                             bookId={currentBook.id}
                             bookTitle={currentBook.title}
                             bookAuthor={currentBook.author}
                             audioTrack={audioTrack}
-                            visible={shouldShowReaderChrome}
+                            visible={isAudiobookFormat ? true : shouldShowReaderChrome}
                             replacesBookNarration={!!bookMediaOverlay}
                             onPlayingChange={setIsExternalNarrationPlaying}
-                            onClose={() => setImmersionMode(false)}
+                            onClose={() => (isAudiobookFormat ? handleBack() : setImmersionMode(false))}
                         />
                     )}
                 </>

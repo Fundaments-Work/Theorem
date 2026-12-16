@@ -1,9 +1,10 @@
 import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
+import { isSafeImageUrl } from "../../../core/lib/url-safety";
 import { OpdsService, describeOpdsError } from "../../../core/services/OpdsService";
 import { useLibraryStore, useUIStore } from "../../../core/store";
 import type { Book, OpdsAcquisition, OpdsCredentials, OpdsEntry } from "../../../core/types";
-import { companionAudiobook, formatBytes } from "./opds-ui-utils";
+import { companionAudiobook, entryAuthor, isAudiobookAcquisition } from "./opds-ui-utils";
 
 /**
  * "Add to Library" for catalog entries, shared by the Discover and catalog cards and the detail
@@ -27,8 +28,44 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
                     toast.loading("Finding the download…", { id: toastId });
                     full = await OpdsService.loadDetail(entry, auth, originUrl);
                 }
-                const acquisition = full.primary !== undefined ? full.acquisitions[full.primary] : undefined;
+                const primaryAcq = full.primary !== undefined ? full.acquisitions[full.primary] : undefined;
+                const audioAcq = companionAudiobook(full);
+                if (!primaryAcq && audioAcq && isAudiobookAcquisition(audioAcq)) {
+                    toast.loading(`Adding audiobook "${entry.title}"…`, { id: toastId });
+                    const track = await OpdsService.fetchAudiobookTrack(audioAcq, { auth, originUrl });
+                    const rawCover = full.cover || full.thumbnail;
+                    const coverPath = rawCover && isSafeImageUrl(rawCover) ? rawCover : undefined;
+                    const author = entryAuthor(full) || "Unknown Author";
+                    const audiobookItem: Book = {
+                        id: crypto.randomUUID(),
+                        title: full.title,
+                        author,
+                        filePath: track.filePath,
+                        format: "audiobook",
+                        coverPath,
+                        coverExtractionDone: Boolean(coverPath),
+                        description: full.summary,
+                        publisher: full.publisher,
+                        publishedDate: full.published,
+                        language: full.language,
+                        fileSize: 0,
+                        addedAt: new Date(),
+                        progress: 0,
+                        readingTime: 0,
+                        tags: (full.categories ?? []).slice(0, 8),
+                        isFavorite: false,
+                        audioTrack: track,
+                    };
+                    useLibraryStore.getState().addBook(audiobookItem);
+                    toast.success(`"${entry.title}" audiobook added to Library`, {
+                        id: toastId,
+                        action: { label: "Open Library", onClick: () => setRoute("library") },
+                    });
+                    return true;
+                }
+                const acquisition = primaryAcq;
                 if (!acquisition) throw new Error("There is no direct download for this book.");
+                const { formatBytes } = await import("./opds-ui-utils");
                 const imported = await OpdsService.download(acquisition, {
                     auth,
                     originUrl,
@@ -37,10 +74,10 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
                         toast.loading(`Adding "${entry.title}" · ${label}`, { id: toastId });
                     },
                 });
-                const audioAcq = options.includeAudiobook ? companionAudiobook(full) : undefined;
-                if (audioAcq) {
+                const companionAcq = options.includeAudiobook ? companionAudiobook(full) : undefined;
+                if (companionAcq) {
                     toast.loading(`Attaching companion audiobook for "${entry.title}"…`, { id: toastId });
-                    const track = await OpdsService.fetchAudiobookTrack(audioAcq, { auth, originUrl });
+                    const track = await OpdsService.fetchAudiobookTrack(companionAcq, { auth, originUrl });
                     useLibraryStore.getState().attachAudiobook(imported.id, track);
                     toast.success(`"${entry.title}" + companion audiobook added`, {
                         id: toastId,
