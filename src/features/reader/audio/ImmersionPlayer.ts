@@ -203,6 +203,7 @@ class ImmersionPlayer {
     private voice: string | null = null;
     private platformSpeed = 1;
     private platformLang: string | undefined;
+    private webSession = false;
     /** Id of the utterance the platform engine is speaking; its events carry it.
      *  Events from any other (stopped or replaced) utterance are ignored. */
     private platformUtteranceId: string | null = null;
@@ -252,10 +253,15 @@ class ImmersionPlayer {
         this._clearAll();
         this.cancelEngineUnload();
         const trimmed = text.trim();
-        if (!trimmed || !isTauri()) return;
+        if (!trimmed) return;
 
         const normalized = normalizeTextForAudio(trimmed, opts.lang);
         const sid = this.session;
+        if (!isTauri()) {
+            await this.speakWeb(normalized, opts.voice ?? null, opts.speed ?? 1, opts.lang, sid);
+            return;
+        }
+
         const neural = await getNeuralStatus();
         // Superseded by a newer speak()/stop() while awaiting the status probe.
         if (sid !== this.session) return;
@@ -264,6 +270,81 @@ class ImmersionPlayer {
         } else {
             await this.speakPlatform(normalized, opts.voice ?? null, opts.speed ?? 1, opts.lang);
         }
+    }
+
+    private async speakWeb(
+        text: string,
+        voiceName: string | null,
+        speed: number,
+        lang: string | undefined,
+        sid: number,
+    ) {
+        if (typeof window === "undefined" || !("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") {
+            this._onError("Browser speech synthesis is unavailable. Attach a companion audiobook from Discover to listen.", "platform");
+            return;
+        }
+        const synth = window.speechSynthesis;
+        let voices = synth.getVoices();
+        if (voices.length === 0) {
+            await new Promise<void>((resolve) => {
+                let done = false;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    synth.removeEventListener?.("voiceschanged", finish);
+                    resolve();
+                };
+                synth.addEventListener?.("voiceschanged", finish);
+                setTimeout(finish, 200);
+            });
+            if (sid !== this.session) return;
+            voices = synth.getVoices();
+        }
+        if (voices.length === 0) {
+            this._onError("No speech voice is installed in this browser. Attach a companion audiobook from Discover to listen.", "platform");
+            return;
+        }
+
+        try { synth.cancel(); } catch { /* ignore */ }
+        this.fullText = text;
+        this.fullWords = text.trim().split(/\s+/);
+        this.platformSentences = segmentSentences(text);
+        this.lastSentenceIndex = -1;
+        this.nearEndEmitted = false;
+        this.voice = voiceName;
+        this.platformSpeed = speed > 0 ? speed : 1;
+        this.platformLang = lang;
+        this.webSession = true;
+
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = Math.max(0.5, Math.min(3, this.platformSpeed));
+        if (lang) utterance.lang = lang;
+        const pickedVoice = (voiceName && voices.find((v) => v.name === voiceName))
+            || (lang && voices.find((v) => v.lang.toLowerCase().startsWith(lang.toLowerCase())))
+            || voices[0];
+        if (pickedVoice) utterance.voice = pickedVoice;
+
+        utterance.onstart = () => {
+            if (sid !== this.session || !this.webSession) return;
+            this.setState("playing");
+            if (this.platformSentences.length > 0) {
+                this.lastSentenceIndex = 0;
+                this.callbacks.onSentenceChange?.(this.platformSentences[0], this.platformSentences.length);
+            }
+        };
+        utterance.onend = () => {
+            if (sid !== this.session || !this.webSession) return;
+            this._onDone();
+        };
+        utterance.onerror = (ev) => {
+            if (sid !== this.session || !this.webSession) return;
+            const errCode = (ev as { error?: string })?.error;
+            if (errCode === "canceled" || errCode === "interrupted") return;
+            this._onError(`Browser speech error (${errCode || "unknown"})`, "platform");
+        };
+
+        this.setState("loading");
+        synth.speak(utterance);
     }
 
     // ── Neural: synthesize to WAV, play through the native Rust player ──────
@@ -617,6 +698,13 @@ class ImmersionPlayer {
 
     async pause() {
         if (this._state !== 'playing') return;
+        if (this.webSession) {
+            if (typeof window !== "undefined" && "speechSynthesis" in window) {
+                window.speechSynthesis.pause();
+            }
+            this.setState('paused');
+            return;
+        }
         if (this.nativeSession) {
             await invoke("tts_audio_pause").catch(e => console.error("[catch]", e));
             if (import.meta.env.DEV) {
@@ -667,7 +755,15 @@ class ImmersionPlayer {
     }
 
     async resume() {
-        if (this._state !== 'paused' || !isTauri()) return;
+        if (this._state !== 'paused') return;
+        if (this.webSession) {
+            if (typeof window !== "undefined" && "speechSynthesis" in window) {
+                window.speechSynthesis.resume();
+                this.setState('playing');
+            }
+            return;
+        }
+        if (!isTauri()) return;
         if (this.nativeSession) {
             await invoke("tts_audio_resume").catch(e => console.error("[catch]", e));
             this.startProgressTimer();
@@ -715,6 +811,12 @@ class ImmersionPlayer {
 
     private _clearAll(skipPlatformStop = false) {
         this.session++;
+        if (this.webSession) {
+            this.webSession = false;
+            if (typeof window !== "undefined" && "speechSynthesis" in window) {
+                try { window.speechSynthesis.cancel(); } catch { /* ignore */ }
+            }
+        }
         if (this.nativeSession) {
             invoke("tts_audio_stop").catch(() => { /* already stopped */ });
         }

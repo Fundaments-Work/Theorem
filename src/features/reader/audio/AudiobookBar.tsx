@@ -510,7 +510,7 @@ export function AudiobookBar({
                             title={audioTrack.chapters.length > 0 ? "Jump to chapter" : undefined}
                         >
                             <span className="block text-[11px] text-[color:var(--color-text-primary)] truncate">
-                                {error ? <span role="alert" className="text-[color:var(--color-error)] whitespace-normal">{error}</span> : buffering && playing ? `Loading ${currentChapter ? currentChapter.title : "audio"}…` : currentChapter ? currentChapter.title : "Audiobook"}
+                                {error ? <span role="alert" className="text-[color:var(--color-error)] whitespace-normal">{error}</span> : buffering ? `Loading ${currentChapter ? currentChapter.title : "audio"}…` : currentChapter ? currentChapter.title : "Audiobook"}
                             </span>
                         </button>
                         <span className="text-[10px] font-mono text-[color:var(--color-text-muted)] shrink-0">

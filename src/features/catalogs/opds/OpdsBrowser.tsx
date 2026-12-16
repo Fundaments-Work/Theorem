@@ -193,7 +193,9 @@ export function OpdsBrowser({
     };
 
     const openNav = (item: OpdsNavItem) => browser.open(item.href, item.title);
-    const getEntry = (entry: OpdsEntry) => void download(entry);
+    const getEntry = (entry: OpdsEntry) => void download(entry, {
+        preferListen: searchMedia === "audiobook",
+    });
 
     const loading = state.status === "loading";
     const firstLoad = loading && !feed;

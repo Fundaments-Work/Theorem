@@ -97,7 +97,7 @@ export function mergeBooks(
             const safeRemoteCover = (typeof inc.coverPath === "string" && (inc.coverPath.startsWith("data:") || isSafeImageUrl(inc.coverPath)))
                 ? inc.coverPath
                 : undefined;
-            const streamParts = inc.format === "audiobook" && Array.isArray(inc.audioTrack?.parts)
+            const streamParts = Array.isArray(inc.audioTrack?.parts)
                 ? inc.audioTrack.parts.filter((p) => typeof p?.url === "string" && isSafeWebUrl(p.url))
                 : [];
             const firstStreamUrl = streamParts[0]?.url;
@@ -127,6 +127,13 @@ export function mergeBooks(
                 ? inc.coverPath
                 : undefined;
             const { audioTrack: _ignoredAudioTrack, ...incWithoutAudio } = inc;
+            const remoteStreamAudioTrack = inc.audioTrack && firstStreamUrl
+                ? {
+                    ...inc.audioTrack,
+                    filePath: firstStreamUrl,
+                    parts: streamParts,
+                }
+                : undefined;
             const remoteBook: Book = {
                 ...incWithoutAudio,
                 filePath: localPlaceholderPath,
@@ -134,6 +141,7 @@ export function mergeBooks(
                 coverPath: incomingCover,
                 coverExtractionDone: Boolean(incomingCover),
                 syncedWithoutFile: true,
+                ...(remoteStreamAudioTrack ? { audioTrack: remoteStreamAudioTrack } : {}),
             };
             byId.set(inc.id, remoteBook);
             if (inc.contentHash) byHash.set(inc.contentHash, remoteBook);
@@ -155,12 +163,19 @@ export function mergeBooks(
         const localEditAt = toEpoch(match.metadataUpdatedAt);
         const mergedAudioTrack = (() => {
             const localTrack = match.audioTrack?.filePath ? match.audioTrack : undefined;
-            if (!localTrack) return undefined;
+            const incParts = Array.isArray(inc.audioTrack?.parts)
+                ? inc.audioTrack.parts.filter((p) => typeof p?.url === "string" && isSafeWebUrl(p.url))
+                : [];
+            const incFirstUrl = incParts[0]?.url;
+            const incRemoteTrack = inc.audioTrack && incFirstUrl
+                ? { ...inc.audioTrack, filePath: incFirstUrl, parts: incParts }
+                : undefined;
+            if (!localTrack) return incRemoteTrack;
             if (!inc.audioTrack) return localTrack;
             const remoteListened = toEpoch(inc.audioTrack.lastListenedAt);
             const localListened = toEpoch(localTrack.lastListenedAt);
             if (remoteListened > localListened) {
-                return { ...inc.audioTrack, filePath: localTrack.filePath };
+                return { ...inc.audioTrack, filePath: incFirstUrl ?? localTrack.filePath, parts: incParts.length > 0 ? incParts : localTrack.parts };
             }
             return localTrack;
         })();

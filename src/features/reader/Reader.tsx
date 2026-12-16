@@ -323,6 +323,15 @@ const BookReaderPage = memo(function BookReaderPage() {
         }
     }, [isAudiobookFormat, audioTrack]);
 
+    useEffect(() => {
+        if (!currentBookId || !audioTrack) return;
+        const ui = useUIStore.getState();
+        if (ui.pendingReaderListen) {
+            ui.setPendingReaderListen(false);
+            setImmersionMode(true);
+        }
+    }, [currentBookId, audioTrack]);
+
     const effectiveReaderSettings = useMemo<ReaderSettingsState>(() => {
         if (isPdfFormat) {
             return settings.readerSettings;

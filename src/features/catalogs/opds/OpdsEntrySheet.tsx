@@ -89,7 +89,7 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                 const ok = await attachCompanion(existingBook, acquisition, shown.id);
                 if (ok) onClose();
             } else {
-                const ok = await download({ ...shown, acquisitions: [acquisition, ...(shown.primary !== undefined ? [shown.acquisitions[shown.primary]] : [])], primary: shown.primary !== undefined ? 1 : undefined, audiobookPrimary: 0 }, { includeAudiobook: true });
+                const ok = await download({ ...shown, acquisitions: [acquisition, ...(shown.primary !== undefined ? [shown.acquisitions[shown.primary]] : [])], primary: shown.primary !== undefined ? 1 : undefined, audiobookPrimary: 0 }, { includeAudiobook: true, preferListen: true });
                 if (ok) onClose();
             }
             return;
@@ -307,9 +307,25 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                                 {busy ? "Adding…" : "Add Book"}
                             </button>
                         )}
+                        {existingBook.audioTrack?.filePath && existingBook.format !== "audiobook" && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    useUIStore.getState().setPendingReaderListen(true);
+                                    setRoute("reader", existingBook.id);
+                                    onClose();
+                                }}
+                                className="flex items-center gap-1.5 border border-[var(--color-accent)] px-4 py-2 text-xs text-[color:var(--color-accent)] transition-opacity hover:opacity-90"
+                            >
+                                <Headphones className="h-3.5 w-3.5" /> Listen Now
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={() => {
+                                if (existingBook.format === "audiobook") {
+                                    useUIStore.getState().setPendingReaderListen(true);
+                                }
                                 setRoute("reader", existingBook.id);
                                 onClose();
                             }}

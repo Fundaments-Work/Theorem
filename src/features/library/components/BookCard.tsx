@@ -221,9 +221,18 @@ export const BookCard = memo(function BookCard({
                 }
             },
         },
+        ...(book.audioTrack?.filePath && book.format !== "audiobook" ? [{
+            id: "listen-audiobook",
+            label: "Listen to Audiobook",
+            icon: <Headphones className="w-4 h-4 text-[color:var(--color-accent)]" />,
+            onClick: () => {
+                useUIStore.getState().setPendingReaderListen(true);
+                onOpenBook(book);
+            },
+        }] : []),
         {
             id: "open",
-            label: "Open Book",
+            label: book.format === "audiobook" ? "Listen Now" : "Open Book",
             icon: <BookOpen className="w-4 h-4" />,
             shortcut: "Enter",
             onClick: () => onOpenBook(book),
@@ -374,6 +383,23 @@ export const BookCard = memo(function BookCard({
                             <div className="absolute top-2 left-2 w-6 h-6 flex items-center justify-center text-[color:var(--color-accent-contrast)] pointer-events-none z-10" style={{ backgroundColor: 'color-mix(in srgb, var(--color-warning) 90%, transparent)' }} title="Book file not available locally">
                                 <CloudOff className="w-3 h-3" />
                             </div>
+                        )}
+
+                        {book.audioTrack?.filePath && book.format !== "audiobook" && !isSelecting && (
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    useUIStore.getState().setPendingReaderListen(true);
+                                    onOpenBook(book);
+                                }}
+                                className="absolute bottom-2 right-2 z-20 flex h-6 items-center gap-1 border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 text-[9px] text-[color:var(--color-text-primary)] transition-colors hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)]"
+                                title="Listen to attached audiobook"
+                                aria-label={`Listen to ${book.title} audiobook`}
+                            >
+                                <Headphones className="h-3 w-3 text-[color:var(--color-accent)]" />
+                                <span>Audio</span>
+                            </button>
                         )}
                     </div>
 

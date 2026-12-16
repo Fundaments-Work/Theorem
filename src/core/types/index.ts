@@ -518,6 +518,8 @@ export interface UIState {
     /** One-shot target for the reader: set when navigating to a bookmark or
      *  annotation from a list, consumed by the reader when the book opens. */
     pendingReaderLocation?: string;
+    /** One-shot: open the reader straight into Immersion / Audiobook playback bar. */
+    pendingReaderListen?: boolean;
 
     /** One-shot: the Workbench tab to show next time it is visible (set by the Bookmarks page's tabs). */
     workbenchFilterRequest?: WorkbenchFilter;

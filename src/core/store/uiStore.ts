@@ -25,6 +25,7 @@ interface UIStore extends UIState {
     ) => void;
     setDownloadingBook: (bookId?: string) => void;
     setPendingReaderLocation: (location?: string) => void;
+    setPendingReaderListen: (listen: boolean) => void;
     requestWorkbenchFilter: (filter?: WorkbenchFilter) => void;
     
     setReaderToolbarVisible: (visible: boolean) => void;
@@ -50,6 +51,7 @@ export const useUIStore = create<UIStore>()(
         deviceSyncAt: undefined,
         downloadingBookId: undefined,
         pendingReaderLocation: undefined,
+        pendingReaderListen: false,
         hasHydrated: true,
 
         setRoute: (route, bookId, pushHistory = true) => {
@@ -97,6 +99,7 @@ export const useUIStore = create<UIStore>()(
             set({ deviceSyncStatus, deviceSyncMessage, deviceSyncAt }),
         setDownloadingBook: (bookId) => set({ downloadingBookId: bookId }),
         setPendingReaderLocation: (location) => set({ pendingReaderLocation: location }),
+        setPendingReaderListen: (listen) => set({ pendingReaderListen: listen }),
         requestWorkbenchFilter: (filter) => set({ workbenchFilterRequest: filter }),
 
         setHydrated: () => set({ hasHydrated: true }),

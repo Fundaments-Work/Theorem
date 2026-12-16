@@ -201,7 +201,7 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
             this.element.currentTime = localOffset;
             this.dispatchEvent(new Event("seeked"));
         } else {
-            this.loadPart(targetIndex, localOffset, !this.paused);
+            this.loadPart(targetIndex, localOffset, this.wantsPlay || !this.paused);
         }
     }
 
@@ -232,7 +232,6 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
 
     async play(): Promise<void> {
         this.wantsPlay = true;
-        this.element.muted = false;
         if (this.element.volume === 0) this.element.volume = 1;
         this.dispatchEvent(new Event("waiting"));
         await this.element.play();
