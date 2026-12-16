@@ -76,13 +76,23 @@ export const CatalogBookCard = memo(function CatalogBookCard({
                             "transition-[color,background-color,border-color,transform] duration-200 ease-out hover:bg-[var(--color-surface-muted)] active:scale-95",
                             isBusy && "opacity-60",
                         )}
-                        title={inLibrary ? "In Library" : action.kind === "website" ? "View details" : "Add to Library"}
+                        title={
+                            inLibrary
+                                ? "In Library"
+                                : action.kind === "website"
+                                  ? "View details"
+                                  : hasAudio && entry.primary !== undefined
+                                    ? "Add Book + Audiobook"
+                                    : "Add to Library"
+                        }
                         aria-label={
                             inLibrary
                                 ? `${entry.title} is in your Library`
                                 : action.kind === "website"
                                   ? `View ${entry.title}`
-                                  : `Add ${entry.title} to Library`
+                                  : hasAudio && entry.primary !== undefined
+                                    ? `Add ${entry.title} book and audiobook to Library`
+                                    : `Add ${entry.title} to Library`
                         }
                     >
                         {isBusy ? (

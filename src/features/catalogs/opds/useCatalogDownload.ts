@@ -4,7 +4,7 @@ import { isSafeImageUrl } from "../../../core/lib/url-safety";
 import { OpdsService, describeOpdsError } from "../../../core/services/OpdsService";
 import { useLibraryStore, useUIStore } from "../../../core/store";
 import type { Book, OpdsAcquisition, OpdsCredentials, OpdsEntry } from "../../../core/types";
-import { companionAudiobook, entryAuthor, isAudiobookAcquisition } from "./opds-ui-utils";
+import { companionAudiobook, entryAuthor, findMatchingLibraryBook, isAudiobookAcquisition } from "./opds-ui-utils";
 
 /**
  * "Add to Library" for catalog entries, shared by the Discover and catalog cards and the detail
@@ -28,9 +28,23 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
                     toast.loading("Finding the download…", { id: toastId });
                     full = await OpdsService.loadDetail(entry, auth, originUrl);
                 }
+                const wantAudiobook = options.includeAudiobook !== false;
                 const primaryAcq = full.primary !== undefined ? full.acquisitions[full.primary] : undefined;
                 const audioAcq = companionAudiobook(full);
+                const storeState = useLibraryStore.getState();
+                const matches = findMatchingLibraryBook(storeState.books, full.title, full.authors);
+
                 if (!primaryAcq && audioAcq && isAudiobookAcquisition(audioAcq)) {
+                    if (matches.ebook && !matches.ebook.audioTrack) {
+                        toast.loading(`Attaching audiobook to "${matches.ebook.title}"…`, { id: toastId });
+                        const track = await OpdsService.fetchAudiobookTrack(audioAcq, { auth, originUrl });
+                        storeState.attachAudiobook(matches.ebook.id, track);
+                        toast.success(`Audiobook attached to "${matches.ebook.title}"`, {
+                            id: toastId,
+                            action: { label: "Open Library", onClick: () => setRoute("library") },
+                        });
+                        return true;
+                    }
                     toast.loading(`Adding audiobook "${entry.title}"…`, { id: toastId });
                     const track = await OpdsService.fetchAudiobookTrack(audioAcq, { auth, originUrl });
                     const rawCover = full.cover || full.thumbnail;
@@ -56,7 +70,7 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
                         isFavorite: false,
                         audioTrack: track,
                     };
-                    useLibraryStore.getState().addBook(audiobookItem);
+                    storeState.addBook(audiobookItem);
                     toast.success(`"${entry.title}" audiobook added to Library`, {
                         id: toastId,
                         action: { label: "Open Library", onClick: () => setRoute("library") },
@@ -65,6 +79,16 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
                 }
                 const acquisition = primaryAcq;
                 if (!acquisition) throw new Error("There is no direct download for this book.");
+                if (matches.ebook && wantAudiobook && audioAcq && !matches.ebook.audioTrack) {
+                    toast.loading(`Attaching audiobook to "${matches.ebook.title}"…`, { id: toastId });
+                    const track = await OpdsService.fetchAudiobookTrack(audioAcq, { auth, originUrl });
+                    storeState.attachAudiobook(matches.ebook.id, track);
+                    toast.success(`Audiobook attached to "${matches.ebook.title}"`, {
+                        id: toastId,
+                        action: { label: "Open Library", onClick: () => setRoute("library") },
+                    });
+                    return true;
+                }
                 const { formatBytes } = await import("./opds-ui-utils");
                 const imported = await OpdsService.download(acquisition, {
                     auth,
@@ -74,20 +98,30 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
                         toast.loading(`Adding "${entry.title}" · ${label}`, { id: toastId });
                     },
                 });
-                const companionAcq = options.includeAudiobook ? companionAudiobook(full) : undefined;
-                if (companionAcq) {
-                    toast.loading(`Attaching companion audiobook for "${entry.title}"…`, { id: toastId });
-                    const track = await OpdsService.fetchAudiobookTrack(companionAcq, { auth, originUrl });
-                    useLibraryStore.getState().attachAudiobook(imported.id, track);
-                    toast.success(`"${entry.title}" + companion audiobook added`, {
+                const existingAudioTrack = matches.audiobook?.audioTrack;
+                if (existingAudioTrack) {
+                    useLibraryStore.getState().attachAudiobook(imported.id, existingAudioTrack);
+                    useLibraryStore.getState().removeBook?.(matches.audiobook!.id);
+                    toast.success(`"${entry.title}" added and linked to your audiobook`, {
                         id: toastId,
                         action: { label: "Open Library", onClick: () => setRoute("library") },
                     });
                 } else {
-                    toast.success(`"${entry.title}" is in your Library`, {
-                        id: toastId,
-                        action: { label: "Open Library", onClick: () => setRoute("library") },
-                    });
+                    const companionAcq = wantAudiobook ? audioAcq : undefined;
+                    if (companionAcq) {
+                        toast.loading(`Attaching companion audiobook for "${entry.title}"…`, { id: toastId });
+                        const track = await OpdsService.fetchAudiobookTrack(companionAcq, { auth, originUrl });
+                        useLibraryStore.getState().attachAudiobook(imported.id, track);
+                        toast.success(`"${entry.title}" + audiobook added`, {
+                            id: toastId,
+                            action: { label: "Open Library", onClick: () => setRoute("library") },
+                        });
+                    } else {
+                        toast.success(`"${entry.title}" is in your Library`, {
+                            id: toastId,
+                            action: { label: "Open Library", onClick: () => setRoute("library") },
+                        });
+                    }
                 }
                 return true;
             } catch (error) {

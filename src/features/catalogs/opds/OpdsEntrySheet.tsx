@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { sanitizeHtmlForDisplay } from "../../../core/lib/sanitize";
 import { openExternalUrl } from "../../../core/lib/open-external-url";
 import { OpdsService, describeOpdsError } from "../../../core/services/OpdsService";
-import { getLibraryTitleSet, normalizeLibraryTitle, useLibraryStore, useUIStore } from "../../../core/store";
+import { useLibraryStore, useUIStore } from "../../../core/store";
 import type { OpdsAcquisition, OpdsCredentials, OpdsEntry } from "../../../core/types";
 import { Modal, ModalBody, ModalFooter, ModalHeader, TheoremBookCover } from "../../../ui";
 import { cn } from "../../../core/lib/utils";
@@ -15,6 +15,7 @@ import {
     companionAudiobook,
     entryAction,
     entryAuthor,
+    findMatchingLibraryBook,
     isAudiobookAcquisition,
     languageName,
     priceLabel,
@@ -63,11 +64,11 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
     }, [entry, auth]);
 
     const shown = full ?? entry;
-    const titleKey = normalizeLibraryTitle(shown?.title ?? "");
-    const existingBook = useMemo(
-        () => (shown && getLibraryTitleSet(books).has(titleKey) ? books.find((b) => normalizeLibraryTitle(b.title) === titleKey) : undefined),
-        [books, shown, titleKey],
+    const matchedBooks = useMemo(
+        () => (shown ? findMatchingLibraryBook(books, shown.title, shown.authors) : {}),
+        [books, shown],
     );
+    const existingBook = matchedBooks.ebook ?? matchedBooks.audiobook;
     const summary = useMemo(() => (shown?.summary ? sanitizeHtmlForDisplay(shown.summary) : null), [shown?.summary]);
 
     if (!entry || !shown) return null;
@@ -293,6 +294,19 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                                 Attach Audiobook
                             </button>
                         )}
+                        {existingBook.format === "audiobook" && ebookDirect.length > 0 && (
+                            <button
+                                type="button"
+                                disabled={busy || loadingDetail}
+                                onClick={() => {
+                                    void download(shown, { includeAudiobook: false }).then((ok) => ok && onClose());
+                                }}
+                                className="flex items-center gap-1.5 border border-[var(--color-accent)] px-4 py-2 text-xs text-[color:var(--color-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                                {busy ? "Adding…" : "Add Book"}
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={() => {
@@ -301,7 +315,7 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                             }}
                             className="flex items-center gap-1.5 bg-[var(--color-text-primary)] px-4 py-2 text-xs text-[var(--color-background)] transition-opacity hover:opacity-90"
                         >
-                            <BookOpen className="h-3.5 w-3.5" /> Read Now
+                            <BookOpen className="h-3.5 w-3.5" /> {existingBook.format === "audiobook" ? "Listen Now" : "Read Now"}
                         </button>
                     </>
                 ) : action.kind === "website" ? (
@@ -321,7 +335,7 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                             type="button"
                             disabled={busy || loadingDetail}
                             onClick={() => {
-                                void download(shown).then((ok) => ok && onClose());
+                                void download(shown, { includeAudiobook: false }).then((ok) => ok && onClose());
                             }}
                             className={cn(
                                 "flex items-center gap-1.5 px-4 py-2 text-xs transition-opacity hover:opacity-90 disabled:opacity-50",

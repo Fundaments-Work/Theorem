@@ -275,4 +275,27 @@ describe("AudiobookBar", () => {
         expect(classes).toContain("max-w-[var(--container-width-sm)]");
         expect(classes.filter(c => /^max-w-(xs|sm|md|lg|xl|\dxl)$/.test(c))).toEqual([]);
     });
+
+    it("supports docked bottom bar mode with mute toggle and immediate Play readiness", () => {
+        useLibraryStore.setState({ books: [book(track())], collections: [] });
+        act(() =>
+            root.render(
+                <AudiobookBar
+                    bookId="b1"
+                    audioTrack={track()}
+                    docked
+                    onToggleToc={() => {}}
+                />,
+            ),
+        );
+        expect(q('[data-audiobook-bar=""]')?.className).toContain("fixed bottom-0");
+        expect(q('button[aria-label="Table of Contents"]')).toBeTruthy();
+        expect(q('button[aria-label="Close player"]')).toBeNull();
+        expect(q('button[aria-label="Play"]')?.hasAttribute("disabled")).toBe(false);
+
+        const muteBtn = q('button[aria-label="Mute"]')!;
+        expect(muteBtn).toBeTruthy();
+        act(() => muteBtn.click());
+        expect(q('button[aria-label="Unmute"]')).toBeTruthy();
+    });
 });

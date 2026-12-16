@@ -21,6 +21,7 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
     private rate = 1;
     private readyDispatched = false;
     private wantsPlay = false;
+    private switching = false;
     private disposed = false;
 
     constructor(parts: AudioTrackPart[]) {
@@ -37,6 +38,9 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
 
         this.el = new Audio();
         this.el.preload = "metadata";
+        this.el.muted = false;
+        this.el.volume = 1;
+        this.el.setAttribute?.("playsinline", "");
         this.bindEvents();
         this.loadPart(0, 0, false);
     }
@@ -70,6 +74,17 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
                 });
             }
         });
+        this.el.addEventListener("canplay", () => {
+            if (!this.disposed) this.dispatchEvent(new Event("canplay"));
+        });
+        this.el.addEventListener("waiting", () => {
+            if (!this.disposed) this.dispatchEvent(new Event("waiting"));
+        });
+        this.el.addEventListener("playing", () => {
+            if (this.disposed) return;
+            this.paused = false;
+            this.dispatchEvent(new Event("playing"));
+        });
         this.el.addEventListener("play", () => {
             if (this.disposed) return;
             this.paused = false;
@@ -77,7 +92,8 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         });
         this.el.addEventListener("pause", () => {
             if (this.disposed) return;
-            if (!this.wantsPlay) {
+            if (!this.switching) {
+                this.wantsPlay = false;
                 this.paused = true;
                 this.dispatchEvent(new Event("pause"));
             }
@@ -91,6 +107,9 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         });
         this.el.addEventListener("ratechange", () => {
             if (!this.disposed) this.dispatchEvent(new Event("ratechange"));
+        });
+        this.el.addEventListener("volumechange", () => {
+            if (!this.disposed) this.dispatchEvent(new Event("volumechange"));
         });
         this.el.addEventListener("ended", () => {
             if (this.disposed) return;
@@ -124,8 +143,10 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
             this.dispatchEvent(new Event("error"));
             return;
         }
+        this.switching = true;
         this.el.src = targetUrl;
         this.el.playbackRate = this.rate;
+        this.switching = false;
         if (offsetSec > 0) {
             const seekWhenReady = () => {
                 this.el.removeEventListener("loadedmetadata", seekWhenReady);
@@ -192,8 +213,27 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         this.el.playbackRate = next;
     }
 
+    get muted(): boolean {
+        return this.el.muted;
+    }
+
+    set muted(value: boolean) {
+        this.el.muted = value;
+    }
+
+    get volume(): number {
+        return this.el.volume;
+    }
+
+    set volume(value: number) {
+        this.el.volume = Math.max(0, Math.min(1, value));
+    }
+
     async play(): Promise<void> {
         this.wantsPlay = true;
+        this.el.muted = false;
+        if (this.el.volume === 0) this.el.volume = 1;
+        this.dispatchEvent(new Event("waiting"));
         await this.el.play();
     }
 

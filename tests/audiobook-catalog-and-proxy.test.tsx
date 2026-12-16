@@ -133,6 +133,66 @@ describe("standalone audiobook catalog & proxy support", () => {
         expect(onClose).toHaveBeenCalled();
     });
 
+    it("automatically attaches a found audiobook to a matching Library ebook without duplicating", async () => {
+        const fetchMock = vi.fn().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    readingOrder: [
+                        {
+                            href: sampleTrack.filePath,
+                            type: "audio/mpeg",
+                            title: "A Scandal in Bohemia",
+                            duration: 3600,
+                        },
+                    ],
+                }),
+                {
+                    status: 200,
+                    headers: { "content-type": "application/audiobook+json" },
+                },
+            ),
+        );
+        vi.stubGlobal("fetch", fetchMock);
+
+        const existingEbook: Book = {
+            id: "epub-holmes",
+            title: "The Adventures of Sherlock Holmes",
+            author: "Sir Arthur Conan Doyle",
+            filePath: "/books/holmes.epub",
+            format: "epub",
+            fileSize: 120000,
+            addedAt: new Date("2026-01-01T00:00:00Z"),
+            progress: 0.25,
+            readingTime: 100,
+            tags: [],
+            isFavorite: false,
+        };
+        const attachAudiobook = vi.fn((bookId: string, track: BookAudioTrack) => {
+            useLibraryStore.setState((s) => ({
+                books: s.books.map((b) => (b.id === bookId ? { ...b, audioTrack: track } : b)),
+            } as never));
+        });
+        useLibraryStore.setState({ books: [existingEbook], attachAudiobook } as never);
+
+        const onClose = vi.fn();
+        render(<OpdsEntrySheet entry={standaloneAudioEntry()} onClose={onClose} />);
+        await flush();
+
+        const attachBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
+            b.textContent?.includes("Attach Audiobook"),
+        );
+        expect(attachBtn).toBeTruthy();
+
+        await act(async () => attachBtn!.click());
+        await flush();
+
+        expect(attachAudiobook).toHaveBeenCalledWith(
+            "epub-holmes",
+            expect.objectContaining({ filePath: sampleTrack.filePath }),
+        );
+        expect(useLibraryStore.getState().books).toHaveLength(1);
+    });
+
     it("passes media scope parameter to catalog search templates", async () => {
         const fetchMock = vi.fn().mockImplementation(async () =>
             new Response(

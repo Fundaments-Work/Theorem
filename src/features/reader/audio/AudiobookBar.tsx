@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { ListMusic, Moon, Pause, Play, Rewind, FastForward, X } from "lucide-react";
+import { List, ListMusic, Moon, Pause, Play, Rewind, FastForward, Volume2, VolumeX, X } from "lucide-react";
 import { cn } from "../../../core/lib/utils";
 import { isSafeImageUrl } from "../../../core/lib/url-safety";
 import { isTauri, isWebKitGTK } from "../../../core/lib/env";
+import { Spinner } from "../../../ui";
 import { useLibraryStore } from "../../../core/store";
 import type { BookAudioTrack } from "../../../core/types";
 import type { AudioChapter } from "../../../core/types";
@@ -53,10 +54,16 @@ interface AudiobookBarProps {
     audioTrack: BookAudioTrack;
     /** Chrome visible (auto-hide aware); playback continues while hidden. */
     visible?: boolean;
+    /** Docked directly in the reader's bottom toolbar slot instead of floating above it. */
+    docked?: boolean;
+    /** Opens the Table of Contents drawer from the unified bottom bar. */
+    onToggleToc?: () => void;
+    /** Exposes seek-by-second handler for external TOC chapter navigation. */
+    seekRef?: MutableRefObject<((sec: number) => void) | null>;
     /** The book also has its own synced narration, which the audiobook takes priority over. */
     replacesBookNarration?: boolean;
     onPlayingChange?: (playing: boolean) => void;
-    onClose: () => void;
+    onClose?: () => void;
 }
 
 function browserCanPlayOggOpus(): boolean {
@@ -66,10 +73,24 @@ function browserCanPlayOggOpus(): boolean {
     return probe.canPlayType('audio/ogg; codecs="opus"') !== "";
 }
 
-export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visible = true, replacesBookNarration = false, onPlayingChange, onClose }: AudiobookBarProps) {
+export function AudiobookBar({
+    bookId,
+    bookTitle,
+    bookAuthor,
+    audioTrack,
+    visible = true,
+    docked = false,
+    onToggleToc,
+    seekRef,
+    replacesBookNarration = false,
+    onPlayingChange,
+    onClose,
+}: AudiobookBarProps) {
     const bookCover = useLibraryStore(s => s.getBook(bookId)?.coverPath);
     const audioRef = useRef<AudiobookAudio | null>(null);
     const [playing, setPlaying] = useState(false);
+    const [buffering, setBuffering] = useState(false);
+    const [muted, setMuted] = useState(false);
 
     useEffect(() => {
         onPlayingChange?.(playing);
@@ -104,12 +125,19 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
     // Create the audio element once per recording and resume at the saved position.
     const filePath = audioTrack.filePath;
     const parts = audioTrack.parts;
+    const partsRef = useRef(parts);
+    partsRef.current = parts;
+    const partsKey = useMemo(
+        () => (parts ? parts.map((p) => `${p.url}|${p.durationSec ?? 0}`).join("\n") : ""),
+        [parts],
+    );
     const hasChapters = audioTrack.chapters.length > 0;
     useEffect(() => {
+        const currentParts = partsRef.current;
         const isRemoteUrl = /^(?:https?|blob):/i.test(filePath);
         const useNativeOpus = !isRemoteUrl && isTauri() && !isWebKitGTK() && (audioTrack.format === "opus" || /\.og[ga]$/i.test(filePath)) && !browserCanPlayOggOpus();
-        const audio: AudiobookAudio = parts && parts.length > 1
-            ? new PlaylistAudio(parts)
+        const audio: AudiobookAudio = currentParts && currentParts.length > 1
+            ? new PlaylistAudio(currentParts)
             : isRemoteUrl
                 ? new Audio(filePath)
                 : isWebKitGTK()
@@ -119,17 +147,24 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
                         : new Audio(convertFileSrc(filePath));
         audio.preload = "metadata";
         audio.playbackRate = trackRef.current.playbackSpeed || 1;
+        if ("muted" in audio) (audio as HTMLAudioElement).muted = false;
+        if ("volume" in audio) (audio as HTMLAudioElement).volume = 1;
+        if ("setAttribute" in audio && typeof (audio as HTMLAudioElement).setAttribute === "function") {
+            (audio as HTMLAudioElement).setAttribute("playsinline", "");
+        }
         audioRef.current = audio;
         resumeRef.current = trackRef.current.currentPositionSec;
         // Until the file has loaded, currentTime is 0 and says nothing about where the
         // listener was: closing early must not overwrite the saved position with it.
         let loaded = false;
         setReady(false);
+        setBuffering(false);
         setError(null);
         setPlaying(false);
 
         const onLoadedMetadata = () => {
             loaded = true;
+            setBuffering(false);
             // Prefer the real decoded duration over the container estimate.
             const known = Number.isFinite(audio.duration) && audio.duration > 0;
             if (known) setDuration(audio.duration);
@@ -146,23 +181,38 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
             setReady(true);
             updateMediaPosition(audio);
         };
-        const onPlay = () => setPlaying(true);
+        const onPlay = () => {
+            setPlaying(true);
+            if ("readyState" in audio && typeof (audio as HTMLAudioElement).readyState === "number") {
+                setBuffering((audio as HTMLAudioElement).readyState < 3);
+            }
+        };
+        const onPlaying = () => {
+            setPlaying(true);
+            setBuffering(false);
+        };
+        const onWaiting = () => setBuffering(true);
+        const onCanPlay = () => setBuffering(false);
         const onPause = () => {
             setPlaying(false);
+            setBuffering(false);
             updateMediaPosition(audio);
             if (loaded) saveProgress(audio.currentTime, audio.playbackRate);
         };
         const onEnded = () => {
             setPlaying(false);
+            setBuffering(false);
             updateMediaPosition(audio);
             if (loaded) saveProgress(Number.isFinite(audio.duration) ? audio.duration : audio.currentTime, audio.playbackRate);
         };
         const onError = () => {
             setPlaying(false);
+            setBuffering(false);
             setReady(false);
-            setError(describeMediaError(audio));
+            setError(isRemoteUrl ? "Couldn't load this audio stream. Check your connection or tap retry." : describeMediaError(audio));
         };
         const onTimeUpdate = () => {
+            setBuffering(false);
             setCurrentTime(audio.currentTime);
             updateMediaPosition(audio);
             const stopAt = sleepAtPositionRef.current;
@@ -179,6 +229,9 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
         };
         audio.addEventListener("loadedmetadata", onLoadedMetadata);
         audio.addEventListener("play", onPlay);
+        audio.addEventListener("playing", onPlaying);
+        audio.addEventListener("waiting", onWaiting);
+        audio.addEventListener("canplay", onCanPlay);
         audio.addEventListener("pause", onPause);
         audio.addEventListener("ended", onEnded);
         audio.addEventListener("error", onError);
@@ -193,6 +246,9 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
             if (loaded) saveProgress(audio.currentTime, audio.playbackRate);
             audio.removeEventListener("loadedmetadata", onLoadedMetadata);
             audio.removeEventListener("play", onPlay);
+            audio.removeEventListener("playing", onPlaying);
+            audio.removeEventListener("waiting", onWaiting);
+            audio.removeEventListener("canplay", onCanPlay);
             audio.removeEventListener("ended", onEnded);
             audio.removeEventListener("error", onError);
             audio.removeEventListener("timeupdate", onTimeUpdate);
@@ -201,7 +257,7 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
             audio.src = "";
             audioRef.current = null;
         };
-    }, [bookId, filePath, parts, saveProgress]);
+    }, [bookId, filePath, partsKey, saveProgress]);
 
     // Sleep timer: pause and clear once the deadline passes.
     useEffect(() => {
@@ -286,12 +342,29 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
         const audio = audioRef.current;
         if (!audio) return;
         if (audio.paused) {
-            void audio.play().catch(() => { /* autoplay rejection — user can retry */ });
+            if ("muted" in audio) (audio as HTMLAudioElement).muted = muted;
+            if ("volume" in audio && (audio as HTMLAudioElement).volume === 0) (audio as HTMLAudioElement).volume = 1;
+            setBuffering(true);
+            void audio.play().catch((err: unknown) => {
+                setBuffering(false);
+                if (err instanceof Error && err.name === "AbortError") return;
+                setError("Could not start audio playback. Tap Play again or check your audio output.");
+            });
         } else {
             audio.pause();
             saveProgress(audio.currentTime, audio.playbackRate);
         }
-    }, [saveProgress]);
+    }, [muted, saveProgress]);
+
+    const toggleMute = useCallback(() => {
+        setMuted((prev) => {
+            const next = !prev;
+            if (audioRef.current && "muted" in audioRef.current) {
+                (audioRef.current as HTMLAudioElement).muted = next;
+            }
+            return next;
+        });
+    }, []);
 
     const reanchorSleepAtChapterEnd = useCallback((pos: number, maxDuration: number) => {
         if (!sleepAtChapterEnd) return;
@@ -327,6 +400,14 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
         updateMediaPosition(audio);
     }, [duration, reanchorSleepAtChapterEnd]);
 
+    useEffect(() => {
+        if (!seekRef) return;
+        seekRef.current = seek;
+        return () => {
+            seekRef.current = null;
+        };
+    }, [seekRef, seek]);
+
     /** Click or drag on the scrubber: map the pointer to a position in the recording. */
     const seekFromPointer = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
         const rect = e.currentTarget.getBoundingClientRect();
@@ -357,27 +438,62 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
     const close = useCallback(() => {
         const audio = audioRef.current;
         if (audio) saveProgress(audio.currentTime, audio.playbackRate);
-        onClose();
+        onClose?.();
     }, [onClose, saveProgress]);
 
     return (
         <div
+            data-audiobook-bar=""
             className={cn(
-                "absolute left-0 right-0 z-[calc(var(--z-reader-bar)-1)] transition-transform duration-300",
-                visible ? "translate-y-0" : "translate-y-[150%] pointer-events-none",
+                docked
+                    ? "fixed bottom-0 left-0 right-0 z-[var(--z-reader-bar)] border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 sm:px-4 transition-transform duration-150 ease-out"
+                    : "absolute left-0 right-0 z-[calc(var(--z-reader-bar)-1)] transition-transform duration-300",
+                visible ? "translate-y-0" : docked ? "translate-y-full pointer-events-none" : "translate-y-[150%] pointer-events-none",
             )}
-            style={{ bottom: "calc(var(--reader-navbar-height, 3.5rem) + var(--safe-area-bottom))" }}
+            style={
+                docked
+                    ? { paddingBottom: "max(0.35rem, var(--safe-area-bottom))" }
+                    : { bottom: "calc(var(--reader-navbar-height, 3.5rem) + var(--safe-area-bottom))" }
+            }
         >
-            <div className="mx-auto max-w-[var(--container-width-sm)] px-3">
-                <div className="border border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur-xl px-3 pt-2 pb-2 shadow-[0_8px_32px_rgba(0,0,0,0.18)]">
+            <div className={cn("mx-auto max-w-[var(--container-width-sm)]", !docked && "px-3")}>
+                <div className={cn(
+                    !docked && "border border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur-xl px-3 pt-2 pb-2 shadow-[0_8px_32px_rgba(0,0,0,0.18)]",
+                )}>
                     {replacesBookNarration && (
                         <p className="mb-1 text-[10px] text-[color:var(--color-text-muted)] truncate">
                             Playing your audiobook instead of the book's narration
                         </p>
                     )}
-                    {/* Row 1: chapter / time / actions */}
+                    {/* Row 1: chapter / sound indicator / time / actions */}
                     <div className="flex items-center gap-2 min-w-0">
-                        <ListMusic className="w-3.5 h-3.5 text-[color:var(--color-accent)] shrink-0" />
+                        {onToggleToc && (
+                            <button
+                                onClick={onToggleToc}
+                                className="flex items-center justify-center p-1 -ml-1 text-[color:var(--color-text-secondary)] transition-colors h-7 w-7 hover:text-[color:var(--color-accent)] shrink-0"
+                                aria-label="Table of Contents"
+                            >
+                                <List size={16} />
+                            </button>
+                        )}
+                        {buffering ? (
+                            <Spinner size="sm" tone="accent" label="Buffering audio" className="shrink-0" />
+                        ) : playing && !muted ? (
+                            <div className="flex items-end gap-[2px] h-3.5 shrink-0" aria-hidden="true" data-audio-visualizer="">
+                                {[0, 1, 2].map((i) => (
+                                    <div
+                                        key={i}
+                                        className="w-[2.5px] bg-[var(--color-accent)]"
+                                        style={{
+                                            animation: `tts-bar-bounce 0.6s ease-in-out ${i * 0.12}s infinite alternate`,
+                                            height: `${50 + i * 25}%`,
+                                        }}
+                                    />
+                                ))}
+                            </div>
+                        ) : (
+                            <ListMusic className="w-3.5 h-3.5 text-[color:var(--color-accent)] shrink-0" />
+                        )}
                         <button
                             onClick={() => setChapterMenuOpen(v => !v)}
                             disabled={audioTrack.chapters.length === 0}
@@ -385,12 +501,20 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
                             title={audioTrack.chapters.length > 0 ? "Jump to chapter" : undefined}
                         >
                             <span className="block text-[11px] text-[color:var(--color-text-primary)] truncate">
-                                {error ? <span role="alert" className="text-[color:var(--color-error)] whitespace-normal">{error}</span> : currentChapter ? currentChapter.title : "Audiobook"}
+                                {error ? <span role="alert" className="text-[color:var(--color-error)] whitespace-normal">{error}</span> : buffering && playing ? `Loading ${currentChapter ? currentChapter.title : "audio"}…` : currentChapter ? currentChapter.title : "Audiobook"}
                             </span>
                         </button>
                         <span className="text-[10px] font-mono text-[color:var(--color-text-muted)] shrink-0">
                             {formatTime(currentTime)} / {formatTime(duration)}
                         </span>
+                        <button
+                            onClick={toggleMute}
+                            className="flex items-center justify-center w-7 h-7 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)] transition-colors shrink-0"
+                            title={muted ? "Unmute" : "Mute"}
+                            aria-label={muted ? "Unmute" : "Mute"}
+                        >
+                            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                        </button>
                         <div className="relative shrink-0">
                             <button
                                 onClick={() => setSleepMenuOpen(v => !v)}
@@ -455,14 +579,16 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
                                 </>
                             )}
                         </div>
-                        <button
-                            onClick={close}
-                            className="flex items-center justify-center w-7 h-7 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-error)] transition-colors shrink-0"
-                            title="Close player"
-                            aria-label="Close player"
-                        >
-                            <X className="w-3.5 h-3.5" />
-                        </button>
+                        {onClose && (
+                            <button
+                                onClick={close}
+                                className="flex items-center justify-center w-7 h-7 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-error)] transition-colors shrink-0"
+                                title="Close player"
+                                aria-label="Close player"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        )}
                     </div>
 
                     {/* Row 2: scrubber */}
@@ -513,7 +639,7 @@ export function AudiobookBar({ bookId, bookTitle, bookAuthor, audioTrack, visibl
                         </button>
                         <button
                             onClick={togglePlay}
-                            disabled={!ready || error !== null}
+                            disabled={error !== null}
                             className={cn(
                                 "flex items-center justify-center w-10 h-10 transition-colors",
                                 "bg-[var(--color-accent)] text-[color:var(--color-accent-contrast)]",

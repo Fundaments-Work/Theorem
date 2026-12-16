@@ -1,4 +1,5 @@
-import type { OpdsAcquisition, OpdsEntry } from "../../../core/types";
+import type { Book, OpdsAcquisition, OpdsEntry } from "../../../core/types";
+import { normalizeLibraryTitle } from "../../../core/store";
 import { formatLabel } from "../catalog-facets";
 
 export const AUDIOBOOK_FORMATS = new Set<string>(["m4b", "m4a", "mp3", "aac", "opus", "audiobook"]);
@@ -116,4 +117,42 @@ export function languageName(tag?: string): string | undefined {
     } catch {
         return tag;
     }
+}
+
+function normalizedAuthorTokens(author?: string): string[] {
+    const cleaned = (author ?? "")
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .trim();
+    if (!cleaned || cleaned === "unknown author") return [];
+    return cleaned.split(/\s+/).filter((t) => t.length >= 2);
+}
+
+function authorsCompatible(a: string | undefined, b: string[] | undefined): boolean {
+    const aTokens = normalizedAuthorTokens(a);
+    const bTokens = (b ?? []).flatMap(normalizedAuthorTokens);
+    if (aTokens.length === 0 || bTokens.length === 0) return true;
+    const bSet = new Set(bTokens);
+    return aTokens.some((token) => bSet.has(token));
+}
+
+export function findMatchingLibraryBook(
+    books: Book[],
+    title: string,
+    authors: string[] = [],
+): { ebook?: Book; audiobook?: Book } {
+    const targetTitle = normalizeLibraryTitle(title);
+    if (!targetTitle) return {};
+    let ebook: Book | undefined;
+    let audiobook: Book | undefined;
+    for (const book of books) {
+        if (normalizeLibraryTitle(book.title) !== targetTitle) continue;
+        if (!authorsCompatible(book.author, authors)) continue;
+        if (book.format === "audiobook") {
+            audiobook ??= book;
+        } else {
+            ebook ??= book;
+        }
+    }
+    return { ebook, audiobook };
 }

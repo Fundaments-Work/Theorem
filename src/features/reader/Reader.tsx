@@ -303,6 +303,17 @@ const BookReaderPage = memo(function BookReaderPage() {
 
     const isPdfFormat = currentBook?.format === 'pdf';
     const isAudiobookFormat = currentBook?.format === 'audiobook';
+    const audiobookSeekRef = useRef<((sec: number) => void) | null>(null);
+    const hasAudiobookBar = Boolean((immersionMode || isAudiobookFormat) && currentBook && audioTrack);
+    const effectiveToc = useMemo<TocItem[]>(() => {
+        if (isAudiobookFormat && audioTrack && audioTrack.chapters.length > 0 && toc.length === 0) {
+            return audioTrack.chapters.map((ch) => ({
+                label: ch.title,
+                href: `#audio-sec-${Math.floor(ch.startSec)}`,
+            }));
+        }
+        return toc;
+    }, [isAudiobookFormat, audioTrack, toc]);
 
     useEffect(() => {
         if (!isAudiobookFormat) return;
@@ -1103,6 +1114,14 @@ const BookReaderPage = memo(function BookReaderPage() {
     ]);
 
     const goTo = useCallback(async (target: string) => {
+        if (isAudiobookFormat && target.startsWith("#audio-sec-")) {
+            const sec = Number(target.slice("#audio-sec-".length));
+            if (Number.isFinite(sec)) {
+                audiobookSeekRef.current?.(sec + 0.05);
+            }
+            setActivePanel(null);
+            return;
+        }
         if (isPdfFormat) {
             let pageNumber = resolvePdfTargetPage(target);
             if (!pageNumber && pdfReaderRef.current?.getPageNumberFromLabel) {
@@ -2113,35 +2132,50 @@ const BookReaderPage = memo(function BookReaderPage() {
                         }}
                     />
                     
-                    <ReaderNavbar
-                        location={location}
-                        toc={toc}
-                        sectionFractions={sectionFractions}
-                        onSeek={handleSeek}
-                        totalPages={location?.pageInfo?.totalPages}
-                        onToggleToc={() => togglePanel('toc')}
-                        immersionMode={immersionMode && !audioTrack && !mediaOverlay}
-                        ttsState={ttsState}
-                        onTtsPlay={handleTtsPlay}
-                        onTtsPause={handleTtsPause}
-                        onTtsStop={handleTtsStop}
-                        neuralReady={neuralReady}
-                        showNeuralInstall={showNeuralInstall}
-                        ttsVoice={settings.tts.voice}
-                        ttsSpeed={settings.tts.speed}
-                        onTtsVoiceChange={handleTtsVoiceChange}
-                        onTtsSpeedChange={handleTtsSpeedChange}
-                        onOpenNeuralSettings={handleOpenNeuralSettings}
-                        onGenerateAudiobook={isTauriDesktop() && neuralReady && !audioTrack ? () => void handleGenerateAudiobook() : undefined}
-                        audioGenProgress={audioGenProgress}
-                        onCancelAudiobook={handleCancelAudiobook}
-                        className={cn(
-                            "fixed bottom-0 left-0 right-0 z-[var(--z-reader-bar)] transition-transform duration-150 ease-out",
-                            immersionMode
-                                ? shouldShowReaderChrome ? "translate-y-0" : "translate-y-full pointer-events-none"
-                                : shouldShowReaderChrome ? "translate-y-0" : "translate-y-full pointer-events-none",
-                        )}
-                    />
+                    {hasAudiobookBar && currentBook && audioTrack ? (
+                        <AudiobookBar
+                            key={currentBook.id}
+                            bookId={currentBook.id}
+                            bookTitle={currentBook.title}
+                            bookAuthor={currentBook.author}
+                            audioTrack={audioTrack}
+                            docked
+                            onToggleToc={() => togglePanel('toc')}
+                            seekRef={audiobookSeekRef}
+                            visible={isAudiobookFormat ? true : shouldShowReaderChrome}
+                            replacesBookNarration={!!bookMediaOverlay}
+                            onPlayingChange={setIsExternalNarrationPlaying}
+                            onClose={isAudiobookFormat ? undefined : () => setImmersionMode(false)}
+                        />
+                    ) : (
+                        <ReaderNavbar
+                            location={location}
+                            toc={effectiveToc}
+                            sectionFractions={sectionFractions}
+                            onSeek={handleSeek}
+                            totalPages={location?.pageInfo?.totalPages}
+                            onToggleToc={() => togglePanel('toc')}
+                            immersionMode={immersionMode && !audioTrack && !mediaOverlay}
+                            ttsState={ttsState}
+                            onTtsPlay={handleTtsPlay}
+                            onTtsPause={handleTtsPause}
+                            onTtsStop={handleTtsStop}
+                            neuralReady={neuralReady}
+                            showNeuralInstall={showNeuralInstall}
+                            ttsVoice={settings.tts.voice}
+                            ttsSpeed={settings.tts.speed}
+                            onTtsVoiceChange={handleTtsVoiceChange}
+                            onTtsSpeedChange={handleTtsSpeedChange}
+                            onOpenNeuralSettings={handleOpenNeuralSettings}
+                            onGenerateAudiobook={isTauriDesktop() && neuralReady && !audioTrack ? () => void handleGenerateAudiobook() : undefined}
+                            audioGenProgress={audioGenProgress}
+                            onCancelAudiobook={handleCancelAudiobook}
+                            className={cn(
+                                "fixed bottom-0 left-0 right-0 z-[var(--z-reader-bar)] transition-transform duration-150 ease-out",
+                                shouldShowReaderChrome ? "translate-y-0" : "translate-y-full pointer-events-none",
+                            )}
+                        />
+                    )}
 
                     {mediaOverlay && currentBook && (
                         <MediaOverlayBar
@@ -2158,25 +2192,11 @@ const BookReaderPage = memo(function BookReaderPage() {
                             onClose={() => setImmersionMode(false)}
                         />
                     )}
-
-                    {(immersionMode || isAudiobookFormat) && currentBook && audioTrack && (
-                        <AudiobookBar
-                            key={currentBook.id}
-                            bookId={currentBook.id}
-                            bookTitle={currentBook.title}
-                            bookAuthor={currentBook.author}
-                            audioTrack={audioTrack}
-                            visible={isAudiobookFormat ? true : shouldShowReaderChrome}
-                            replacesBookNarration={!!bookMediaOverlay}
-                            onPlayingChange={setIsExternalNarrationPlaying}
-                            onClose={() => (isAudiobookFormat ? handleBack() : setImmersionMode(false))}
-                        />
-                    )}
                 </>
             )}
 
             <TableOfContents
-                toc={toc}
+                toc={effectiveToc}
                 visible={activePanel === 'toc'}
                 onClose={() => setActivePanel(null)}
                 onNavigate={goTo}
