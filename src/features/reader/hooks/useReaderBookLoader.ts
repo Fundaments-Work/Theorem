@@ -331,6 +331,11 @@ export function useReaderBookLoader({
                     setPdfData(null);
                     setResolvedPdfPath("");
                     setResolvedNativePath("");
+                    setMetadata({
+                        title: book.title || "Audiobook",
+                        author: book.author || "Unknown Author",
+                    });
+                    setToc([]);
                     return;
                 }
 

@@ -106,8 +106,9 @@ export function describeOpdsError(error: unknown): string {
 
 // ── fetching ─────────────────────────────────────────────────────────────────
 
+// Keep under 128 bytes so `Accept` remains CORS-safelisted and skips preflight OPTIONS on static OPDS feeds.
 const ACCEPT =
-    "application/opds+json, application/atom+xml;profile=opds-catalog;q=0.95, application/atom+xml;q=0.9, application/xml;q=0.8, text/html;q=0.5, */*;q=0.1";
+    "application/opds+json,application/atom+xml,application/xml;q=0.9,text/html;q=0.5,*/*;q=0.1";
 const MAX_HOPS = 3;
 
 function basicAuth(auth?: OpdsCredentials): Record<string, string> {
