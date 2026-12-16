@@ -173,6 +173,7 @@ export function WindowTitlebar({
     onToggleImmersion,
     speedReadMode,
     onToggleSpeedRead,
+    hideReaderControls = false,
     className,
 }: WindowTitlebarProps) {
     const [isMaximized, setIsMaximized] = useState(false);
@@ -334,6 +335,7 @@ export function WindowTitlebar({
                 {/* Center Spacer (Desktop only to prevent taking mobile title space) */}
                 <div className="hidden lg:block flex-1 min-w-0 pointer-events-none" />
 
+                {!hideReaderControls && (
                 <div className="hidden sm:flex items-center gap-0.5 mr-0.5">
                     <ToolbarButton onClick={onToggleSearch} active={activePanel === "search"} title="Search" aria-label="Search">
                         <Search className="w-5 h-5" />
@@ -375,13 +377,17 @@ export function WindowTitlebar({
                         <Type className="w-5 h-5" />
                     </ToolbarButton>
                 </div>
+                )}
 
+                {!hideReaderControls && (
                 <div className="sm:hidden">
                     <ToolbarButton onClick={onToggleSettings} active={activePanel === "settings"} title="Reading Settings" aria-label="Reading Settings">
                         <Type className="w-5 h-5" />
                     </ToolbarButton>
                 </div>
+                )}
 
+                {!hideReaderControls && (
                 <button
                     ref={menuButtonRef}
                     onClick={onToggleMenu}
@@ -390,13 +396,16 @@ export function WindowTitlebar({
                 >
                     <EllipsisVertical className="w-5 h-5" />
                 </button>
+                )}
 
+                {!hideReaderControls && (
                 <MobileMenu
                     isOpen={isMenuOpen}
                     onClose={onToggleMenu}
                     items={menuItems}
                     triggerRef={menuButtonRef}
                 />
+                )}
 
                 {showDesktopWindowControls && (
                     <div className="hidden lg:flex items-center ml-3 pl-3 border-l border-[var(--color-border)]">

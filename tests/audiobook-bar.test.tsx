@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { AudiobookBar } from "../src/features/reader/audio/AudiobookBar";
+import { WindowTitlebar } from "../src/features/reader/components/WindowTitlebar";
 import { useLibraryStore } from "../src/core/store";
 import type { Book, BookAudioTrack } from "../src/core/types";
 
@@ -297,5 +298,30 @@ describe("AudiobookBar", () => {
         expect(muteBtn).toBeTruthy();
         act(() => muteBtn.click());
         expect(q('button[aria-label="Unmute"]')).toBeTruthy();
+    });
+
+    it("hides ebook-only controls in WindowTitlebar when hideReaderControls is enabled", () => {
+        act(() =>
+            root.render(
+                <WindowTitlebar
+                    metadata={{ title: "Adventures of Sherlock Holmes", author: "Arthur Conan Doyle" }}
+                    onBack={() => {}}
+                    onToggleToc={() => {}}
+                    onToggleSettings={() => {}}
+                    onToggleBookmarks={() => {}}
+                    onToggleSearch={() => {}}
+                    onToggleInfo={() => {}}
+                    onToggleMenu={() => {}}
+                    onAddBookmark={() => {}}
+                    activePanel={null}
+                    hideReaderControls
+                />,
+            ),
+        );
+        expect(q('button[aria-label="Back to Library"]')).toBeTruthy();
+        expect(q('button[aria-label="Search"]')).toBeNull();
+        expect(q('button[aria-label="Add Bookmark"]')).toBeNull();
+        expect(q('button[aria-label="Reading Settings"]')).toBeNull();
+        expect(q('button[aria-label="More options"]')).toBeNull();
     });
 });

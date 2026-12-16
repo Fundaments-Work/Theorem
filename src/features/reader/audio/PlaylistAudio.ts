@@ -16,7 +16,7 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
     private readonly parts: AudioTrackPart[];
     private readonly partOffsets: number[];
     private readonly partDurations: number[];
-    private readonly el: HTMLAudioElement;
+    readonly element: HTMLAudioElement;
     private partIndex = 0;
     private rate = 1;
     private readyDispatched = false;
@@ -36,11 +36,11 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         }
         if (acc > 0) this.duration = acc;
 
-        this.el = new Audio();
-        this.el.preload = "metadata";
-        this.el.muted = false;
-        this.el.volume = 1;
-        this.el.setAttribute?.("playsinline", "");
+        this.element = new Audio();
+        this.element.preload = "metadata";
+        this.element.muted = false;
+        this.element.volume = 1;
+        this.element.setAttribute?.("playsinline", "");
         this.bindEvents();
         this.loadPart(0, 0, false);
     }
@@ -55,9 +55,9 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
     }
 
     private bindEvents(): void {
-        this.el.addEventListener("loadedmetadata", () => {
+        this.element.addEventListener("loadedmetadata", () => {
             if (this.disposed) return;
-            const d = this.el.duration;
+            const d = this.element.duration;
             if (Number.isFinite(d) && d > 0) {
                 this.partDurations[this.partIndex] = d;
                 this.recomputeOffsets();
@@ -66,31 +66,31 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
                 this.readyDispatched = true;
                 this.dispatchEvent(new Event("loadedmetadata"));
             }
-            if (this.wantsPlay && this.el.paused) {
-                void this.el.play().catch(() => {
+            if (this.wantsPlay && this.element.paused) {
+                void this.element.play().catch(() => {
                     this.paused = true;
                     this.wantsPlay = false;
                     this.dispatchEvent(new Event("pause"));
                 });
             }
         });
-        this.el.addEventListener("canplay", () => {
+        this.element.addEventListener("canplay", () => {
             if (!this.disposed) this.dispatchEvent(new Event("canplay"));
         });
-        this.el.addEventListener("waiting", () => {
+        this.element.addEventListener("waiting", () => {
             if (!this.disposed) this.dispatchEvent(new Event("waiting"));
         });
-        this.el.addEventListener("playing", () => {
+        this.element.addEventListener("playing", () => {
             if (this.disposed) return;
             this.paused = false;
             this.dispatchEvent(new Event("playing"));
         });
-        this.el.addEventListener("play", () => {
+        this.element.addEventListener("play", () => {
             if (this.disposed) return;
             this.paused = false;
             this.dispatchEvent(new Event("play"));
         });
-        this.el.addEventListener("pause", () => {
+        this.element.addEventListener("pause", () => {
             if (this.disposed) return;
             if (!this.switching) {
                 this.wantsPlay = false;
@@ -98,20 +98,20 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
                 this.dispatchEvent(new Event("pause"));
             }
         });
-        this.el.addEventListener("timeupdate", () => {
+        this.element.addEventListener("timeupdate", () => {
             if (this.disposed) return;
             this.dispatchEvent(new Event("timeupdate"));
         });
-        this.el.addEventListener("seeked", () => {
+        this.element.addEventListener("seeked", () => {
             if (!this.disposed) this.dispatchEvent(new Event("seeked"));
         });
-        this.el.addEventListener("ratechange", () => {
+        this.element.addEventListener("ratechange", () => {
             if (!this.disposed) this.dispatchEvent(new Event("ratechange"));
         });
-        this.el.addEventListener("volumechange", () => {
+        this.element.addEventListener("volumechange", () => {
             if (!this.disposed) this.dispatchEvent(new Event("volumechange"));
         });
-        this.el.addEventListener("ended", () => {
+        this.element.addEventListener("ended", () => {
             if (this.disposed) return;
             if (this.partIndex + 1 < this.parts.length) {
                 this.loadPart(this.partIndex + 1, 0, true);
@@ -121,9 +121,9 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
                 this.dispatchEvent(new Event("ended"));
             }
         });
-        this.el.addEventListener("error", () => {
+        this.element.addEventListener("error", () => {
             if (this.disposed) return;
-            this.error = this.el.error ? { code: this.el.error.code } : { code: 4 };
+            this.error = this.element.error ? { code: this.element.error.code } : { code: 4 };
             this.wantsPlay = false;
             this.paused = true;
             this.dispatchEvent(new Event("error"));
@@ -144,21 +144,21 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
             return;
         }
         this.switching = true;
-        this.el.src = targetUrl;
-        this.el.playbackRate = this.rate;
+        this.element.src = targetUrl;
+        this.element.playbackRate = this.rate;
         this.switching = false;
         if (offsetSec > 0) {
             const seekWhenReady = () => {
-                this.el.removeEventListener("loadedmetadata", seekWhenReady);
+                this.element.removeEventListener("loadedmetadata", seekWhenReady);
                 if (!this.disposed) {
-                    const max = Number.isFinite(this.el.duration) && this.el.duration > 0 ? this.el.duration : offsetSec;
-                    this.el.currentTime = Math.max(0, Math.min(offsetSec, max));
+                    const max = Number.isFinite(this.element.duration) && this.element.duration > 0 ? this.element.duration : offsetSec;
+                    this.element.currentTime = Math.max(0, Math.min(offsetSec, max));
                 }
             };
-            this.el.addEventListener("loadedmetadata", seekWhenReady);
+            this.element.addEventListener("loadedmetadata", seekWhenReady);
         }
         if (autoPlay) {
-            void this.el.play().catch(() => {
+            void this.element.play().catch(() => {
                 // Will retry on loadedmetadata or surface pause cleanly.
             });
         }
@@ -173,14 +173,15 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
             this.disposed = true;
             this.wantsPlay = false;
             this.paused = true;
-            this.el.pause();
-            this.el.src = "";
+            this.element.pause();
+            this.element.src = "";
+            this.element.remove?.();
         }
     }
 
     get currentTime(): number {
         const base = this.partOffsets[this.partIndex] ?? 0;
-        const local = Number.isFinite(this.el.currentTime) ? this.el.currentTime : 0;
+        const local = Number.isFinite(this.element.currentTime) ? this.element.currentTime : 0;
         return base + local;
     }
 
@@ -197,7 +198,7 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         }
         const localOffset = Math.max(0, globalSec - (this.partOffsets[targetIndex] ?? 0));
         if (targetIndex === this.partIndex) {
-            this.el.currentTime = localOffset;
+            this.element.currentTime = localOffset;
             this.dispatchEvent(new Event("seeked"));
         } else {
             this.loadPart(targetIndex, localOffset, !this.paused);
@@ -210,36 +211,36 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
 
     set playbackRate(next: number) {
         this.rate = next;
-        this.el.playbackRate = next;
+        this.element.playbackRate = next;
     }
 
     get muted(): boolean {
-        return this.el.muted;
+        return this.element.muted;
     }
 
     set muted(value: boolean) {
-        this.el.muted = value;
+        this.element.muted = value;
     }
 
     get volume(): number {
-        return this.el.volume;
+        return this.element.volume;
     }
 
     set volume(value: number) {
-        this.el.volume = Math.max(0, Math.min(1, value));
+        this.element.volume = Math.max(0, Math.min(1, value));
     }
 
     async play(): Promise<void> {
         this.wantsPlay = true;
-        this.el.muted = false;
-        if (this.el.volume === 0) this.el.volume = 1;
+        this.element.muted = false;
+        if (this.element.volume === 0) this.element.volume = 1;
         this.dispatchEvent(new Event("waiting"));
-        await this.el.play();
+        await this.element.play();
     }
 
     pause(): void {
         this.wantsPlay = false;
         this.paused = true;
-        this.el.pause();
+        this.element.pause();
     }
 }

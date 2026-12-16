@@ -88,6 +88,7 @@ export function AudiobookBar({
 }: AudiobookBarProps) {
     const bookCover = useLibraryStore(s => s.getBook(bookId)?.coverPath);
     const audioRef = useRef<AudiobookAudio | null>(null);
+    const mediaHostRef = useRef<HTMLDivElement | null>(null);
     const [playing, setPlaying] = useState(false);
     const [buffering, setBuffering] = useState(false);
     const [muted, setMuted] = useState(false);
@@ -153,6 +154,10 @@ export function AudiobookBar({
             (audio as HTMLAudioElement).setAttribute("playsinline", "");
         }
         audioRef.current = audio;
+        const domEl = audio instanceof PlaylistAudio ? audio.element : audio;
+        if (typeof Node !== "undefined" && domEl instanceof Node && mediaHostRef.current) {
+            mediaHostRef.current.appendChild(domEl);
+        }
         resumeRef.current = trackRef.current.currentPositionSec;
         // Until the file has loaded, currentTime is 0 and says nothing about where the
         // listener was: closing early must not overwrite the saved position with it.
@@ -255,6 +260,9 @@ export function AudiobookBar({
             audio.removeEventListener("seeked", onPositionChange);
             audio.removeEventListener("ratechange", onPositionChange);
             audio.src = "";
+            if (typeof Node !== "undefined" && domEl instanceof Node) {
+                (domEl as Element).remove?.();
+            }
             audioRef.current = null;
         };
     }, [bookId, filePath, partsKey, saveProgress]);
@@ -456,6 +464,7 @@ export function AudiobookBar({
                     : { bottom: "calc(var(--reader-navbar-height, 3.5rem) + var(--safe-area-bottom))" }
             }
         >
+            <div ref={mediaHostRef} className="sr-only" aria-hidden="true" />
             <div className={cn("mx-auto max-w-[var(--container-width-sm)]", !docked && "px-3")}>
                 <div className={cn(
                     !docked && "border border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur-xl px-3 pt-2 pb-2 shadow-[0_8px_32px_rgba(0,0,0,0.18)]",

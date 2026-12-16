@@ -1981,6 +1981,7 @@ const BookReaderPage = memo(function BookReaderPage() {
                             }
                         }
                     } : undefined}
+                    hideReaderControls={isAudiobookFormat}
                 />
             </div>
 
