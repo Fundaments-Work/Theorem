@@ -114,3 +114,6 @@ e2e/.artifacts/
 
 # Downloaded ONNX compatibility-test runtime
 /src-tauri/tests/fixtures/onnx-runtime/
+
+# Cloudflare Wrangler local build/deploy artifacts
+.wrangler/
