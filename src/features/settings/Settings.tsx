@@ -599,7 +599,11 @@ export const SettingsPage = memo(function SettingsPage() {
             const update = await check();
             if (update) {
                 await update.downloadAndInstall(() => {});
-                setAlertInfo({ title: "Update Installed", message: "Please restart Theorem to apply the update." });
+                const { relaunchDesktopApp } = await import("../../core/lib/app-update");
+                const restarted = await relaunchDesktopApp();
+                if (!restarted) {
+                    setAlertInfo({ title: "Update Installed", message: "Please restart Theorem to apply the update." });
+                }
                 setUpdateInfo(null);
             }
         } catch (e) {

@@ -300,6 +300,30 @@ function App() {
         pruneExpiredTombstones();
     }, []);
 
+    // Background update check: desktop uses signed Tauri updater with 1-click restart;
+    // web polls /version.json when returning to a tab so fixes land without manual hunting.
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        let stopWebPolling: (() => void) | undefined;
+        let cancelled = false;
+        const timer = setTimeout(() => {
+            if (cancelled) return;
+            void import("./core/lib/app-update").then(({ checkDesktopUpdateOnStartup, startWebUpdatePolling }) => {
+                if (cancelled) return;
+                if (isTauriDesktop()) {
+                    void checkDesktopUpdateOnStartup();
+                } else if (!isTauri()) {
+                    stopWebPolling = startWebUpdatePolling();
+                }
+            });
+        }, 6_000);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+            stopWebPolling?.();
+        };
+    }, []);
+
     // The native startup maintenance (a background thread) may find files for
     // books flagged as synced without one; the library loaded the old flag.
     useEffect(() => {

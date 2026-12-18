@@ -59,6 +59,18 @@ pub(crate) fn app_quit_ready(app: AppHandle) {
     }
 }
 
+/// Restart the desktop process cleanly after an in-app update install.
+#[tauri::command]
+pub(crate) fn app_restart(app: AppHandle) {
+    #[cfg(desktop)]
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        app.restart();
+    });
+    #[cfg(not(desktop))]
+    let _ = app;
+}
+
 /// Compile-time build stamp (emitted by build.rs) so a stale release binary —
 /// which embeds the UI at build time — is visible in Settings → About.
 #[derive(Serialize)]

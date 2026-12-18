@@ -7,6 +7,9 @@ import { onRequestGet as proxyGutenberg } from "./functions/api/gutenberg";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf-8"));
 const host = process.env.TAURI_DEV_HOST;
+const buildId =
+    process.env.CF_PAGES_COMMIT_SHA?.slice(0, 12)
+    || `${pkg.version}-${Date.now().toString(36)}`;
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
@@ -31,6 +34,16 @@ export default defineConfig(async () => ({
                         res.statusCode = 502;
                         res.end("Gutenberg proxy failed");
                     }
+                });
+            },
+        },
+        {
+            name: "theorem-web-version-manifest",
+            generateBundle() {
+                this.emitFile({
+                    type: "asset",
+                    fileName: "version.json",
+                    source: JSON.stringify({ version: pkg.version, buildId }),
                 });
             },
         },
@@ -156,5 +169,6 @@ export default defineConfig(async () => ({
         __DISTRIBUTION_CHANNEL__: JSON.stringify(
             process.env.THEOREM_DIST_CHANNEL === "play" ? "play" : "direct",
         ),
+        __BUILD_ID__: JSON.stringify(buildId),
     },
 }));

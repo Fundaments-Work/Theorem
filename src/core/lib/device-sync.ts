@@ -38,7 +38,7 @@ export async function submitPairingCode(
     pairingCode: string,
 ): Promise<PairedDevice> {
     requireTauri("submitPairingCode");
-    const raw = await invoke<PairedDevice>("submit_pairing_code", { pairingCode });
+    const raw = await invoke<PairedDevice>("submit_pairing_code", { qrJson: pairingCode });
     return raw;
 }
 

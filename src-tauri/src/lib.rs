@@ -337,6 +337,7 @@ pub fn run() {
             offload_commands::tts_engine_unload,
             offload_commands::trim_memory,
             lifecycle::app_quit_ready,
+            lifecycle::app_restart,
             offload_commands::sqlite_list_cover_versions,
             offload_commands::cli_setup_status,
             cli_install::remove_linux_cli_symlink,
