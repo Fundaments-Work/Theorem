@@ -68,10 +68,8 @@ fn doc_deletion_to_tombstone_entry(deletion: &DeletedDocKey) -> Option<(String, 
         ("rss_article", id)
     } else if let Some(id) = deletion.key.strip_prefix("rss_feed:") {
         ("rss_feed", id)
-    } else if let Some(id) = deletion.key.strip_prefix("collection:") {
-        ("collection", id)
     } else {
-        return None;
+        ("collection", deletion.key.strip_prefix("collection:")?)
     };
     if entity_id.is_empty() {
         return None;
