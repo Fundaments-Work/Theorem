@@ -154,6 +154,8 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     apply_linux_webkit_workarounds();
 
+    // Keep ring as process default for Android NDK compatibility without aws-lc-sys toolchains.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     // Tell `theorem` commands that the app is running, so they do not write

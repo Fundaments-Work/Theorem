@@ -379,10 +379,10 @@ describe("ReviewCardStack", () => {
         // We expect up to 4 background cards (Card 1, 2, 3, 4) layered beneath the active top card
         expect(deckLayers.length).toBe(4);
 
-        // Verify bottom center transformOrigin for physical deck stacking
+        // Verify bottom center transformOrigin for physical deck stacking (jsdom 30 vs 31 CSS order)
         for (const layer of Array.from(deckLayers)) {
             const htmlLayer = layer as HTMLElement;
-            expect(htmlLayer.style.transformOrigin).toBe("bottom center");
+            expect(["bottom center", "center bottom"]).toContain(htmlLayer.style.transformOrigin);
         }
     });
 
