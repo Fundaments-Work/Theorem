@@ -109,6 +109,11 @@ export interface SpeakOptions {
     lang?: string;
     /** "platform" skips the neural voice even when it is installed (retry after a neural failure). */
     engine?: "auto" | "platform";
+    /** Metadata shown in mobile lock-screen notification controls. */
+    title?: string;
+    author?: string;
+    /** Upcoming page texts for background chapter/page auto-advance on Android. */
+    queuedPages?: string[];
 }
 
 export interface NeuralStatus {
@@ -203,6 +208,9 @@ class ImmersionPlayer {
     private voice: string | null = null;
     private platformSpeed = 1;
     private platformLang: string | undefined;
+    private platformTitle: string | undefined;
+    private platformAuthor: string | undefined;
+    private platformQueuedPages: string[] | undefined;
     private webSession = false;
     /** Id of the utterance the platform engine is speaking; its events carry it.
      *  Events from any other (stopped or replaced) utterance are ignored. */
@@ -268,7 +276,11 @@ class ImmersionPlayer {
         if (neural.available && opts.engine !== "platform") {
             await this.speakNeural(normalized, opts, sid);
         } else {
-            await this.speakPlatform(normalized, opts.voice ?? null, opts.speed ?? 1, opts.lang);
+            await this.speakPlatform(normalized, opts.voice ?? null, opts.speed ?? 1, opts.lang, {
+                title: opts.title,
+                author: opts.author,
+                queuedPages: opts.queuedPages,
+            });
         }
     }
 
@@ -523,10 +535,19 @@ class ImmersionPlayer {
 
     // ── Platform: OS/engine voice with estimated or event-driven timing ─────
 
-    private async speakPlatform(text: string, voice: string | null, speed: number = 1, lang?: string) {
+    private async speakPlatform(
+        text: string,
+        voice: string | null,
+        speed: number = 1,
+        lang?: string,
+        meta?: { title?: string; author?: string; queuedPages?: string[] },
+    ) {
         const sid = this.session;
         this.platformSpeed = speed > 0 ? speed : 1;
         this.platformLang = lang;
+        this.platformTitle = meta?.title;
+        this.platformAuthor = meta?.author;
+        this.platformQueuedPages = meta?.queuedPages;
         const utteranceId = `theorem-${Date.now().toString(36)}-${++this.utteranceCounter}`;
         this.platformUtteranceId = utteranceId;
         this.fullText = text;
@@ -544,7 +565,14 @@ class ImmersionPlayer {
         if (sid !== this.session) return;
         try {
             const result = await invoke<{ languageWarning?: string | null; completionEvents?: boolean } | null>("tts_speak", {
-                text, voice: voice || "", speed: this.platformSpeed, lang: lang || null, utteranceId,
+                text,
+                voice: voice || "",
+                speed: this.platformSpeed,
+                lang: lang || null,
+                utteranceId,
+                title: this.platformTitle ?? null,
+                author: this.platformAuthor ?? null,
+                queuedPages: this.platformQueuedPages ?? null,
             });
             if (sid !== this.session) return;
             if (this.earlyCompletedUtteranceId === utteranceId) {
@@ -594,25 +622,39 @@ class ImmersionPlayer {
             if (generation === this.platformBindGeneration) this.platformUnlisteners.push(unlisten);
             else unlisten();
         };
-        keep(await listen<UtteranceEvent>("tts-utterance-done", (event) => {
-            if (!this.isCurrentUtterance(event.payload)) return;
-            if (this._state === 'loading' && !this.nativeSession) {
-                this.earlyCompletedUtteranceId = event.payload?.utteranceId ?? this.platformUtteranceId;
-                return;
-            }
-            if (this._state === 'playing' && !this.nativeSession) this._onDone();
-        }));
-        keep(await listen<UtteranceEvent>("tts-utterance-error", (event) => {
-            if (!this.isCurrentUtterance(event.payload)) return;
-            if (!this.nativeSession && (this._state === 'playing' || this._state === 'loading')) {
-                this._onError("Speech engine error", "platform");
-            }
-        }));
-        keep(await listen<UtteranceEvent & { start: number; end: number }>("tts-utterance-range", (event) => {
-            if (!this.isCurrentUtterance(event.payload)) return;
-            this.lastRangeEnd = event.payload.end;
-            this.handlePlatformRange(event.payload.start, event.payload.end);
-        }));
+        const unlisteners = await Promise.all([
+            listen<UtteranceEvent>("tts-utterance-done", (event) => {
+                if (!this.isCurrentUtterance(event.payload)) return;
+                if (this._state === 'loading' && !this.nativeSession) {
+                    this.earlyCompletedUtteranceId = event.payload?.utteranceId ?? this.platformUtteranceId;
+                    return;
+                }
+                if (this._state === 'playing' && !this.nativeSession) this._onDone();
+            }),
+            listen<UtteranceEvent>("tts-utterance-error", (event) => {
+                if (!this.isCurrentUtterance(event.payload)) return;
+                if (!this.nativeSession && (this._state === 'playing' || this._state === 'loading')) {
+                    this._onError("Speech engine error", "platform");
+                }
+            }),
+            listen<UtteranceEvent & { start: number; end: number }>("tts-utterance-range", (event) => {
+                if (!this.isCurrentUtterance(event.payload)) return;
+                this.lastRangeEnd = event.payload.end;
+                this.handlePlatformRange(event.payload.start, event.payload.end);
+            }),
+            listen<{ action?: "play" | "pause" | "next" | "previous" }>("tts-remote-action", (event) => {
+                const action = event.payload?.action;
+                if (!action) return;
+                if (action === "pause" && this.platformSession && this._state === 'playing') {
+                    void this.pause(true);
+                } else if (action === "play" && this._state === 'paused') {
+                    void this.resume();
+                } else if (action === "next" && (this._state === 'playing' || this._state === 'paused')) {
+                    this._onDone();
+                }
+            }),
+        ]);
+        for (const unlisten of unlisteners) keep(unlisten);
     }
 
     /** An event belongs to the utterance being spoken now (not a stopped or replaced one). */
@@ -696,7 +738,7 @@ class ImmersionPlayer {
 
     // ── Transport ────────────────────────────────────────────────────────────
 
-    async pause() {
+    async pause(skipPlatformStop = false) {
         if (this._state !== 'playing') return;
         if (this.webSession) {
             if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -716,7 +758,9 @@ class ImmersionPlayer {
         }
 
         if (this.completeTimer) { clearTimeout(this.completeTimer); this.completeTimer = null; }
-        await invoke("tts_stop").catch(e => console.error("[catch]", e));
+        if (!skipPlatformStop) {
+            await invoke("tts_stop").catch(e => console.error("[catch]", e));
+        }
 
         // Resume from the last real word boundary when the engine reports
         // ranges (Android), otherwise estimate from elapsed time.
@@ -772,7 +816,11 @@ class ImmersionPlayer {
         }
         const remaining = this.fullText.trim();
         if (!remaining) { this._onDone(); return; }
-        await this.speakPlatform(remaining, this.voice, this.platformSpeed, this.platformLang);
+        await this.speakPlatform(remaining, this.voice, this.platformSpeed, this.platformLang, {
+            title: this.platformTitle,
+            author: this.platformAuthor,
+            queuedPages: this.platformQueuedPages,
+        });
     }
 
     async stop() {
@@ -791,6 +839,17 @@ class ImmersionPlayer {
             this.nativeSpeed = speed;
             await invoke("tts_audio_set_speed", { speed }).catch((e) => console.error("[catch]", e));
         }
+    }
+
+    async enqueueUpcomingPages(pages: string[]) {
+        if (!isTauri() || !isAndroid() || pages.length === 0) return;
+        const normalizedPages = pages
+            .map((page) => normalizeTextForAudio(page.trim(), this.platformLang))
+            .filter(Boolean);
+        if (normalizedPages.length === 0) return;
+        try {
+            await invoke("tts_set_narration_queue", { pages: normalizedPages });
+        } catch { /* best-effort background queue */ }
     }
 
     /** Fire-and-forget synthesis of the next page's first chunk so it plays back instantly. */
@@ -839,6 +898,9 @@ class ImmersionPlayer {
         this.nearEndEmitted = false;
         if (this.completeTimer) { clearTimeout(this.completeTimer); this.completeTimer = null; }
         this.fullText = ''; this.fullWords = []; this.voice = null; this.lastRangeEnd = 0;
+        this.platformTitle = undefined;
+        this.platformAuthor = undefined;
+        this.platformQueuedPages = undefined;
         this.platformUtteranceId = null;
         this.callbacks.onSentenceChange?.(null, 0);
     }

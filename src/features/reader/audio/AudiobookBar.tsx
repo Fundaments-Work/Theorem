@@ -3,7 +3,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { List, ListMusic, Moon, Pause, Play, Rewind, FastForward, Volume2, VolumeX, X } from "lucide-react";
 import { cn } from "../../../core/lib/utils";
 import { isSafeImageUrl } from "../../../core/lib/url-safety";
-import { isTauri, isWebKitGTK } from "../../../core/lib/env";
+import { isAndroid, isTauri, isWebKitGTK } from "../../../core/lib/env";
 import { Spinner } from "../../../ui";
 import { useLibraryStore } from "../../../core/store";
 import type { BookAudioTrack } from "../../../core/types";
@@ -136,16 +136,24 @@ export function AudiobookBar({
     useEffect(() => {
         const currentParts = partsRef.current;
         const isRemoteUrl = /^(?:https?|blob):/i.test(filePath);
-        const useNativeOpus = !isRemoteUrl && isTauri() && !isWebKitGTK() && (audioTrack.format === "opus" || /\.og[ga]$/i.test(filePath)) && !browserCanPlayOggOpus();
-        const audio: AudiobookAudio = currentParts && currentParts.length > 1
-            ? new PlaylistAudio(currentParts)
-            : isRemoteUrl
-                ? new Audio(filePath)
-                : isWebKitGTK()
-                    ? new NativeAudiobookAudio(filePath, "linux_audiobook")
-                    : useNativeOpus
-                        ? new NativeAudiobookAudio(filePath, "opus_audiobook")
-                        : new Audio(convertFileSrc(filePath));
+        const isBlobUrl = /^blob:/i.test(filePath);
+        const useAndroidNative = !isBlobUrl && isTauri() && isAndroid();
+        const useNativeOpus = !isRemoteUrl && isTauri() && !isWebKitGTK() && !useAndroidNative && (audioTrack.format === "opus" || /\.og[ga]$/i.test(filePath)) && !browserCanPlayOggOpus();
+        const audio: AudiobookAudio = useAndroidNative
+            ? new NativeAudiobookAudio(filePath, "android_audiobook", {
+                parts: currentParts && currentParts.length > 0 ? currentParts.map((p) => p.url) : undefined,
+                title: bookTitle,
+                author: bookAuthor,
+            })
+            : currentParts && currentParts.length > 1
+                ? new PlaylistAudio(currentParts)
+                : isRemoteUrl
+                    ? new Audio(filePath)
+                    : isWebKitGTK()
+                        ? new NativeAudiobookAudio(filePath, "linux_audiobook")
+                        : useNativeOpus
+                            ? new NativeAudiobookAudio(filePath, "opus_audiobook")
+                            : new Audio(convertFileSrc(filePath));
         audio.preload = "metadata";
         audio.playbackRate = trackRef.current.playbackSpeed || 1;
         if ("muted" in audio) (audio as HTMLAudioElement).muted = false;
@@ -287,7 +295,8 @@ export function AudiobookBar({
             if (typeof MediaMetadata !== "undefined") {
                 session.metadata = new MediaMetadata({
                     title: bookTitle ?? "Audiobook",
-                    artist: bookAuthor,
+                    artist: bookAuthor ?? "",
+                    album: bookTitle ?? "Audiobook",
                     artwork: bookCover && isSafeImageUrl(bookCover) ? [{ src: bookCover }] : [],
                 });
             }

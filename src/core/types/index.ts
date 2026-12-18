@@ -140,9 +140,9 @@ export interface AudioTrackPart {
 export type BookAudioTrackFormat = BookAudioTrack["format"];
 
 export interface BookAudioTrack {
-    /** Local path to the .m4b/.m4a/.mp3 file, or streaming URL of the first part */
+    /** Local path to the audio file, or streaming URL / path of the first part */
     filePath: string;
-    format: "m4b" | "mp3" | "aac" | "m4a" | "opus";
+    format: "m4b" | "mp3" | "aac" | "m4a" | "opus" | "ogg" | "flac";
     durationSec: number;
     currentPositionSec: number;
     playbackSpeed: number;

@@ -14,24 +14,19 @@ use crate::tts_linux;
 #[allow(unused_variables, unreachable_code)]
 pub(crate) fn tts_speak(
     app: tauri::AppHandle,
-    text: String,
-    voice: String,
-    speed: Option<f32>,
-    lang: Option<String>,
-    utterance_id: Option<String>,
+    request: tauri_plugin_android_tts_audio::SpeakRequest,
 ) -> Result<serde_json::Value, crate::error::AppError> {
     #[cfg(target_os = "android")]
-    return tauri_plugin_android_tts_audio::tts_speak(
-        &app,
-        tauri_plugin_android_tts_audio::SpeakRequest {
-            text,
-            voice,
-            speed,
-            lang,
-            utterance_id,
-        },
-    )
-    .map_err(crate::error::AppError::internal);
+    return tauri_plugin_android_tts_audio::tts_speak(&app, request)
+        .map_err(crate::error::AppError::internal);
+    let tauri_plugin_android_tts_audio::SpeakRequest {
+        text,
+        voice,
+        speed,
+        lang,
+        utterance_id,
+        ..
+    } = request;
     #[cfg(not(target_os = "android"))]
     let on_end = tts_desktop::emit_utterance_end(app, utterance_id);
     #[cfg(target_os = "linux")]

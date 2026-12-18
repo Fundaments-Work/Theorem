@@ -14,6 +14,7 @@ import { useUIStore } from "./uiStore";
 import { useSettingsStore } from "./settingsStore";
 import { mapSettledWithConcurrency } from "../lib/concurrency";
 import { needsMarkdownRender, renderMarkdownBatch } from "../lib/article-markdown";
+import { recordRssSignalFeedback } from "../lib/rss-intelligence";
 
 const RSS_REFRESH_CONCURRENCY = 4;
 
@@ -552,8 +553,10 @@ export const useRssStore = create<RssStore>()(
 
             toggleArticleFavorite: (articleId: string) => {
                 let nextFav = false;
+                let feedbackArticle: RssArticle | undefined;
                 set(state => {
                     const article = getRssArticleById(state.articles, articleId);
+                    feedbackArticle = article;
                     nextFav = article ? !article.isFavorite : false;
                     return {
                         articles: state.articles.map(a =>
@@ -564,6 +567,9 @@ export const useRssStore = create<RssStore>()(
                             : state.currentArticle,
                     };
                 });
+                if (feedbackArticle && nextFav) {
+                    void recordRssSignalFeedback(feedbackArticle, true);
+                }
                 if (isTauri()) {
                     void persistRss("toggle favorite", ({ sqliteMarkArticleFavorite }) => sqliteMarkArticleFavorite(articleId, nextFav));
                 }
@@ -572,8 +578,10 @@ export const useRssStore = create<RssStore>()(
 
             toggleArticleSaved: (articleId: string) => {
                 let nextSaved = false;
+                let feedbackArticle: RssArticle | undefined;
                 set(state => {
                     const article = getRssArticleById(state.articles, articleId);
+                    feedbackArticle = article;
                     nextSaved = article ? !article.isSaved : false;
                     return {
                         articles: state.articles.map(a =>
@@ -584,6 +592,9 @@ export const useRssStore = create<RssStore>()(
                             : state.currentArticle,
                     };
                 });
+                if (feedbackArticle && nextSaved) {
+                    void recordRssSignalFeedback(feedbackArticle, true);
+                }
                 if (isTauri()) {
                     void persistRss("toggle saved", ({ sqliteMarkArticleSaved, sqliteSaveRssArticle }) => {
                         const writes: Promise<unknown>[] = [sqliteMarkArticleSaved(articleId, nextSaved)];

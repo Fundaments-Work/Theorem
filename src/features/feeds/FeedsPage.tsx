@@ -17,6 +17,11 @@ import { SwipeableArticleItem } from "./components/SwipeableArticleItem";
 import { toast } from "sonner";
 import { Button, ContextMenu, IconButton } from "../../ui";
 import type { ContextMenuItem } from "../../ui";
+import {
+    evaluateRssIntelligence,
+    recordRssSignalFeedback,
+    type RssArticleSignalInfo,
+} from "../../core/lib/rss-intelligence";
 import { sanitizeArticleHtml } from "../reader/article-reader/utils";
 import { sanitizeHtmlForDisplay } from "../../core/lib/sanitize";
 import { isSafeImageUrl } from "../../core/lib/url-safety";
@@ -204,6 +209,10 @@ export function FeedListItem({
 function ArticleCard({
     article,
     feedTitle,
+    signalInfo,
+    duplicates,
+    duplicateFeedTitles,
+    onReadArticle,
     onRead,
     onDelete,
     onToggleRead,
@@ -212,12 +221,17 @@ function ArticleCard({
 }: {
     article: RssArticle;
     feedTitle?: string;
+    signalInfo?: RssArticleSignalInfo;
+    duplicates?: RssArticle[];
+    duplicateFeedTitles?: Map<string, string>;
+    onReadArticle?: (target: RssArticle) => void;
     onRead: () => void;
     onDelete?: (articleId: string) => void;
     onToggleRead?: (articleId: string) => void;
     onToggleFavorite?: (articleId: string) => void;
     onToggleSaved?: (articleId: string) => void;
 }) {
+    const [showDuplicates, setShowDuplicates] = useState(false);
     const summaryHtml = useMemo(() => {
         const text = article.summary || article.content || article.fullContent;
         if (!text) return "";
@@ -311,6 +325,14 @@ function ArticleCard({
                                         {dateStr}
                                     </span>
                                 </>
+                            )}
+                            {signalInfo?.highSignal && (
+                                <span
+                                    data-testid="rss-high-signal-badge"
+                                    className="text-[10px] border border-[var(--color-accent)] px-1.5 py-0.5 text-[color:var(--color-accent)]"
+                                >
+                                    High Signal
+                                </span>
                             )}
                             {article.progress != null && article.progress > 0 && (
                                 <>
@@ -408,7 +430,44 @@ function ArticleCard({
                                     icon={<Heart className={cn("w-3.5 h-3.5", article.isFavorite && "fill-current")} />}
                                 />
                             )}
+
+                            {duplicates && duplicates.length > 0 && (
+                                <Button
+                                    variant="ghost"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setShowDuplicates((v) => !v);
+                                    }}
+                                    className="h-auto min-h-0 border-0 px-1.5 py-0.5 text-[11px] text-[color:var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] hover:text-[color:var(--color-text-primary)]"
+                                >
+                                    {showDuplicates ? "Hide similar" : `+${duplicates.length} similar`}
+                                </Button>
+                            )}
                         </div>
+
+                        {showDuplicates && duplicates && duplicates.length > 0 && (
+                            <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="mt-2.5 border-l-2 border-[var(--color-border)] pl-3 space-y-1.5"
+                            >
+                                {duplicates.map((dup) => (
+                                    <div key={dup.id} className="flex items-center justify-between gap-2 text-xs">
+                                        <Button
+                                            variant="ghost"
+                                            onClick={() => (onReadArticle ? onReadArticle(dup) : onRead())}
+                                            className="h-auto min-h-0 border-0 px-0 py-0.5 text-left text-xs text-[color:var(--color-text-secondary)] hover:bg-transparent hover:text-[color:var(--color-accent)] truncate"
+                                        >
+                                            <span className="truncate">{dup.title}</span>
+                                        </Button>
+                                        {duplicateFeedTitles?.get(dup.feedId) && (
+                                            <span className="shrink-0 text-[10px] text-[color:var(--color-text-muted)]">
+                                                {duplicateFeedTitles.get(dup.feedId)}
+                                            </span>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
                     </div>
 
                     {article.imageUrl && isSafeImageUrl(article.imageUrl) && (
@@ -510,7 +569,18 @@ export function FeedsPage() {
     const feedListScrollRef = useRef<HTMLDivElement | null>(null);
     const articleListScrollRef = useRef<HTMLDivElement | null>(null);
 
+    const [sortMode, setSortMode] = useState<"recent" | "signal">("recent");
+    const [signalMap, setSignalMap] = useState<Map<string, RssArticleSignalInfo>>(() => new Map());
+    const [duplicatesByPrimary, setDuplicatesByPrimary] = useState<Map<string, RssArticle[]>>(() => new Map());
+    const [hiddenDuplicateIds, setHiddenDuplicateIds] = useState<Set<string>>(() => new Set());
+    const [signalFeedbackTick, setSignalFeedbackTick] = useState(0);
+
     const handleDeleteArticleWithUndo = useCallback((article: RssArticle) => {
+        if (!article.isRead && !article.isFavorite && !article.isSaved) {
+            void recordRssSignalFeedback(article, false).then(() => {
+                setSignalFeedbackTick((t) => t + 1);
+            });
+        }
         deleteArticle(article.id);
         toast.success("Article deleted", {
             action: {
@@ -560,7 +630,7 @@ export function FeedsPage() {
     const favoriteCount = useMemo(() => articles.filter(a => a.isFavorite).length, [articles]);
     const unreadCount = useMemo(() => articles.filter(a => !a.isRead).length, [articles]);
 
-    const displayedArticles = useMemo(() => {
+    const baseArticles = useMemo(() => {
         if (!selectedFeedId) {
             return getAllArticles();
         }
@@ -575,6 +645,58 @@ export function FeedsPage() {
         }
         return getArticlesForFeed(selectedFeedId);
     }, [selectedFeedId, articles, getArticlesForFeed, getAllArticles]);
+
+    const isMultiFeedView = !selectedFeedId || selectedFeedId.startsWith("__");
+
+    useEffect(() => {
+        let cancelled = false;
+        if (baseArticles.length === 0) {
+            setSignalMap(new Map());
+            setDuplicatesByPrimary(new Map());
+            setHiddenDuplicateIds(new Set());
+            return;
+        }
+        void evaluateRssIntelligence(baseArticles).then((evalResult) => {
+            if (cancelled) return;
+            const nextSignal = new Map<string, RssArticleSignalInfo>();
+            for (const item of evalResult.articles) nextSignal.set(item.id, item);
+
+            const byId = new Map(baseArticles.map((a) => [a.id, a]));
+            const nextDups = new Map<string, RssArticle[]>();
+            const nextHidden = new Set<string>();
+            if (isMultiFeedView) {
+                for (const cluster of evalResult.clusters) {
+                    const dups = cluster.duplicateIds
+                        .map((id) => byId.get(id))
+                        .filter((a): a is RssArticle => Boolean(a));
+                    if (dups.length > 0) {
+                        nextDups.set(cluster.primaryId, dups);
+                        for (const d of dups) nextHidden.add(d.id);
+                    }
+                }
+            }
+            setSignalMap(nextSignal);
+            setDuplicatesByPrimary(nextDups);
+            setHiddenDuplicateIds(nextHidden);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [baseArticles, isMultiFeedView, signalFeedbackTick]);
+
+    const displayedArticles = useMemo(() => {
+        const deduped = isMultiFeedView && hiddenDuplicateIds.size > 0
+            ? baseArticles.filter((a) => !hiddenDuplicateIds.has(a.id))
+            : baseArticles;
+        if (sortMode !== "signal") {
+            return deduped;
+        }
+        return [...deduped].sort((a, b) => {
+            const sa = signalMap.get(a.id)?.score ?? 0.5;
+            const sb = signalMap.get(b.id)?.score ?? 0.5;
+            return sb - sa;
+        });
+    }, [baseArticles, hiddenDuplicateIds, isMultiFeedView, signalMap, sortMode]);
 
     const headerTitle = useMemo(() => {
         if (!selectedFeedId) return "All Articles";
@@ -907,14 +1029,29 @@ export function FeedsPage() {
                         </div>
                     </div>
 
-                    <IconButton
-                        onClick={handleRefreshHeader}
-                        disabled={isRefreshingCurrent || isLoading}
-                        className="h-9 w-9 min-h-0 min-w-0 shrink-0 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)] transition-colors disabled:opacity-50 touch-manipulation cursor-pointer"
-                        title={selectedFeed ? `Refresh ${selectedFeed.title}` : "Refresh all feeds"}
-                        label={selectedFeed ? `Refresh ${selectedFeed.title}` : "Refresh all feeds"}
-                        icon={<RefreshCw className={cn("w-4 h-4", (isRefreshingCurrent || isLoading) && "motion-safe:animate-spin")} />}
-                    />
+                    <div className="flex items-center gap-1.5">
+                        <Button
+                            variant="ghost"
+                            onClick={() => setSortMode((m) => (m === "recent" ? "signal" : "recent"))}
+                            className={cn(
+                                "h-8 min-h-0 px-2.5 text-xs border",
+                                sortMode === "signal"
+                                    ? "border-[var(--color-accent)] text-[color:var(--color-accent)]"
+                                    : "border-[var(--color-border)] text-[color:var(--color-text-secondary)]",
+                            )}
+                            title={sortMode === "signal" ? "Sorting by on-device signal" : "Switch to signal-ranked order"}
+                        >
+                            {sortMode === "signal" ? "Signal" : "Recent"}
+                        </Button>
+                        <IconButton
+                            onClick={handleRefreshHeader}
+                            disabled={isRefreshingCurrent || isLoading}
+                            className="h-9 w-9 min-h-0 min-w-0 shrink-0 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)] transition-colors disabled:opacity-50 touch-manipulation cursor-pointer"
+                            title={selectedFeed ? `Refresh ${selectedFeed.title}` : "Refresh all feeds"}
+                            label={selectedFeed ? `Refresh ${selectedFeed.title}` : "Refresh all feeds"}
+                            icon={<RefreshCw className={cn("w-4 h-4", (isRefreshingCurrent || isLoading) && "motion-safe:animate-spin")} />}
+                        />
+                    </div>
                 </header>
 
                 <div ref={articleListScrollRef} className="flex-1 overflow-y-auto scrollbar-solid [content-visibility:auto] overscroll-contain pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-lg))] md:pb-0">
@@ -968,11 +1105,27 @@ export function FeedsPage() {
                                                     <ArticleCard
                                                         article={article}
                                                         feedTitle={!selectedFeedId || selectedFeedId.startsWith("__") ? feedTitleById.get(article.feedId) : undefined}
-                                                        onRead={() => openArticleInReader(article)}
+                                                        signalInfo={signalMap.get(article.id)}
+                                                        duplicates={duplicatesByPrimary.get(article.id)}
+                                                        duplicateFeedTitles={feedTitleById}
+                                                        onReadArticle={(target) => {
+                                                            void recordRssSignalFeedback(target, true).then(() => setSignalFeedbackTick((t) => t + 1));
+                                                            openArticleInReader(target);
+                                                        }}
+                                                        onRead={() => {
+                                                            void recordRssSignalFeedback(article, true).then(() => setSignalFeedbackTick((t) => t + 1));
+                                                            openArticleInReader(article);
+                                                        }}
                                                         onDelete={() => handleDeleteArticleWithUndo(article)}
                                                         onToggleRead={toggleArticleRead}
-                                                        onToggleFavorite={toggleArticleFavorite}
-                                                        onToggleSaved={toggleArticleSaved}
+                                                        onToggleFavorite={(id) => {
+                                                            toggleArticleFavorite(id);
+                                                            setSignalFeedbackTick((t) => t + 1);
+                                                        }}
+                                                        onToggleSaved={(id) => {
+                                                            toggleArticleSaved(id);
+                                                            setSignalFeedbackTick((t) => t + 1);
+                                                        }}
                                                     />
                                                 </SwipeableArticleItem>
                                             </div>

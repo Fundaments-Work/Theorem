@@ -36,7 +36,7 @@ async function freshPlayer() {
 }
 
 const platformOnly = { runtimeReady: false, modelsReady: false, engineLoaded: false, available: false, supported: true };
-const EVENTS = ["tts-utterance-done", "tts-utterance-error", "tts-utterance-range"];
+const EVENTS = ["tts-utterance-done", "tts-utterance-error", "tts-utterance-range", "tts-remote-action"];
 
 beforeEach(() => {
     handlers = { tts_neural_status: () => platformOnly };
@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 describe("ImmersionPlayer platform event listeners", () => {
-    it("binds the three utterance listeners once and destroy() removes them", async () => {
+    it("binds the four platform listeners once and destroy() removes them", async () => {
         const player = await freshPlayer();
         await player.speak("One sentence.");
         await player.stop();
@@ -68,9 +68,9 @@ describe("ImmersionPlayer platform event listeners", () => {
         player.destroy();
         await player.speak("Again.");
         await flush();
-        expect(listeners.bound).toHaveLength(6);
+        expect(listeners.bound).toHaveLength(8);
         player.destroy();
-        expect(listeners.unbound).toHaveLength(6);
+        expect(listeners.unbound).toHaveLength(8);
     });
 
     it("a listener that finishes binding after destroy() is removed at once", async () => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { toast } from "sonner";
-import { isTauriDesktop } from "../../../core/lib/env";
+import { isAndroid, isTauriDesktop } from "../../../core/lib/env";
 import { useLibraryStore, useSettingsStore } from "../../../core/store";
 import type { AppRoute, AudioChapter } from "../../../core/types";
 import { getNeuralStatus, immersionPlayer, resolveNeuralVoice } from "../audio/ImmersionPlayer";
@@ -45,12 +45,17 @@ export function useReaderAudioAndTts({
     // Set when the listener chose "Use system voice" after a neural failure; kept while the reader is open.
     const ttsPlatformOnlyRef = useRef(false);
     const ttsSpeakOptions = useCallback(
-        () => ({
-            voice: ttsVoice,
-            speed: ttsSpeed,
-            lang: useLibraryStore.getState().getBook(currentBookId || "")?.language?.slice(0, 2) || "en",
-            engine: ttsPlatformOnlyRef.current ? ("platform" as const) : ("auto" as const),
-        }),
+        () => {
+            const book = useLibraryStore.getState().getBook(currentBookId || "");
+            return {
+                voice: ttsVoice,
+                speed: ttsSpeed,
+                lang: book?.language?.slice(0, 2) || "en",
+                engine: ttsPlatformOnlyRef.current ? ("platform" as const) : ("auto" as const),
+                title: book?.title,
+                author: book?.author,
+            };
+        },
         [ttsVoice, ttsSpeed, currentBookId],
     );
 
@@ -323,12 +328,18 @@ export function useReaderAudioAndTts({
             onNearEnd: () => {
                 if (isPdfFormat) {
                     void pdfReaderRef?.current?.getNextPageTextForTts().then((next) => {
-                        if (next?.text) void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                        if (next?.text) {
+                            void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                            if (isAndroid()) void immersionPlayer.enqueueUpcomingPages([next.text]);
+                        }
                     });
                     return;
                 }
                 const next = readerRef.current?.getNextPageTextForTts?.();
-                if (next?.text) void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                if (next?.text) {
+                    void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                    if (isAndroid()) void immersionPlayer.enqueueUpcomingPages([next.text]);
+                }
             },
             onError: (message, engine) => {
                 setTtsState("idle");
@@ -356,16 +367,23 @@ export function useReaderAudioAndTts({
 
     // Neural voice: warm the next page's first synthesized chunks while the
     // current page reads, so turning the page doesn't wait on synthesis.
+    // On Android, also stage the next page in the native background queue.
     useEffect(() => {
         if (!ttsEnabled || !immersionMode || !ttsData || mediaOverlay) return;
         if (isPdfFormat) {
             void pdfReaderRef?.current?.getNextPageTextForTts().then((next) => {
-                if (next?.text) void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                if (next?.text) {
+                    void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                    if (isAndroid()) void immersionPlayer.enqueueUpcomingPages([next.text]);
+                }
             });
             return;
         }
         const next = readerRef.current?.getNextPageTextForTts?.();
-        if (next?.text) void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+        if (next?.text) {
+            void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+            if (isAndroid()) void immersionPlayer.enqueueUpcomingPages([next.text]);
+        }
     }, [ttsData, isPdfFormat, pdfReaderRef, ttsEnabled, immersionMode, mediaOverlay, readerRef, ttsSpeakOptions]);
 
     return {
