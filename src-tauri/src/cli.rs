@@ -133,10 +133,13 @@ enum Command {
         #[arg(long)]
         cfi: Option<String>,
     },
-    /// Look up a term in installed dictionaries (StarDict + MDict)
+    /// Look up a term in installed dictionaries (StarDict + MDict) or import one
+    #[command(args_conflicts_with_subcommands = true)]
     Dict {
+        #[command(subcommand)]
+        command: Option<DictCommand>,
         /// Term to define
-        term: String,
+        term: Option<String>,
         /// Also query the Free Dictionary API (network)
         #[arg(long)]
         online: bool,
@@ -427,7 +430,23 @@ fn run(command: Command, output: &Output, data_dir: &std::path::Path) -> i32 {
                     chapter,
                     cfi,
                 } => run_read(output, ctx, &book_id, chapter, cfi.as_deref()),
-                Command::Dict { term, online } => run_dict(output, ctx, &term, online),
+                Command::Dict {
+                    command: Some(command),
+                    ..
+                } => run_dict_subcommand(output, ctx, command),
+                Command::Dict {
+                    command: None,
+                    term: Some(term),
+                    online,
+                } => run_dict(output, ctx, &term, online),
+                Command::Dict {
+                    command: None,
+                    term: None,
+                    ..
+                } => {
+                    eprintln!("error: provide a term to look up, or run `theorem dict import <path>`");
+                    2
+                }
                 Command::Extract { url } => run_extract(output, &url),
                 Command::Library { command } => run_library(output, ctx, command),
                 Command::Shelf { command } => run_shelf(output, ctx, command),

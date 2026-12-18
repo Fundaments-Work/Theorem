@@ -96,7 +96,11 @@ import {
 
 export type { PDFDocumentInfo, PDFSearchState };
 
-import "./pdfjs-engine.css";
+import {
+    extractPdfPageLines,
+    extractPdfPageTextForTts,
+    type PdfTextLayerItemLike,
+} from "../audio/pdf-tts";
 
 configurePdfJsWorker(pdfjsLib);
 
@@ -178,6 +182,10 @@ export interface PDFJsEngineRef {
     getAttachment: (key: string) => Promise<{ name: string; bytes: Uint8Array } | null>;
     /** Render every page for printing, then open the print dialog. */
     print: (options?: PrintOptions) => Promise<void>;
+    /** Extract narration-ready text from the active page(s), stripping headers/footers. */
+    getVisiblePageTextForTts: () => Promise<{ text: string; startWordId: string; isScanned?: boolean } | null>;
+    /** Extract narration-ready text for the upcoming page (used for neural prefetch). */
+    getNextPageTextForTts: () => Promise<{ text: string; startWordId: string } | null>;
     /** JPEG of a page `cssWidth` CSS px wide, rendered after all visible pages. */
     renderThumbnail: (pageNumber: number, cssWidth: number, signal?: AbortSignal) => Promise<Blob | null>;
 }
@@ -2052,6 +2060,74 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
             },
             renderThumbnail: (pageNumber: number, cssWidth: number, signal?: AbortSignal) =>
                 pdfDocument ? renderPdfThumbnail(pdfDocument, pageNumber, cssWidth, rotation, signal) : Promise.resolve(null),
+            getVisiblePageTextForTts: async () => {
+                if (!pdfDocument) return null;
+                const pageNumbers = presentationModeRef.current === 'two-page'
+                    ? [
+                        currentPageRef.current % 2 === 1 ? currentPageRef.current : Math.max(1, currentPageRef.current - 1),
+                        ...(currentPageRef.current % 2 === 1
+                            ? (currentPageRef.current + 1 <= totalPagesRef.current ? [currentPageRef.current + 1] : [])
+                            : [currentPageRef.current]),
+                    ]
+                    : [currentPageRef.current];
+                const readLines = async (num: number): Promise<string[] | null> => {
+                    if (num < 1 || num > totalPagesRef.current) return null;
+                    try {
+                        const page = await pdfDocument.getPage(num);
+                        const content = await getPageTextContent(page);
+                        return extractPdfPageLines((content.items ?? []) as PdfTextLayerItemLike[]);
+                    } catch {
+                        return null;
+                    }
+                };
+                const firstPage = pageNumbers[0];
+                const lastPage = pageNumbers[pageNumbers.length - 1];
+                const [pageGroups, prevNeighbor, nextNeighbor] = await Promise.all([
+                    Promise.all(pageNumbers.map(readLines)),
+                    readLines(firstPage - 1),
+                    readLines(lastPage + 1),
+                ]);
+                const neighbors = [prevNeighbor, nextNeighbor].filter((x): x is string[] => x !== null);
+                const pageTexts: string[] = [];
+                let anyScanned = false;
+                for (const lines of pageGroups) {
+                    if (!lines) continue;
+                    const extracted = extractPdfPageTextForTts(lines, neighbors);
+                    if (extracted.isScanned) {
+                        anyScanned = true;
+                    } else if (extracted.text) {
+                        pageTexts.push(extracted.text);
+                    }
+                }
+                const combined = pageTexts.join(" ").trim();
+                return {
+                    text: combined,
+                    startWordId: `pdf-page-${firstPage}`,
+                    isScanned: combined.length === 0 && anyScanned,
+                };
+            },
+            getNextPageTextForTts: async () => {
+                if (!pdfDocument) return null;
+                const step = presentationModeRef.current === 'two-page' ? 2 : 1;
+                const nextPage = Math.min(totalPagesRef.current, currentPageRef.current + step);
+                if (nextPage === currentPageRef.current || nextPage > totalPagesRef.current) return null;
+                try {
+                    const [nextContent, prevContent, afterContent] = await Promise.all([
+                        pdfDocument.getPage(nextPage).then(getPageTextContent),
+                        nextPage > 1 ? pdfDocument.getPage(nextPage - 1).then(getPageTextContent) : Promise.resolve(null),
+                        nextPage < totalPagesRef.current ? pdfDocument.getPage(nextPage + 1).then(getPageTextContent) : Promise.resolve(null),
+                    ]);
+                    const lines = extractPdfPageLines((nextContent.items ?? []) as PdfTextLayerItemLike[]);
+                    const neighbors = [prevContent, afterContent]
+                        .filter((c): c is NonNullable<typeof c> => c !== null)
+                        .map((c) => extractPdfPageLines((c.items ?? []) as PdfTextLayerItemLike[]));
+                    const extracted = extractPdfPageTextForTts(lines, neighbors);
+                    if (!extracted.text) return null;
+                    return { text: extracted.text, startWordId: `pdf-page-${nextPage}` };
+                } catch {
+                    return null;
+                }
+            },
         }), [applyZoom, clearSearch, firstLoadedPage, navigateToPage, onPresentationModeChange, pageLabels, pdfDocument, rotation, search]);
 
         const displayError = error?.replace(/\s+/g, " ").trim();

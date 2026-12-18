@@ -497,6 +497,7 @@ pub fn run() {
             opds_net::opds_cleanup_download,
             window::open_book_in_new_window,
             mdict::mdx_lookup,
+            mdict::mdx_import_bytes,
             vault_export::vault_export_snapshot,
             rss_parser::parse_rss_feed_native,
             rss_parser::fetch_and_parse_rss_feed,

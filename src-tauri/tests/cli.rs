@@ -1422,3 +1422,130 @@ fn highlights_card_exports_png_and_batch_cards() {
     assert!(!err_out.status.success());
     assert_eq!(err_out.status.code(), Some(3));
 }
+
+#[test]
+fn dict_imports_stardict_and_mdict_and_looks_up_entries() {
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+
+    let sb = Sandbox::new();
+
+    // 1. Create synthetic StarDict (.ifo + .idx + .dict)
+    let sd_dir = sb.path().join("stardict-fixture");
+    std::fs::create_dir_all(&sd_dir).unwrap();
+    let def1 = "(Noun)\n1. A state of flourishing or thriving.\n";
+    let def2 = "(Noun)\n1. A sudden insight from StarDict.\n";
+    let mut dict_bytes = Vec::new();
+    let off1 = dict_bytes.len() as u32;
+    dict_bytes.extend_from_slice(def1.as_bytes());
+    let len1 = (dict_bytes.len() as u32) - off1;
+    let off2 = dict_bytes.len() as u32;
+    dict_bytes.extend_from_slice(def2.as_bytes());
+    let len2 = (dict_bytes.len() as u32) - off2;
+    std::fs::write(sd_dir.join("dict.dict"), &dict_bytes).unwrap();
+
+    let mut idx_bytes = Vec::new();
+    idx_bytes.extend_from_slice(b"bloom\0");
+    idx_bytes.extend_from_slice(&off1.to_be_bytes());
+    idx_bytes.extend_from_slice(&len1.to_be_bytes());
+    idx_bytes.extend_from_slice(b"epiphany\0");
+    idx_bytes.extend_from_slice(&off2.to_be_bytes());
+    idx_bytes.extend_from_slice(&len2.to_be_bytes());
+    std::fs::write(sd_dir.join("dict.idx"), &idx_bytes).unwrap();
+    std::fs::write(
+        sd_dir.join("dict.ifo"),
+        "StarDict's dict ifo file\nbookname=CliStarDict\nwordcount=2\nsametypesequence=m\nidxoffsetbits=32\n",
+    )
+    .unwrap();
+
+    let sd_import = sb.run(&[
+        "--json",
+        "dict",
+        "import",
+        "--format",
+        "stardict",
+        sd_dir.to_str().unwrap(),
+    ]);
+    assert_ok(&sd_import);
+    let sd_meta = json(&sd_import);
+    assert_eq!(sd_meta["name"], "CliStarDict");
+    assert_eq!(sd_meta["format"], "stardict");
+
+    // 2. Create synthetic MDict (.mdx)
+    let zlib_with_header = |raw: &[u8]| -> Vec<u8> {
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(raw).unwrap();
+        let compressed = enc.finish().unwrap();
+        let mut out = Vec::new();
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&compressed);
+        out
+    };
+    let mut mdx_bytes = Vec::new();
+    let header_xml = "<Dictionary GeneratedByEngineVersion=\"2.0\" Format=\"Html\" Title=\"CliMdxDict\" Encoding=\"UTF-8\"/>\0";
+    mdx_bytes.extend_from_slice(&(header_xml.len() as u32).to_be_bytes());
+    mdx_bytes.extend_from_slice(header_xml.as_bytes());
+    mdx_bytes.extend_from_slice(&[0u8; 4]);
+
+    let record_raw = b"<div><p>Sudden insight from MDict.</p></div>\0";
+    let comp_record = zlib_with_header(record_raw);
+    let mut key_block_raw = Vec::new();
+    key_block_raw.extend_from_slice(&0u64.to_be_bytes());
+    key_block_raw.extend_from_slice(b"epiphany\0");
+    let comp_key_block = zlib_with_header(&key_block_raw);
+
+    let mut key_info_raw = Vec::new();
+    key_info_raw.extend_from_slice(&1u64.to_be_bytes());
+    key_info_raw.extend_from_slice(&8u16.to_be_bytes());
+    key_info_raw.extend_from_slice(b"epiphany");
+    key_info_raw.push(0u8);
+    key_info_raw.extend_from_slice(&8u16.to_be_bytes());
+    key_info_raw.extend_from_slice(b"epiphany");
+    key_info_raw.push(0u8);
+    key_info_raw.extend_from_slice(&(comp_key_block.len() as u64).to_be_bytes());
+    key_info_raw.extend_from_slice(&(key_block_raw.len() as u64).to_be_bytes());
+    let comp_key_info = zlib_with_header(&key_info_raw);
+
+    mdx_bytes.extend_from_slice(&1u64.to_be_bytes());
+    mdx_bytes.extend_from_slice(&1u64.to_be_bytes());
+    mdx_bytes.extend_from_slice(&(key_info_raw.len() as u64).to_be_bytes());
+    mdx_bytes.extend_from_slice(&(comp_key_info.len() as u64).to_be_bytes());
+    mdx_bytes.extend_from_slice(&(comp_key_block.len() as u64).to_be_bytes());
+    mdx_bytes.extend_from_slice(&[0u8; 4]);
+    mdx_bytes.extend_from_slice(&comp_key_info);
+    mdx_bytes.extend_from_slice(&comp_key_block);
+
+    let mut rec_info_raw = Vec::new();
+    rec_info_raw.extend_from_slice(&(comp_record.len() as u64).to_be_bytes());
+    rec_info_raw.extend_from_slice(&(record_raw.len() as u64).to_be_bytes());
+    mdx_bytes.extend_from_slice(&1u64.to_be_bytes());
+    mdx_bytes.extend_from_slice(&1u64.to_be_bytes());
+    mdx_bytes.extend_from_slice(&(rec_info_raw.len() as u64).to_be_bytes());
+    mdx_bytes.extend_from_slice(&(comp_record.len() as u64).to_be_bytes());
+    mdx_bytes.extend_from_slice(&rec_info_raw);
+    mdx_bytes.extend_from_slice(&comp_record);
+
+    let mdx_path = sb.path().join("sample.mdx");
+    std::fs::write(&mdx_path, &mdx_bytes).unwrap();
+
+    let mdx_import = sb.run(&[
+        "--json",
+        "dict",
+        "import",
+        "--format",
+        "mdict",
+        mdx_path.to_str().unwrap(),
+    ]);
+    assert_ok(&mdx_import);
+    let mdx_meta = json(&mdx_import);
+    assert_eq!(mdx_meta["name"], "CliMdxDict");
+    assert_eq!(mdx_meta["format"], "mdx");
+
+    // 3. Verify `theorem --json dict epiphany` finds both imported dictionaries
+    let lookup = sb.run(&["--json", "dict", "epiphany"]);
+    assert_ok(&lookup);
+    let body = json(&lookup);
+    assert_eq!(body["stardict"][0]["dictionary_name"], "CliStarDict");
+    assert_eq!(body["mdx"][0]["dictionary_name"], "CliMdxDict");
+}

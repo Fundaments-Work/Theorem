@@ -222,6 +222,10 @@ export const PDFReader = memo(forwardRef<PDFJsEngineRef, PDFReaderProps>(
             print: async (options) => { await engineRef.current?.print(options); },
             renderThumbnail: async (pageNumber, cssWidth, signal) =>
                 (await engineRef.current?.renderThumbnail(pageNumber, cssWidth, signal)) ?? null,
+            getVisiblePageTextForTts: async () =>
+                (await engineRef.current?.getVisiblePageTextForTts()) ?? null,
+            getNextPageTextForTts: async () =>
+                (await engineRef.current?.getNextPageTextForTts()) ?? null,
         }));
 
         const [lens, setLens] = useState<PdfLensState | null>(null);

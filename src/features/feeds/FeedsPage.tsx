@@ -15,7 +15,7 @@ import {
 import { AddFeedModal } from "./AddFeedModal";
 import { SwipeableArticleItem } from "./components/SwipeableArticleItem";
 import { toast } from "sonner";
-import { ContextMenu } from "../../ui";
+import { Button, ContextMenu, IconButton } from "../../ui";
 import type { ContextMenuItem } from "../../ui";
 import { sanitizeArticleHtml } from "../reader/article-reader/utils";
 import { sanitizeHtmlForDisplay } from "../../core/lib/sanitize";
@@ -164,12 +164,11 @@ export function FeedListItem({
             </button>
 
             {onRefresh && (
-                <button
-                    type="button"
+                <IconButton
                     onClick={onRefresh}
                     disabled={isRefreshing}
                     className={cn(
-                        "p-1.5 transition-colors flex-shrink-0",
+                        "h-7 w-7 min-h-0 min-w-0 p-1.5 transition-colors flex-shrink-0",
                         // Hidden actions take no room, so the feed name is not cut short.
                         showTouchActions || isRefreshing
                             ? "flex"
@@ -177,29 +176,27 @@ export function FeedListItem({
                         "text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] hover:bg-[var(--color-surface-muted)]"
                     )}
                     title={`Refresh ${deduplicateFeedTitle(feed.title)}`}
-                    aria-label={`Refresh ${deduplicateFeedTitle(feed.title)}`}
-                >
-                    <RefreshCw className={cn("w-3.5 h-3.5", isRefreshing && "animate-spin")} />
-                </button>
+                    label={`Refresh ${deduplicateFeedTitle(feed.title)}`}
+                    icon={<RefreshCw className={cn("w-3.5 h-3.5", isRefreshing && "animate-spin")} />}
+                />
             )}
 
-            <button
+            <IconButton
                 onClick={(event) => {
                     event.stopPropagation();
                     onDelete();
                 }}
                 className={cn(
-                    "p-1.5 transition-colors flex-shrink-0",
+                    "h-7 w-7 min-h-0 min-w-0 p-1.5 transition-colors flex-shrink-0",
                     showTouchActions
                         ? "flex"
                         : "hidden group-hover:flex group-focus-within:flex",
                     "text-[color:var(--color-text-muted)] hover:text-[color:var(--color-error)] hover:bg-[var(--color-error)]/10"
                 )}
                 title="Remove feed"
-                aria-label={`Remove ${deduplicateFeedTitle(feed.title)}`}
-            >
-                <Trash2 className="w-3.5 h-3.5" />
-            </button>
+                label={`Remove ${deduplicateFeedTitle(feed.title)}`}
+                icon={<Trash2 className="w-3.5 h-3.5" />}
+            />
         </div>
     );
 }
@@ -360,29 +357,29 @@ function ArticleCard({
 
                         <div className="flex items-center gap-3.5 mt-3">
                             {article.url && (
-                                <button
-                                    type="button"
+                                <Button
+                                    variant="ghost"
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         void openExternalUrl(article.url);
                                     }}
-                                    className="inline-flex items-center gap-1.5 py-1 text-xs text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)] transition-colors cursor-pointer"
+                                    className="inline-flex h-auto min-h-0 items-center gap-1.5 border-0 px-0 py-1 text-xs text-[color:var(--color-text-muted)] hover:bg-transparent hover:text-[color:var(--color-text-primary)] transition-colors cursor-pointer"
                                     title="Open original website in browser"
                                 >
                                     <ExternalLink className="w-3.5 h-3.5" />
                                     <span>View Original</span>
-                                </button>
+                                </Button>
                             )}
 
                             {onToggleSaved && (
-                                <button
-                                    type="button"
+                                <Button
+                                    variant="ghost"
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         onToggleSaved(article.id);
                                     }}
                                     className={cn(
-                                        "inline-flex items-center gap-1.5 py-1 text-xs transition-colors cursor-pointer",
+                                        "inline-flex h-auto min-h-0 items-center gap-1.5 border-0 px-0 py-1 text-xs hover:bg-transparent transition-colors cursor-pointer",
                                         article.isSaved
                                             ? "text-[color:var(--color-accent)]"
                                             : "text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
@@ -391,27 +388,25 @@ function ArticleCard({
                                 >
                                     <Bookmark className={cn("w-3.5 h-3.5", article.isSaved && "fill-current")} />
                                     <span>{article.isSaved ? "Saved" : "Save"}</span>
-                                </button>
+                                </Button>
                             )}
 
                             {onToggleFavorite && (
-                                <button
-                                    type="button"
+                                <IconButton
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         onToggleFavorite(article.id);
                                     }}
                                     className={cn(
-                                        "inline-flex items-center justify-center p-1 text-xs transition-colors cursor-pointer",
+                                        "h-6 w-6 min-h-0 min-w-0 p-1 text-xs transition-colors cursor-pointer",
                                         article.isFavorite
                                             ? "text-[color:var(--color-accent)]"
                                             : "text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
                                     )}
                                     title={article.isFavorite ? "Remove favorite" : "Add to favorites"}
-                                    aria-label={article.isFavorite ? "Remove favorite" : "Add to favorites"}
-                                >
-                                    <Heart className={cn("w-3.5 h-3.5", article.isFavorite && "fill-current")} />
-                                </button>
+                                    label={article.isFavorite ? "Remove favorite" : "Add to favorites"}
+                                    icon={<Heart className={cn("w-3.5 h-3.5", article.isFavorite && "fill-current")} />}
+                                />
                             )}
                         </div>
                     </div>
@@ -447,17 +442,14 @@ function EmptyFeeds({ onAddFeed }: { onAddFeed: () => void }) {
             <p className="mx-auto w-full max-w-[24rem] break-words text-[color:var(--color-text-muted)] mb-8 text-sm leading-relaxed">
                 Subscribe to your favorite blogs, news sites, and newsletters to read them right here in Theorem.
             </p>
-            <button
+            <Button
+                variant="primary"
                 onClick={onAddFeed}
-                className={cn(
-                    "min-w-[10.5rem] whitespace-nowrap flex items-center gap-2 px-6 py-2.5",
-                    "bg-[var(--color-accent)] text-[color:var(--color-accent-contrast)] text-sm",
-                    "hover:opacity-90 transition-opacity",
-                )}
+                className="min-w-[10.5rem] whitespace-nowrap px-6 py-2.5 text-sm"
             >
                 <Plus className="w-4 h-4" />
                 <span>Add First Feed</span>
-            </button>
+            </Button>
         </div>
     );
 }
@@ -857,15 +849,13 @@ export function FeedsPage() {
                                                     <h2 className="text-[11px] uppercase tracking-wider text-[color:var(--color-text-muted)]">
                                                         Subscriptions
                                                     </h2>
-                                                    <button
-                                                        type="button"
+                                                    <IconButton
                                                         onClick={() => setIsAddModalOpen(true)}
-                                                        className="p-1 -mr-1 text-[color:var(--color-text-secondary)] transition-colors hover:text-[color:var(--color-accent)] hover:bg-[var(--color-surface-muted)] cursor-pointer"
+                                                        className="-mr-1 h-7 w-7 min-h-0 min-w-0 p-1 text-[color:var(--color-text-secondary)] transition-colors hover:text-[color:var(--color-accent)] hover:bg-[var(--color-surface-muted)] cursor-pointer"
                                                         title="Add Feed"
-                                                        aria-label="Add Feed"
-                                                    >
-                                                        <Plus className="w-4 h-4" />
-                                                    </button>
+                                                        label="Add Feed"
+                                                        icon={<Plus className="w-4 h-4" />}
+                                                    />
                                                 </div>
                                             </div>
                                         ) : (
@@ -899,15 +889,13 @@ export function FeedsPage() {
                 <header className="shrink-0 px-4 sm:px-6 pt-8 pb-4 flex items-center justify-between gap-4">
                     <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                         
-                        <button
-                            type="button"
+                        <IconButton
                             onClick={handleBackToFeeds}
-                            aria-label="Back to feeds"
+                            label="Back to feeds"
                             title="Back to feeds"
-                            className="md:hidden -ml-2 p-1.5 shrink-0 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)]"
-                        >
-                            <ArrowLeft className="w-5 h-5" />
-                        </button>
+                            className="md:hidden -ml-2 h-8 w-8 min-h-0 min-w-0 p-1.5 shrink-0 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)]"
+                            icon={<ArrowLeft className="w-5 h-5" />}
+                        />
 
                         <div className="min-w-0">
                             <h1 className="m-0 font-sans text-xl sm:text-[1.45rem] md:text-[1.6rem] leading-[1.1] text-[color:var(--color-text-primary)] truncate">
@@ -919,16 +907,14 @@ export function FeedsPage() {
                         </div>
                     </div>
 
-                    <button
-                        type="button"
+                    <IconButton
                         onClick={handleRefreshHeader}
                         disabled={isRefreshingCurrent || isLoading}
-                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)] transition-colors disabled:opacity-50 touch-manipulation cursor-pointer"
+                        className="h-9 w-9 min-h-0 min-w-0 shrink-0 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)] transition-colors disabled:opacity-50 touch-manipulation cursor-pointer"
                         title={selectedFeed ? `Refresh ${selectedFeed.title}` : "Refresh all feeds"}
-                        aria-label={selectedFeed ? `Refresh ${selectedFeed.title}` : "Refresh all feeds"}
-                    >
-                        <RefreshCw className={cn("w-4 h-4", (isRefreshingCurrent || isLoading) && "motion-safe:animate-spin")} />
-                    </button>
+                        label={selectedFeed ? `Refresh ${selectedFeed.title}` : "Refresh all feeds"}
+                        icon={<RefreshCw className={cn("w-4 h-4", (isRefreshingCurrent || isLoading) && "motion-safe:animate-spin")} />}
+                    />
                 </header>
 
                 <div ref={articleListScrollRef} className="flex-1 overflow-y-auto scrollbar-solid [content-visibility:auto] overscroll-contain pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-lg))] md:pb-0">
@@ -1007,14 +993,12 @@ export function FeedsPage() {
                 >
                     <AlertCircle className="w-4 h-4 flex-shrink-0" />
                     <span>{error}</span>
-                    <button
-                        type="button"
+                    <IconButton
                         onClick={() => setError(undefined)}
-                        aria-label="Dismiss error"
-                        className="ml-2 p-0.5 hover:text-[color:var(--color-accent)]"
-                    >
-                        ✕
-                    </button>
+                        label="Dismiss error"
+                        className="ml-2 h-6 w-6 min-h-0 min-w-0 p-0.5 text-[color:var(--color-text-inverse)] hover:text-[color:var(--color-accent)]"
+                        icon={<>✕</>}
+                    />
                 </div>
             )}
         </div>

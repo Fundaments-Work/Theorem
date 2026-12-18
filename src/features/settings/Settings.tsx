@@ -1,7 +1,7 @@
 import { WeeklyReadingGoal } from "./WeeklyReadingGoal";
 import { useRef, useState, useEffect, memo, lazy, Suspense, type ChangeEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button, PageHeader } from "../../ui";
+import { Button, PageHeader, Select, TextInput } from "../../ui";
 import { cn, formatFileSize } from "../../core/lib/utils";
 import { isMobile, isTauri, isTauriDesktop, isTauriMobile } from "../../core/lib/env";
 import { requestNotificationPermission } from "../../core/lib/notifications";
@@ -788,7 +788,7 @@ export const SettingsPage = memo(function SettingsPage() {
                             htmlFor="daily-goal"
                         >
                             <div className="flex items-center gap-2">
-                                <input
+                                <TextInput
                                     id="daily-goal"
                                     type="number"
                                     value={dailyGoalDraft}
@@ -819,7 +819,7 @@ export const SettingsPage = memo(function SettingsPage() {
                             htmlFor="yearly-book-goal"
                         >
                             <div className="flex items-center gap-2">
-                                <input
+                                <TextInput
                                     id="yearly-book-goal"
                                     type="number"
                                     value={yearlyGoalDraft}
@@ -867,7 +867,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                 description="Time for a reminder if you're behind your goal"
                                 htmlFor="reminder-time"
                             >
-                                <input
+                                <TextInput
                                     id="reminder-time"
                                     type="time"
                                     value={settings.dailyReminderTime}
@@ -940,7 +940,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                     <label className="sr-only" htmlFor="accent-hex">Custom color hex</label>
                                     <div className="flex items-center border border-[var(--color-border)] bg-[var(--color-surface)]">
                                         <span className="pl-2 text-[11px] text-[color:var(--color-text-muted)]">#</span>
-                                        <input
+                                        <TextInput
                                             id="accent-hex"
                                             type="text"
                                             value={accentHexDraft}
@@ -1019,18 +1019,19 @@ export const SettingsPage = memo(function SettingsPage() {
                             label="Article Retention Period"
                             description="Auto-prune read, un-favorited articles and cached content older than the selected window. Saved offline articles are always preserved."
                         >
-                            <select
-                                value={settings.rssRetentionDays ?? 30}
-                                onChange={(e) => updateSettings({ rssRetentionDays: Number(e.target.value) })}
+                            <Select
+                                value={String(settings.rssRetentionDays ?? 30)}
+                                onChange={(val) => updateSettings({ rssRetentionDays: Number(val) })}
+                                options={[
+                                    { value: "0", label: "Keep Forever" },
+                                    { value: "15", label: "15 days" },
+                                    { value: "30", label: "30 days (default)" },
+                                    { value: "60", label: "60 days" },
+                                    { value: "90", label: "90 days" },
+                                ]}
                                 aria-label="Article retention period"
-                                className="ui-input py-1.5 px-3 text-xs w-44"
-                            >
-                                <option value={0}>Keep Forever</option>
-                                <option value={15}>15 days</option>
-                                <option value={30}>30 days (default)</option>
-                                <option value={60}>60 days</option>
-                                <option value={90}>90 days</option>
-                            </select>
+                                className="py-1.5 px-3 text-xs w-44"
+                            />
                         </SettingRow>
 
                         <SettingRow
@@ -1051,13 +1052,13 @@ export const SettingsPage = memo(function SettingsPage() {
                     )}
 
                     <div className="flex items-center justify-end mb-8">
-                        <button
+                        <Button
+                            variant="danger"
                             onClick={() => setShowResetConfirm(true)}
-                            className="ui-btn-danger"
                         >
                             <RotateCcw className="w-4 h-4" />
                             Reset to Defaults
-                        </button>
+                        </Button>
                     </div>
                 </div>}
 
@@ -1094,7 +1095,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                     multiple
                                     onChange={handleDictionaryImport}
                                     className="hidden"
-                                    accept=".ifo,.idx,.index,.dict,.dict.dz,.dz,.syn"
+                                    accept=".ifo,.idx,.index,.dict,.dict.dz,.dz,.syn,.mdx"
                                 />
                                 <Button variant="primary"
                                     onClick={() => dictionaryFileInputRef.current?.click()}
@@ -1214,7 +1215,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                 description="Choose a folder for your exported markdown files"
                             >
                                 <div className="flex flex-wrap items-center gap-2">
-                                    <input
+                                    <TextInput
                                         type="text"
                                         value={settings.vault.vaultPath}
                                         onChange={(e) => updateVaultSettings({
@@ -1222,10 +1223,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                         })}
                                         aria-label="Export folder"
                                         placeholder="Select a folder for exported Markdown notes"
-                                        className={cn(
-                                            "ui-input",
-                                            "min-w-[20rem] sm:w-[28rem]"
-                                        )}
+                                        className="min-w-[20rem] sm:w-[28rem]"
                                     />
                                     <Button
                                         onClick={() => {
@@ -1338,7 +1336,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                                 Highlights folder
                                             </p>
                                         </div>
-                                        <input
+                                        <TextInput
                                             type="text"
                                             value={highlightsNameDraft}
                                             onChange={(e) => setHighlightsNameDraft(e.target.value)}
@@ -1348,7 +1346,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                                 updateVaultSettings({ highlightsFileName: normalized });
                                             }}
                                             placeholder="Books"
-                                            className={cn("ui-input", "min-w-[16rem]")}
+                                            className="min-w-[16rem]"
                                         />
                                     </div>
                                     <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
@@ -1357,7 +1355,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                                 Vocabulary file
                                             </p>
                                         </div>
-                                        <input
+                                        <TextInput
                                             type="text"
                                             value={vocabularyNameDraft}
                                             onChange={(e) => setVocabularyNameDraft(e.target.value)}
@@ -1367,7 +1365,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                                 updateVaultSettings({ vocabularyFileName: trimmed });
                                             }}
                                             placeholder="Vocabulary.md"
-                                            className={cn("ui-input", "min-w-[16rem]")}
+                                            className="min-w-[16rem]"
                                         />
                                     </div>
                                 </div>
@@ -1497,13 +1495,13 @@ export const SettingsPage = memo(function SettingsPage() {
                                          ) : null}
                                      </div>
                                      {!updateInfo.prerelease ? (
-                                         <button
+                                         <Button
                                              onClick={handleInstallUpdate}
                                              className={HELP_ACTION_CLASS}
                                          >
                                              <Download className="w-4 h-4" />
                                              <span>Install Update & Restart</span>
-                                         </button>
+                                         </Button>
                                      ) : null}
                                      {updateInfo.prerelease && updateInfo.url ? (
                                          <a
@@ -1522,14 +1520,14 @@ export const SettingsPage = memo(function SettingsPage() {
                                      ) : null}
                                  </div>
                              ) : (
-                                 <button
+                                 <Button
                                      onClick={handleCheckForUpdates}
                                      disabled={updateChecking}
                                      className={HELP_ACTION_CLASS}
                                  >
                                      <RefreshCw className={updateChecking ? "w-4 h-4 animate-spin" : "w-4 h-4"} />
                                      <span>{updateChecking ? "Checking..." : "Check for Updates"}</span>
-                                 </button>
+                                 </Button>
                              ))}
                             {!isFlatpak && <a
                                 href="https://github.com/fundaments-work/theorem/releases"

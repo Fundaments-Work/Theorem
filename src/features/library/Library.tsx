@@ -839,17 +839,18 @@ export function LibraryPage() {
                 actionsClassName="w-full gap-2 sm:w-auto sm:gap-2"
             >
                 {(selectedShelf || showFavoritesOnly || showUnshelvedOnly) && (
-                    <button
+                    <Button
+                        variant="ghost"
                         onClick={() => {
                             sessionStorage.removeItem("theorem-selected-shelf");
                             setSelectedShelfId(null);
                             setShowFavoritesOnly(false);
                             setShowUnshelvedOnly(false);
                         }}
-                        className="text-xs text-[color:var(--color-accent)] hover:underline"
+                        className="h-auto min-h-0 px-2 py-1 text-xs text-[color:var(--color-accent)] hover:bg-transparent hover:underline"
                     >
                         Clear filter
-                    </button>
+                    </Button>
                 )}
                 <ImportButton onImport={handleAddBooks} isLoading={isImporting || isScanning} />
 
@@ -901,14 +902,13 @@ export function LibraryPage() {
                         <span className="truncate max-w-[200px] sm:max-w-[320px]" title={selectedSourceFolder.root}>
                             {selectedSourceFolder.path || sourceFolderIndex.get(selectedSourceFolder.root)?.name || selectedSourceFolder.root.replace(/\\/g, "/").split("/").filter(Boolean).pop() || selectedSourceFolder.root}
                         </span>
-                        <button
+                        <IconButton
                             onClick={() => setSelectedSourceFolder(null)}
-                            className="ml-1 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)] cursor-pointer shrink-0"
+                            className="ml-1 h-5 w-5 min-h-0 min-w-0 p-0 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)] cursor-pointer shrink-0"
                             title="Clear folder filter"
-                            aria-label="Clear folder filter"
-                        >
-                            <X className="w-3.5 h-3.5" />
-                        </button>
+                            label="Clear folder filter"
+                            icon={<X className="w-3.5 h-3.5" />}
+                        />
                     </span>
                 </div>
             )}
@@ -1062,9 +1062,13 @@ export function LibraryPage() {
                             <div className="text-center py-16 border-2 border-dashed border-[var(--color-border)]">
                                 <p className="text-[color:var(--color-text-muted)] text-xs">No documents match criteria</p>
                                 {searchQuery && (
-                                    <button onClick={() => useUIStore.getState().setSearchQuery("")} className="mt-4 text-[10px] text-[color:var(--color-accent)] hover:underline tracking-tighter">
+                                    <Button
+                                        variant="ghost"
+                                        onClick={() => useUIStore.getState().setSearchQuery("")}
+                                        className="mt-4 h-auto min-h-0 px-2 py-1 text-[10px] text-[color:var(--color-accent)] hover:bg-transparent hover:underline tracking-tighter"
+                                    >
                                         [ RESET SEARCH ]
-                                    </button>
+                                    </Button>
                                 )}
                             </div>
                         ) : (

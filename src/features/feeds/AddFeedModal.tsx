@@ -1,6 +1,6 @@
 
 import { useState, useCallback, useRef, useEffect } from "react";
-import { Modal, ModalBody, ModalFooter } from "../../ui";
+import { Button, Modal, ModalBody, ModalFooter, TextInput } from "../../ui";
 import { Loader2, Rss, AlertCircle } from "lucide-react";
 
 interface AddFeedModalProps {
@@ -64,7 +64,7 @@ export function AddFeedModal({ isOpen, onClose, onSubmit, isLoading, error }: Ad
                             <label htmlFor="feed-url" className="block text-xs text-[color:var(--color-text-muted)] mb-1.5">
                                 Feed URL
                             </label>
-                            <input
+                            <TextInput
                                 id="feed-url"
                                 ref={inputRef}
                                 type="url"
@@ -73,7 +73,6 @@ export function AddFeedModal({ isOpen, onClose, onSubmit, isLoading, error }: Ad
                                 onKeyDown={handleKeyDown}
                                 placeholder="https://example.com/feed.xml"
                                 disabled={isLoading}
-                                className="ui-input"
                             />
                         </div>
 
@@ -93,16 +92,13 @@ export function AddFeedModal({ isOpen, onClose, onSubmit, isLoading, error }: Ad
                 </div>
             </ModalBody>
             <ModalFooter>
-                <button
-                    onClick={onClose}
-                    className="ui-btn-ghost"
-                >
+                <Button variant="ghost" onClick={onClose}>
                     Cancel
-                </button>
-                <button
+                </Button>
+                <Button
+                    variant="primary"
                     onClick={handleSubmit}
                     disabled={isLoading || !url.trim()}
-                    className="ui-btn-primary"
                 >
                     {isLoading ? (
                         <>
@@ -112,7 +108,7 @@ export function AddFeedModal({ isOpen, onClose, onSubmit, isLoading, error }: Ad
                     ) : (
                         <span>Subscribe</span>
                     )}
-                </button>
+                </Button>
             </ModalFooter>
         </Modal>
     );

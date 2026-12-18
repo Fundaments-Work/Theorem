@@ -41,6 +41,14 @@ enum View {
     Reader,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SearchMatch {
+    chapter: usize,
+    line: usize,
+    byte_start: usize,
+    byte_end: usize,
+}
+
 struct TuiApp {
     books: Vec<BookRow>,
     filtered: Vec<usize>,
@@ -57,6 +65,10 @@ struct TuiApp {
     chapter_titles: Box<[Box<str>]>,
     chapter_text: String,
     scroll: u16,
+    search_query: String,
+    search_mode: bool,
+    search_matches: Vec<SearchMatch>,
+    search_index: Option<usize>,
 }
 
 impl TuiApp {
@@ -94,6 +106,10 @@ impl TuiApp {
             chapter_titles: Box::default(),
             chapter_text: String::new(),
             scroll: 0,
+            search_query: String::new(),
+            search_mode: false,
+            search_matches: Vec::new(),
+            search_index: None,
         })
     }
 
@@ -169,6 +185,7 @@ impl TuiApp {
         let Some(book) = self.selected_book().cloned() else {
             return;
         };
+        self.clear_search();
         self.reader_book = Some(book.clone());
         self.chapter = 0;
         self.chapter_titles = Box::default();
@@ -191,6 +208,122 @@ impl TuiApp {
         };
         self.view = View::Reader;
         self.load_chapter(app);
+    }
+
+    fn clear_search(&mut self) {
+        self.search_query.clear();
+        self.search_mode = false;
+        self.search_matches.clear();
+        self.search_index = None;
+        self.status.clear();
+    }
+
+    fn run_reader_search(&mut self, app: &Ctx) {
+        self.search_matches.clear();
+        self.search_index = None;
+        if self.search_query.is_empty() {
+            self.status.clear();
+            return;
+        }
+        let Some(book) = self.reader_book.as_ref() else {
+            return;
+        };
+        let is_epub = book.format.eq_ignore_ascii_case("epub");
+        let book_path = if is_epub && self.chapter_count > 1 {
+            crate::cli::resolve_book_path(app, &book.id).ok().flatten()
+        } else {
+            None
+        };
+
+        for ch in 0..self.chapter_count.max(1) {
+            let text_owned;
+            let text: &str = if ch == self.chapter {
+                &self.chapter_text
+            } else if let Some(ref path) = book_path {
+                match crate::cli::read_epub_chapter(path, ch + 1) {
+                    Ok(t) => {
+                        text_owned = t;
+                        &text_owned
+                    }
+                    Err(_) => continue,
+                }
+            } else {
+                continue;
+            };
+
+            for (line_idx, line) in text.lines().enumerate() {
+                for (byte_start, byte_end) in
+                    find_case_insensitive_matches(line, &self.search_query)
+                {
+                    self.search_matches.push(SearchMatch {
+                        chapter: ch,
+                        line: line_idx,
+                        byte_start,
+                        byte_end,
+                    });
+                }
+            }
+        }
+
+        if self.search_matches.is_empty() {
+            self.status = format!("no matches for '{}'", self.search_query);
+            return;
+        }
+
+        let current_line = self.scroll as usize;
+        let first_idx = self
+            .search_matches
+            .iter()
+            .position(|m| {
+                m.chapter > self.chapter || (m.chapter == self.chapter && m.line >= current_line)
+            })
+            .unwrap_or(0);
+        self.jump_to_match(app, first_idx);
+    }
+
+    fn jump_to_match(&mut self, app: &Ctx, idx: usize) {
+        let Some(target) = self.search_matches.get(idx).cloned() else {
+            return;
+        };
+        if self.chapter != target.chapter {
+            self.chapter = target.chapter;
+            self.load_chapter(app);
+        }
+        self.search_index = Some(idx);
+        self.scroll = (target.line as u16).saturating_sub(2);
+        self.status = format!(
+            "match {}/{}: {}",
+            idx + 1,
+            self.search_matches.len(),
+            self.search_query
+        );
+    }
+
+    fn next_match(&mut self, app: &Ctx) {
+        if self.search_matches.is_empty() {
+            if !self.search_query.is_empty() {
+                self.status = format!("no matches for '{}'", self.search_query);
+            }
+            return;
+        }
+        let next = self
+            .search_index
+            .map_or(0, |idx| (idx + 1) % self.search_matches.len());
+        self.jump_to_match(app, next);
+    }
+
+    fn prev_match(&mut self, app: &Ctx) {
+        if self.search_matches.is_empty() {
+            if !self.search_query.is_empty() {
+                self.status = format!("no matches for '{}'", self.search_query);
+            }
+            return;
+        }
+        let len = self.search_matches.len();
+        let prev = self
+            .search_index
+            .map_or(len - 1, |idx| if idx == 0 { len - 1 } else { idx - 1 });
+        self.jump_to_match(app, prev);
     }
 
     fn chapter_label(&self) -> String {
@@ -281,6 +414,30 @@ fn tui_loop(terminal: &mut DefaultTerminal, tui: &mut TuiApp, app: &Ctx) -> Resu
             continue;
         }
 
+        if tui.search_mode {
+            match key.code {
+                KeyCode::Char(c) => {
+                    tui.search_query.push(c);
+                    tui.run_reader_search(app);
+                }
+                KeyCode::Backspace => {
+                    tui.search_query.pop();
+                    tui.run_reader_search(app);
+                }
+                KeyCode::Enter => {
+                    tui.search_mode = false;
+                    if !tui.search_query.is_empty() && tui.search_matches.is_empty() {
+                        tui.run_reader_search(app);
+                    }
+                }
+                KeyCode::Esc => {
+                    tui.search_mode = false;
+                }
+                _ => {}
+            }
+            continue;
+        }
+
         if tui.show_help {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => tui.show_help = false,
@@ -312,10 +469,26 @@ fn tui_loop(terminal: &mut DefaultTerminal, tui: &mut TuiApp, app: &Ctx) -> Resu
                 _ => {}
             },
             View::Reader => match key.code {
-                KeyCode::Esc | KeyCode::Backspace => {
-                    tui.view = View::Library;
-                    tui.status.clear();
+                KeyCode::Esc => {
+                    if !tui.search_query.is_empty() || !tui.search_matches.is_empty() {
+                        tui.clear_search();
+                    } else {
+                        tui.view = View::Library;
+                        tui.status.clear();
+                    }
                 }
+                KeyCode::Backspace => {
+                    tui.clear_search();
+                    tui.view = View::Library;
+                }
+                KeyCode::Char('/') => {
+                    tui.search_mode = true;
+                    tui.search_query.clear();
+                    tui.search_matches.clear();
+                    tui.search_index = None;
+                }
+                KeyCode::Char('n') => tui.next_match(app),
+                KeyCode::Char('N') => tui.prev_match(app),
                 KeyCode::Char('?') => tui.show_help = true,
                 KeyCode::Down | KeyCode::Char('j') => tui.scroll = tui.scroll.saturating_add(1),
                 KeyCode::Up | KeyCode::Char('k') => tui.scroll = tui.scroll.saturating_sub(1),
@@ -365,7 +538,7 @@ fn draw(frame: &mut Frame, tui: &mut TuiApp, _app: &Ctx) {
     let status = if tui.status.is_empty() {
         match tui.view {
             View::Library => "q quit · enter read · o open in GUI · / filter · ? help".to_string(),
-            View::Reader => "esc back · j/k scroll · [/] chapter · g top · ? help".to_string(),
+            View::Reader => "esc back · j/k scroll · [/] chapter · / search · n/N match · g top · ? help".to_string(),
         }
     } else {
         tui.status.clone()
@@ -495,6 +668,34 @@ fn draw_reader(frame: &mut Frame, area: Rect, tui: &mut TuiApp) {
     let book = tui.reader_book.clone();
     let Some(book) = book else { return };
 
+    let search_bar = if tui.search_mode || !tui.search_query.is_empty() {
+        let cursor = if tui.search_mode { "▏" } else { "" };
+        let summary = if tui.search_matches.is_empty() {
+            if tui.search_query.is_empty() {
+                String::new()
+            } else {
+                " (no matches)".to_string()
+            }
+        } else {
+            let cur = tui.search_index.map_or(0, |i| i + 1);
+            format!(" [{cur}/{}]", tui.search_matches.len())
+        };
+        Line::from(Span::styled(
+            format!(" /{query}{cursor}{summary}", query = tui.search_query),
+            Style::default().fg(Color::Yellow),
+        ))
+    } else {
+        Line::from("")
+    };
+
+    let reader_area = if search_bar.width() > 0 {
+        let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
+        frame.render_widget(Paragraph::new(search_bar), rows[1]);
+        rows[0]
+    } else {
+        area
+    };
+
     let title = format!(
         " {} — {} {}/{} ",
         book.title,
@@ -507,11 +708,94 @@ fn draw_reader(frame: &mut Frame, area: Rect, tui: &mut TuiApp) {
         tui.chapter_count.max(1),
     );
 
-    let paragraph = Paragraph::new(tui.chapter_text.as_str())
+    let active_match = tui.search_index.and_then(|idx| tui.search_matches.get(idx));
+    let chapter_lines: Vec<Line<'_>> = tui
+        .chapter_text
+        .lines()
+        .enumerate()
+        .map(|(line_idx, line)| {
+            let line_matches: Vec<(usize, &SearchMatch)> = tui
+                .search_matches
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.chapter == tui.chapter && m.line == line_idx)
+                .collect();
+            if line_matches.is_empty() {
+                return Line::raw(line);
+            }
+            let mut spans = Vec::new();
+            let mut cursor = 0usize;
+            for (_, m) in line_matches {
+                if m.byte_start > line.len() || m.byte_end > line.len() || m.byte_start < cursor {
+                    continue;
+                }
+                if m.byte_start > cursor {
+                    spans.push(Span::raw(&line[cursor..m.byte_start]));
+                }
+                let is_active = active_match == Some(m);
+                let style = if is_active {
+                    Style::default()
+                        .bg(Color::Cyan)
+                        .fg(Color::Black)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().bg(Color::Yellow).fg(Color::Black)
+                };
+                spans.push(Span::styled(&line[m.byte_start..m.byte_end], style));
+                cursor = m.byte_end;
+            }
+            if cursor < line.len() {
+                spans.push(Span::raw(&line[cursor..]));
+            }
+            Line::from(spans)
+        })
+        .collect();
+
+    let paragraph = Paragraph::new(chapter_lines)
         .block(Block::default().borders(Borders::ALL).title(title))
         .scroll((tui.scroll, 0))
         .wrap(ratatui::widgets::Wrap { trim: false });
-    frame.render_widget(paragraph, area);
+    frame.render_widget(paragraph, reader_area);
+}
+
+fn find_case_insensitive_matches(line: &str, query: &str) -> Vec<(usize, usize)> {
+    let query_chars: Vec<char> = query.chars().flat_map(|c| c.to_lowercase()).collect();
+    if query_chars.is_empty() || line.is_empty() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    let mut skip_until = 0usize;
+    for (byte_start, _) in line.char_indices() {
+        if byte_start < skip_until {
+            continue;
+        }
+        let tail = &line[byte_start..];
+        let mut qi = 0usize;
+        let mut matched_end = None;
+        for (rel_off, ch) in tail.char_indices() {
+            let mut lc = ch.to_lowercase();
+            let mut ok = true;
+            for c in lc.by_ref() {
+                if qi >= query_chars.len() || query_chars[qi] != c {
+                    ok = false;
+                    break;
+                }
+                qi += 1;
+            }
+            if !ok {
+                break;
+            }
+            if qi == query_chars.len() {
+                matched_end = Some(byte_start + rel_off + ch.len_utf8());
+                break;
+            }
+        }
+        if let Some(byte_end) = matched_end {
+            matches.push((byte_start, byte_end));
+            skip_until = byte_end;
+        }
+    }
+    matches
 }
 
 fn draw_help(frame: &mut Frame) {
@@ -527,8 +811,9 @@ fn draw_help(frame: &mut Frame) {
         "",
         "Reader",
         "  j/k ↑/↓   scroll (pgup/pgdn, g for top)",
+        "  /  n/N    search in book / next & previous match",
         "  [ / ]     previous / next chapter",
-        "  esc       back to the library",
+        "  esc       clear search or return to library",
         "",
         "  ?         toggle this help",
     ];
@@ -733,5 +1018,96 @@ mod tests {
             .unwrap();
         let tui = TuiApp::load(&ctx).unwrap();
         assert_eq!(tui.selected_book().map(|b| b.id.as_str()), Some("b1"));
+    }
+
+    #[test]
+    fn find_case_insensitive_matches_handles_ascii_and_unicode() {
+        let line = "Alpha beta ALPHA Café café β";
+        let hits = find_case_insensitive_matches(line, "alpha");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(&line[hits[0].0..hits[0].1], "Alpha");
+        assert_eq!(&line[hits[1].0..hits[1].1], "ALPHA");
+
+        let cafe_hits = find_case_insensitive_matches(line, "CAFÉ");
+        assert_eq!(cafe_hits.len(), 2);
+        assert_eq!(&line[cafe_hits[0].0..cafe_hits[0].1], "Café");
+        assert_eq!(&line[cafe_hits[1].0..cafe_hits[1].1], "café");
+
+        assert!(find_case_insensitive_matches(line, "").is_empty());
+    }
+
+    #[test]
+    fn reader_search_cycles_across_chapters_and_renders_highlights() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(dir.path()).unwrap();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::FileOptions::<()>::default();
+        for (name, data) in [
+            (
+                "META-INF/container.xml",
+                r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "book.opf",
+                r#"<package><manifest><item id="one" href="one.xhtml"></item><item id="two" href="two.xhtml"></item></manifest><spine><itemref idref="one"/><itemref idref="two"/></spine></package>"#,
+            ),
+            (
+                "one.xhtml",
+                "<html><body><p>Opening line</p><p>First lantern glow.</p></body></html>",
+            ),
+            (
+                "two.xhtml",
+                "<html><body><p>Second chapter line.</p><p>Another Lantern here.</p></body></html>",
+            ),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        std::fs::write(
+            ctx.store.materialized_book_path("b1").unwrap(),
+            zip.finish().unwrap().into_inner(),
+        )
+        .unwrap();
+        ctx.store
+            .with_connection(|conn| {
+                crate::database::sqlite_save_book_metadata_inner(
+                    conn,
+                    "b1",
+                    r#"{"id":"b1","title":"Lantern Book","author":"A","format":"epub"}"#,
+                )
+            })
+            .unwrap();
+
+        let mut tui = TuiApp::load(&ctx).unwrap();
+        tui.open_reader(&ctx);
+        tui.search_query = "lantern".into();
+        tui.run_reader_search(&ctx);
+
+        assert_eq!(tui.search_matches.len(), 2);
+        assert_eq!(tui.search_index, Some(0));
+        assert_eq!(tui.chapter, 0);
+        assert!(tui.status.contains("match 1/2"));
+
+        tui.next_match(&ctx);
+        assert_eq!(tui.search_index, Some(1));
+        assert_eq!(tui.chapter, 1);
+        assert!(tui.chapter_text.contains("Another Lantern here."));
+        assert!(tui.status.contains("match 2/2"));
+
+        // Wrapping back via prev_match
+        tui.prev_match(&ctx);
+        assert_eq!(tui.search_index, Some(0));
+        assert_eq!(tui.chapter, 0);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| draw_reader(frame, frame.area(), &mut tui))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(screen.contains("/lantern [1/2]"));
+        assert!(buffer.content.iter().any(|cell| cell.bg == Color::Cyan));
     }
 }

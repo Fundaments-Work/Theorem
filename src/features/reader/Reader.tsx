@@ -1026,6 +1026,25 @@ const BookReaderPage = memo(function BookReaderPage() {
         };
     }, [location?.cfi, isPdfFormat]);
 
+    useEffect(() => {
+        if (!isPdfFormat || !immersionMode || !isBookReady) return;
+        let cancelled = false;
+        const timer = setTimeout(() => {
+            void pdfReaderRef.current?.getVisiblePageTextForTts().then((data) => {
+                if (cancelled) return;
+                if (data?.text?.trim()) {
+                    setTtsData({ text: data.text, startWordId: data.startWordId });
+                } else {
+                    setTtsData(null);
+                }
+            });
+        }, 120);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [isPdfFormat, immersionMode, isBookReady, pdfCurrentPage]);
+
     const {
         readerUnmountedRef,
         neuralReady,
@@ -1042,6 +1061,7 @@ const BookReaderPage = memo(function BookReaderPage() {
     } = useReaderAudioAndTts({
         currentBookId,
         readerRef,
+        pdfReaderRef,
         isPdfFormat,
         ttsEnabled,
         immersionMode,
@@ -1968,7 +1988,7 @@ const BookReaderPage = memo(function BookReaderPage() {
                     onPresent={isPdfFormat ? startPresentation : undefined}
                     onPrint={isPdfFormat && !isTauriMobile() ? () => { void handlePrint(); } : undefined}
                     immersionMode={immersionMode}
-                    onToggleImmersion={!isPdfFormat && !isAudiobookFormat ? () => {
+                    onToggleImmersion={!isAudiobookFormat ? () => {
                         if (!ttsEnabled && immersionUsesTts(bookImmersionSource)) {
                             updateTtsSettings({ enabled: true });
                         }
@@ -2095,7 +2115,8 @@ const BookReaderPage = memo(function BookReaderPage() {
                     <button
                         onClick={() => togglePanel('toc')}
                         className={cn(
-                            "fixed bottom-6 z-[var(--z-sticky)]",
+                            "fixed z-[var(--z-sticky)]",
+                            immersionMode ? "bottom-20" : "bottom-6",
                             isMobileViewport ? "left-4" : "left-8",
                             "flex items-center justify-center w-11 h-11 transition-[transform,opacity] duration-150 ease-out",
                             "bg-[var(--color-surface)] text-[color:var(--color-text-primary)] border border-[var(--color-border)]",
@@ -2114,11 +2135,41 @@ const BookReaderPage = memo(function BookReaderPage() {
                         onHighlightColorChange={setPdfHighlightColor}
                         onPenColorChange={setPdfBrushColor}
                         className={cn(
-                            "bottom-6 transition-[transform,opacity] duration-150 ease-out",
+                            immersionMode ? "bottom-20" : "bottom-6",
+                            "transition-[transform,opacity] duration-150 ease-out",
                             isMobileViewport ? "right-4" : "right-8",
                             (shouldShowReaderChrome || pdfAnnotationMode !== 'none') ? "translate-y-0 opacity-100" : "translate-y-20 opacity-0 pointer-events-none"
                         )}
                     />
+                    {immersionMode && !audioTrack && !mediaOverlay && (
+                        <ReaderNavbar
+                            location={null}
+                            toc={effectiveToc}
+                            sectionFractions={sectionFractions}
+                            onSeek={(fraction) => {
+                                const page = Math.max(1, Math.min(pdfTotalPages, Math.round(fraction * pdfTotalPages) || 1));
+                                pdfReaderRef.current?.goToPage(page);
+                            }}
+                            totalPages={pdfTotalPages}
+                            onToggleToc={() => togglePanel('toc')}
+                            immersionMode
+                            ttsState={ttsState}
+                            onTtsPlay={handleTtsPlay}
+                            onTtsPause={handleTtsPause}
+                            onTtsStop={handleTtsStop}
+                            neuralReady={neuralReady}
+                            showNeuralInstall={showNeuralInstall}
+                            ttsVoice={settings.tts.voice}
+                            ttsSpeed={settings.tts.speed}
+                            onTtsVoiceChange={handleTtsVoiceChange}
+                            onTtsSpeedChange={handleTtsSpeedChange}
+                            onOpenNeuralSettings={handleOpenNeuralSettings}
+                            className={cn(
+                                "fixed bottom-0 left-0 right-0 z-[var(--z-reader-bar)] transition-transform duration-150 ease-out",
+                                shouldShowReaderChrome ? "translate-y-0" : "translate-y-full pointer-events-none",
+                            )}
+                        />
+                    )}
                 </>
             )}
 
