@@ -538,7 +538,10 @@ fn draw(frame: &mut Frame, tui: &mut TuiApp, _app: &Ctx) {
     let status = if tui.status.is_empty() {
         match tui.view {
             View::Library => "q quit · enter read · o open in GUI · / filter · ? help".to_string(),
-            View::Reader => "esc back · j/k scroll · [/] chapter · / search · n/N match · g top · ? help".to_string(),
+            View::Reader => {
+                "esc back · j/k scroll · [/] chapter · / search · n/N match · g top · ? help"
+                    .to_string()
+            }
         }
     } else {
         tui.status.clone()

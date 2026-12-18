@@ -99,9 +99,8 @@ fn client() -> Result<&'static Client, OpdsError> {
 }
 
 fn check_url(url: &str) -> Result<reqwest::Url, OpdsError> {
-    let parsed = crate::http::validate_http_url(url).map_err(|message| OpdsError::InvalidUrl {
-        message,
-    })?;
+    let parsed =
+        crate::http::validate_http_url(url).map_err(|message| OpdsError::InvalidUrl { message })?;
     Ok(parsed)
 }
 
@@ -664,7 +663,9 @@ pub async fn opds_cleanup_download(path: String) -> Result<(), OpdsError> {
         });
     }
     let in_tmp = std::env::temp_dir().join("theorem-opds");
-    let canon_tmp = tokio::fs::canonicalize(&in_tmp).await.unwrap_or(in_tmp.clone());
+    let canon_tmp = tokio::fs::canonicalize(&in_tmp)
+        .await
+        .unwrap_or(in_tmp.clone());
     if !p.starts_with(&in_tmp) && !p.starts_with(&canon_tmp) {
         return Err(OpdsError::Io {
             message: "Refusing to delete a path outside the download folder.".into(),

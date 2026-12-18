@@ -81,15 +81,12 @@ fn run_dict_import(output: &Output, ctx: &Ctx, format: Option<&str>, path: &Path
 
 fn find_mdx_in_dir(dir: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
-    entries
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("mdx"))
-        })
+    entries.flatten().map(|e| e.path()).find(|p| {
+        p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("mdx"))
+    })
 }
 
 fn import_mdict_path(ctx: &Ctx, path: &Path) -> Result<serde_json::Value, String> {
@@ -125,8 +122,8 @@ fn import_stardict_path(ctx: &Ctx, path: &Path) -> Result<serde_json::Value, Str
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
     {
-        let zip_bytes = std::fs::read(path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let zip_bytes =
+            std::fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         crate::dictionary_net::extract_stardict_parts_from_zip(&zip_bytes)?
     } else {
         let dir = if path.is_dir() {
@@ -196,8 +193,8 @@ fn import_stardict_path(ctx: &Ctx, path: &Path) -> Result<serde_json::Value, Str
 type StardictParts = (Vec<u8>, Vec<u8>, Vec<u8>, Option<Vec<u8>>);
 
 fn read_stardict_parts_from_dir(dir: &Path) -> Result<StardictParts, String> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
     let mut ifo = None;
     let mut idx = None;
     let mut dict_dz = None;

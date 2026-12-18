@@ -444,7 +444,9 @@ fn run(command: Command, output: &Output, data_dir: &std::path::Path) -> i32 {
                     term: None,
                     ..
                 } => {
-                    eprintln!("error: provide a term to look up, or run `theorem dict import <path>`");
+                    eprintln!(
+                        "error: provide a term to look up, or run `theorem dict import <path>`"
+                    );
                     2
                 }
                 Command::Extract { url } => run_extract(output, &url),
