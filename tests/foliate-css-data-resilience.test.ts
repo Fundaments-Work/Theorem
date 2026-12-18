@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import "../src/features/reader/foliate-js-runtime/paginator.js";
 
 describe("Foliate CSS data event resilience (data.replace TypeError fix)", () => {
@@ -207,18 +207,23 @@ describe("Foliate CSS data event resilience (data.replace TypeError fix)", () =>
             sha1: async () => "",
         });
 
-        await epub.init();
-        paginator.open(epub);
+        let n = 0;
+        const createObjectUrlSpy = vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:jsdom-test-${++n}`);
+        try {
+            await epub.init();
+            paginator.open(epub);
 
-        expect(epub.sections).toHaveLength(1);
-        // Previously, loading section 0 failed with:
-        // TypeError: data.replace is not a function
-        // Error: Failed to load section 0
-        const sectionUrl = await epub.sections[0].load();
-        expect(typeof sectionUrl).toBe("string");
-        expect(sectionUrl.startsWith("blob:")).toBe(true);
-
-        paginator.destroy?.();
+            expect(epub.sections).toHaveLength(1);
+            // Previously, loading section 0 failed with:
+            // TypeError: data.replace is not a function
+            // Error: Failed to load section 0
+            const sectionUrl = await epub.sections[0].load();
+            expect(typeof sectionUrl).toBe("string");
+            expect(sectionUrl.startsWith("blob:")).toBe(true);
+        } finally {
+            createObjectUrlSpy.mockRestore();
+            paginator.destroy?.();
+        }
     });
 
     it("safely handles load events when detail.doc is missing or undefined", () => {
