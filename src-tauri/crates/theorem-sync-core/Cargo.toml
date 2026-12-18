@@ -11,7 +11,7 @@ tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time"] }
 sha2 = "0.11"
 
 # QR code generation + encoding utilities
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 hex = "0.4"
 
 # Timestamp formatting (replaces manual ISO 8601 calendar math)
