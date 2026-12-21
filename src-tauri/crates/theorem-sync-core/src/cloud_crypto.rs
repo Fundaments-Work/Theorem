@@ -71,9 +71,7 @@ pub fn generate_dek() -> Zeroizing<[u8; 32]> {
 }
 
 pub fn generate_salt() -> [u8; 16] {
-    let mut salt = [0_u8; 16];
-    rand::rng().fill_bytes(&mut salt);
-    salt
+    rand::random()
 }
 
 pub fn dek_to_recovery_words(dek: &[u8; 32]) -> Result<String, CloudCryptoError> {
@@ -132,25 +130,25 @@ pub fn derive_kek(
 
 pub fn derive_subkeys(dek: &[u8; 32]) -> Result<CloudSubkeys, CloudCryptoError> {
     let hk = Hkdf::<Sha256>::new(None, dek);
-    let mut batch_key = [0_u8; 32];
-    let mut blob_key = [0_u8; 32];
-    let mut index_key = [0_u8; 32];
-    let mut key_check_key = [0_u8; 32];
+    let mut batch_key = Zeroizing::<[u8; 32]>::default();
+    let mut blob_key = Zeroizing::<[u8; 32]>::default();
+    let mut index_key = Zeroizing::<[u8; 32]>::default();
+    let mut key_check_key = Zeroizing::<[u8; 32]>::default();
 
-    hk.expand(b"theorem-cloud-batch-v1", &mut batch_key)
+    hk.expand(b"theorem-cloud-batch-v1", &mut *batch_key)
         .map_err(|_| CloudCryptoError::InvalidKeyMaterial("hkdf batch_key".into()))?;
-    hk.expand(b"theorem-cloud-blob-v1", &mut blob_key)
+    hk.expand(b"theorem-cloud-blob-v1", &mut *blob_key)
         .map_err(|_| CloudCryptoError::InvalidKeyMaterial("hkdf blob_key".into()))?;
-    hk.expand(b"theorem-cloud-index-v1", &mut index_key)
+    hk.expand(b"theorem-cloud-index-v1", &mut *index_key)
         .map_err(|_| CloudCryptoError::InvalidKeyMaterial("hkdf index_key".into()))?;
-    hk.expand(b"theorem-keycheck-v1", &mut key_check_key)
+    hk.expand(b"theorem-keycheck-v1", &mut *key_check_key)
         .map_err(|_| CloudCryptoError::InvalidKeyMaterial("hkdf key_check_key".into()))?;
 
     Ok(CloudSubkeys {
-        batch_key,
-        blob_key,
-        index_key,
-        key_check_key,
+        batch_key: *batch_key,
+        blob_key: *blob_key,
+        index_key: *index_key,
+        key_check_key: *key_check_key,
     })
 }
 
@@ -302,8 +300,7 @@ pub fn decrypt_blob_chunk(
 
 fn aead_encrypt(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CloudCryptoError> {
     let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
-    let mut nonce_bytes = [0_u8; 12];
-    rand::rng().fill_bytes(&mut nonce_bytes);
+    let nonce_bytes: [u8; 12] = rand::random();
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ct = cipher
         .encrypt(
@@ -375,5 +372,49 @@ mod tests {
 
         assert!(decrypt_blob_chunk(&sub.blob_key, "u_1", 1, &hmac_tag, 1, false, &c0).is_err());
         assert!(decrypt_blob_chunk(&sub.blob_key, "u_1", 1, &hmac_tag, 0, true, &c0).is_err());
+    }
+
+    #[test]
+    fn random_salts_and_nonces_are_fresh_and_nonzero() {
+        let s1 = generate_salt();
+        let s2 = generate_salt();
+        assert_ne!(s1, [0_u8; 16]);
+        assert_ne!(s2, [0_u8; 16]);
+        assert_ne!(s1, s2);
+
+        let dek = generate_dek();
+        let sub = derive_subkeys(&dek).unwrap();
+        let c1 = encrypt_delta_payload(&sub.batch_key, "u_1", 1, "d_1", b"same").unwrap();
+        let c2 = encrypt_delta_payload(&sub.batch_key, "u_1", 1, "d_1", b"same").unwrap();
+        assert_ne!(&c1[..12], [0_u8; 12].as_slice());
+        assert_ne!(&c2[..12], [0_u8; 12].as_slice());
+        assert_ne!(&c1[..12], &c2[..12]);
+        assert_eq!(
+            decrypt_delta_payload(&sub.batch_key, "u_1", 1, "d_1", &c1).unwrap(),
+            b"same"
+        );
+        assert_eq!(
+            decrypt_delta_payload(&sub.batch_key, "u_1", 1, "d_1", &c2).unwrap(),
+            b"same"
+        );
+    }
+
+    #[test]
+    fn derive_subkeys_is_deterministic_and_domain_separated() {
+        let dek = generate_dek();
+        let a = derive_subkeys(&dek).unwrap();
+        let b = derive_subkeys(&dek).unwrap();
+        assert_eq!(a.batch_key, b.batch_key);
+        assert_eq!(a.blob_key, b.blob_key);
+        assert_eq!(a.index_key, b.index_key);
+        assert_eq!(a.key_check_key, b.key_check_key);
+
+        let keys = [a.batch_key, a.blob_key, a.index_key, a.key_check_key];
+        for (i, k) in keys.iter().enumerate() {
+            assert_ne!(*k, [0_u8; 32]);
+            for other in &keys[i + 1..] {
+                assert_ne!(k, other);
+            }
+        }
     }
 }
