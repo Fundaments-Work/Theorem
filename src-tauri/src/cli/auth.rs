@@ -104,12 +104,7 @@ fn auth_status(output: &Output, ctx: &Ctx) -> i32 {
             if output.json {
                 output.print_json(&status)
             } else if status.signed_in {
-                println!(
-                    "  {}: {} ({})",
-                    output.dim("account"),
-                    output.bold(status.email.as_deref().unwrap_or("signed in")),
-                    output.dim(status.uid.as_deref().unwrap_or("?"))
-                );
+                println!("  {}: {}", output.dim("account"), output.green("signed in"));
                 println!(
                     "  {}: {} (epoch {})",
                     output.dim("sync key"),
@@ -196,7 +191,7 @@ fn auth_login(output: &Output, ctx: &Ctx, name: Option<String>, no_wait: bool) -
                         "deviceId": creds.device_id,
                     }));
                 }
-                println!("{} ({})", output.green("signed in"), output.dim(&creds.uid));
+                println!("{}", output.green("signed in"));
                 return 0;
             }
             Ok(Ok(None)) => continue,
