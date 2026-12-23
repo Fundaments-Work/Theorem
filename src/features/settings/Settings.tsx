@@ -1495,13 +1495,14 @@ export const SettingsPage = memo(function SettingsPage() {
                                          ) : null}
                                      </div>
                                      {!updateInfo.prerelease ? (
-                                         <Button
+                                         <button
+                                             type="button"
                                              onClick={handleInstallUpdate}
                                              className={HELP_ACTION_CLASS}
                                          >
                                              <Download className="w-4 h-4" />
                                              <span>Install Update & Restart</span>
-                                         </Button>
+                                         </button>
                                      ) : null}
                                      {updateInfo.prerelease && updateInfo.url ? (
                                          <a
@@ -1520,14 +1521,15 @@ export const SettingsPage = memo(function SettingsPage() {
                                      ) : null}
                                  </div>
                              ) : (
-                                 <Button
+                                 <button
+                                     type="button"
                                      onClick={handleCheckForUpdates}
                                      disabled={updateChecking}
                                      className={HELP_ACTION_CLASS}
                                  >
                                      <RefreshCw className={updateChecking ? "w-4 h-4 animate-spin" : "w-4 h-4"} />
                                      <span>{updateChecking ? "Checking..." : "Check for Updates"}</span>
-                                 </Button>
+                                 </button>
                              ))}
                             {!isFlatpak && <a
                                 href="https://github.com/fundaments-work/theorem/releases"
