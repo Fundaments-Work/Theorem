@@ -1,6 +1,6 @@
 
-import { useState, useEffect, memo } from "react";
-import type { KeyboardEvent } from "react";
+import { useState, useEffect, memo, useRef } from "react";
+import type { KeyboardEvent, FormEvent } from "react";
 import {
     Minus,
     Maximize2,
@@ -9,9 +9,11 @@ import {
     BarChart3,
     RefreshCw,
     Settings,
+    Lock,
 } from "lucide-react";
 import { cn } from "../core/lib/utils";
 import { isMobile, isTauri } from "../core/lib/env";
+import { CLOUD_PORTAL_ACCOUNT_URL } from "../core/lib/distribution";
 import { useUIStore } from "../core/store";
 import { getPairedDevices } from "../core/lib/device-sync";
 import { getSearchPlaceholder, hasSearchDomain, resolveSearchDomain } from "../core/lib/search/domain";
@@ -19,6 +21,12 @@ import { TheoremLogo } from "./TheoremLogo";
 import { MomoIcon } from "../ui/MomoIcon";
 import { useSupportPrompt } from "../core/lib/support-prompt";
 import { openDeviceSyncSettings } from "../core/lib/settings-navigation";
+import {
+    notifyWebCloudUpdated,
+    WEB_CLOUD_UPDATED_EVENT,
+} from "../features/library/components/WebCloudSyncBanner";
+import type { WebAccountStatus } from "../core/lib/web-cloud-sync";
+import { toast } from "sonner";
 
 interface AppTitlebarProps {
     title: string;
@@ -50,6 +58,12 @@ export const AppTitlebar = memo(function AppTitlebar({
     const isMobileRuntime = isMobile();
     const { isEligible: showSupport, openSupport: handleSupportClick } = useSupportPrompt();
     const [lastSyncedLabel, setLastSyncedLabel] = useState("");
+    const [webStatus, setWebStatus] = useState<WebAccountStatus | null>(null);
+    const [webUnlockOpen, setWebUnlockOpen] = useState(false);
+    const [webUnlockMode, setWebUnlockMode] = useState<"passphrase" | "recovery">("passphrase");
+    const [webSecret, setWebSecret] = useState("");
+    const [webUnlockError, setWebUnlockError] = useState<string | null>(null);
+    const webPopoverRef = useRef<HTMLDivElement | null>(null);
     const showDesktopWindowControls = isTauriRuntime && !isMobileRuntime;
     const searchDomain = resolveSearchDomain({
         placement: "appTitlebar",
@@ -92,6 +106,42 @@ export const AppTitlebar = memo(function AppTitlebar({
             if (resizeTimer) clearTimeout(resizeTimer);
         };
     }, [showDesktopWindowControls]);
+
+    useEffect(() => {
+        if (isTauriRuntime) return;
+        let cancelled = false;
+        const refreshWebStatus = async () => {
+            try {
+                const { webFetchAccountStatus } = await import("../core/lib/web-cloud-sync");
+                const next = await webFetchAccountStatus();
+                if (cancelled) return;
+                setWebStatus(next);
+                if (next.signedIn && next.keyUnlocked && next.lastCloudSyncAt) {
+                    setDeviceSyncStatus("synced", undefined, next.lastCloudSyncAt);
+                }
+            } catch {
+                // Ignore transient status failures.
+            }
+        };
+        void refreshWebStatus();
+        const onUpdated = () => void refreshWebStatus();
+        window.addEventListener(WEB_CLOUD_UPDATED_EVENT, onUpdated);
+        return () => {
+            cancelled = true;
+            window.removeEventListener(WEB_CLOUD_UPDATED_EVENT, onUpdated);
+        };
+    }, [isTauriRuntime, setDeviceSyncStatus]);
+
+    useEffect(() => {
+        if (!webUnlockOpen) return;
+        const onDocClick = (e: MouseEvent) => {
+            if (webPopoverRef.current && !webPopoverRef.current.contains(e.target as Node)) {
+                setWebUnlockOpen(false);
+            }
+        };
+        document.addEventListener("mousedown", onDocClick);
+        return () => document.removeEventListener("mousedown", onDocClick);
+    }, [webUnlockOpen]);
 
     useEffect(() => {
         setIsMobileSearchOpen(false);
@@ -206,22 +256,34 @@ export const AppTitlebar = memo(function AppTitlebar({
         }
 
         // Web (`read.fundaments.work`): run Cloud Sync directly if signed in & unlocked,
-        // otherwise open Settings -> Cloud Sync.
+        // open inline unlock popover if locked, or open Cloud Sync settings.
         if (!isTauriRuntime) {
             setIsQuickSyncing(true);
             setDeviceSyncStatus("syncing", "Syncing Cloud library...");
             try {
                 const { webFetchAccountStatus, webCloudSyncNow } = await import("../core/lib/web-cloud-sync");
                 const status = await webFetchAccountStatus();
-                if (!status.signedIn || !status.keyUnlocked) {
+                setWebStatus(status);
+                if (!status.signedIn) {
                     setDeviceSyncStatus("idle");
-                    openDeviceSyncSettings();
+                    const returnNext = encodeURIComponent(`${window.location.origin}/`);
+                    window.location.assign(`${CLOUD_PORTAL_ACCOUNT_URL}?next=${returnNext}`);
+                    return;
+                }
+                if (!status.keyUnlocked) {
+                    setDeviceSyncStatus("idle");
+                    if ((status.keyEpoch ?? 0) === 0) {
+                        openDeviceSyncSettings();
+                    } else {
+                        setWebUnlockOpen((prev) => !prev);
+                    }
                     return;
                 }
                 await webCloudSyncNow();
                 setDeviceSyncStatus("synced", undefined, new Date().toISOString());
+                notifyWebCloudUpdated();
             } catch (error: unknown) {
-                const message = error instanceof Error ? error.message : String(error);
+                const message = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
                 setDeviceSyncStatus("error", message);
             } finally {
                 setIsQuickSyncing(false);
@@ -367,7 +429,35 @@ export const AppTitlebar = memo(function AppTitlebar({
                         </button>
                     )}
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="relative flex items-center gap-1.5" ref={webPopoverRef}>
+                        {!isTauriRuntime && webStatus && !webStatus.signedIn && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const returnNext = encodeURIComponent(`${window.location.origin}/`);
+                                    window.location.assign(`${CLOUD_PORTAL_ACCOUNT_URL}?next=${returnNext}`);
+                                }}
+                                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border border-[var(--color-border)] text-[color:var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)] transition-colors"
+                            >
+                                Sign in
+                            </button>
+                        )}
+                        {!isTauriRuntime && webStatus?.signedIn && !webStatus.keyUnlocked && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if ((webStatus.keyEpoch ?? 0) === 0) {
+                                        openDeviceSyncSettings();
+                                    } else {
+                                        setWebUnlockOpen((v) => !v);
+                                    }
+                                }}
+                                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border border-[var(--color-border)] text-[color:var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)] transition-colors"
+                            >
+                                <Lock className="w-3 h-3" />
+                                <span>{(webStatus.keyEpoch ?? 0) === 0 ? "Set passphrase" : "Unlock sync"}</span>
+                            </button>
+                        )}
                         {lastSyncedLabel && (
                             <span className="hidden lg:block text-xs text-[color:var(--color-text-muted)] whitespace-nowrap">
                                 {lastSyncedLabel}
@@ -419,6 +509,86 @@ export const AppTitlebar = memo(function AppTitlebar({
                                 : deviceSyncStatus === "error" ? "Sync failed"
                                 : ""}
                         </span>
+                        {webUnlockOpen && !isTauriRuntime && (
+                            <form
+                                onSubmit={async (e: FormEvent) => {
+                                    e.preventDefault();
+                                    if (!webSecret.trim()) return;
+                                    setIsQuickSyncing(true);
+                                    setWebUnlockError(null);
+                                    setDeviceSyncStatus("syncing", "Unlocking Cloud Sync...");
+                                    try {
+                                        const { webCloudKeyUnlock, webCloudSyncNow } = await import("../core/lib/web-cloud-sync");
+                                        if (webUnlockMode === "passphrase") {
+                                            await webCloudKeyUnlock(webSecret, undefined);
+                                        } else {
+                                            await webCloudKeyUnlock(undefined, webSecret);
+                                        }
+                                        setWebSecret("");
+                                        const report = await webCloudSyncNow();
+                                        setWebUnlockOpen(false);
+                                        setDeviceSyncStatus("synced", undefined, new Date().toISOString());
+                                        notifyWebCloudUpdated();
+                                        toast.success(
+                                            report.mergedEntries > 0
+                                                ? `Synced ${report.mergedEntries} item(s)`
+                                                : "Library unlocked and up to date",
+                                        );
+                                    } catch (err) {
+                                        const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+                                        setWebUnlockError(msg);
+                                        setDeviceSyncStatus("error", msg);
+                                    } finally {
+                                        setIsQuickSyncing(false);
+                                    }
+                                }}
+                                className="absolute right-0 top-full mt-2 w-72 border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-lg z-50 space-y-2.5 text-xs"
+                            >
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[color:var(--color-text-primary)]">Unlock Cloud Sync</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setWebUnlockMode((m) => (m === "passphrase" ? "recovery" : "passphrase"));
+                                            setWebSecret("");
+                                            setWebUnlockError(null);
+                                        }}
+                                        className="text-[11px] text-[color:var(--color-accent)] hover:underline"
+                                    >
+                                        {webUnlockMode === "passphrase" ? "Recovery key" : "Passphrase"}
+                                    </button>
+                                </div>
+                                <input
+                                    type={webUnlockMode === "passphrase" ? "password" : "text"}
+                                    value={webSecret}
+                                    onChange={(e) => setWebSecret(e.target.value)}
+                                    placeholder={webUnlockMode === "passphrase" ? "Sync passphrase" : "24 recovery words"}
+                                    autoFocus
+                                    className="w-full h-8 px-2.5 border border-[var(--color-border)] bg-[var(--color-background)] text-[color:var(--color-text-primary)] text-xs focus:outline-none focus:border-[var(--color-accent)]"
+                                    disabled={isQuickSyncing}
+                                />
+                                {webUnlockError && <p className="text-[color:var(--color-error)]">{webUnlockError}</p>}
+                                <div className="flex items-center justify-between gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setWebUnlockOpen(false);
+                                            openDeviceSyncSettings();
+                                        }}
+                                        className="text-[11px] text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
+                                    >
+                                        Settings
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={isQuickSyncing || !webSecret.trim()}
+                                        className="px-3 py-1 text-xs border border-[var(--color-accent)] text-[color:var(--color-accent)] hover:bg-[color-mix(in_srgb,var(--color-accent)_12%,transparent)] disabled:opacity-50"
+                                    >
+                                        {isQuickSyncing ? "Unlocking…" : "Unlock"}
+                                    </button>
+                                </div>
+                            </form>
+                        )}
                     </div>
 
                     {/* Phones: Statistics and Settings sit here, the bottom bar holds the five

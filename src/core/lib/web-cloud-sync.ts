@@ -501,13 +501,28 @@ async function runWebCloudSyncNow(): Promise<CloudSyncReport> {
             throw new Error(`Download delta seq ${delta.seq} failed (HTTP ${dlRes.status})`);
         }
         const ct = new Uint8Array(await dlRes.arrayBuffer());
-        const compressed = wasm_cloud_decrypt_delta(
-            dekSession.dekB64,
-            uid,
-            currentEpoch,
-            delta.deviceId,
-            ct,
-        );
+        let compressed: Uint8Array;
+        try {
+            compressed = wasm_cloud_decrypt_delta(
+                dekSession.dekB64,
+                uid,
+                currentEpoch,
+                delta.deviceId,
+                ct,
+            );
+        } catch (err) {
+            if (delta.deviceId === "web") {
+                compressed = wasm_cloud_decrypt_delta(
+                    dekSession.dekB64,
+                    uid,
+                    currentEpoch,
+                    "portal",
+                    ct,
+                );
+            } else {
+                throw err;
+            }
+        }
         const plainBytes = decompressZstd(compressed);
         const envelope = JSON.parse(decoder.decode(plainBytes)) as DeltaEnvelopePayload;
 

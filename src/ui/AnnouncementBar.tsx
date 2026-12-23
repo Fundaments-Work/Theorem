@@ -123,12 +123,11 @@ export function AnnouncementBar({ className, announcement: overrideAnnouncement,
     const severityStyles = () => {
         switch (active.severity) {
             case "critical":
-                return "bg-[color-mix(in_srgb,var(--color-error)_8%,var(--color-surface))] border-[color-mix(in_srgb,var(--color-error)_25%,var(--color-border))] border-l-[3px] border-l-[var(--color-error)] text-[color:var(--color-text-primary)]";
+                return "bg-[color-mix(in_srgb,var(--color-error)_6%,var(--color-surface))] border-[color-mix(in_srgb,var(--color-error)_28%,var(--color-border))] text-[color:var(--color-text-primary)]";
             case "warning":
-                return "bg-[color-mix(in_srgb,var(--color-accent)_7%,var(--color-surface))] border-[color-mix(in_srgb,var(--color-accent)_25%,var(--color-border))] border-l-[3px] border-l-[var(--color-accent)] text-[color:var(--color-text-primary)]";
             case "info":
             default:
-                return "bg-[color-mix(in_srgb,var(--color-surface-variant)_50%,var(--color-surface))] border-[var(--color-border)] border-l-[3px] border-l-[var(--color-accent)] text-[color:var(--color-text-primary)]";
+                return "bg-[var(--color-surface)] border-[var(--color-border)] text-[color:var(--color-text-primary)]";
         }
     };
 
@@ -176,7 +175,7 @@ export function AnnouncementBar({ className, announcement: overrideAnnouncement,
                 className
             )}
         >
-            <div className="max-w-[var(--layout-content-max-width)] mx-auto px-4 sm:px-6 lg:px-8 py-3">
+            <div className="max-w-[var(--layout-content-max-width)] mx-auto px-4 sm:px-6 lg:px-8 py-2">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div className="flex items-start gap-2.5 min-w-0 flex-1 pr-8 sm:pr-0">
                         <div className="pt-0.5 shrink-0">
