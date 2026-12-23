@@ -1,6 +1,7 @@
 import { WeeklyReadingGoal } from "./WeeklyReadingGoal";
 import { useRef, useState, useEffect, memo, lazy, Suspense, type ChangeEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import { Button, PageHeader, Select, TextInput } from "../../ui";
 import { cn, formatFileSize } from "../../core/lib/utils";
 import { isMobile, isTauri, isTauriDesktop, isTauriMobile } from "../../core/lib/env";
@@ -195,7 +196,9 @@ const StorageTab = memo(function StorageTab({ onClearData }: { onClearData: () =
     const books = useLibraryStore((s) => s.books);
     const annotations = useLibraryStore((s) => s.annotations);
     const installedDictionaries = useVocabularyStore((s) => s.installedDictionaries);
+    const clearCachedArticles = useRssStore((s) => s.clearCachedArticles);
     const [rssStats, setRssStats] = useState<{ articleCount: number; totalSize: number }>({ articleCount: 0, totalSize: 0 });
+    const [confirmClearRss, setConfirmClearRss] = useState(false);
 
     useEffect(() => {
         getRssStorageStats().then(setRssStats);
@@ -247,7 +250,7 @@ const StorageTab = memo(function StorageTab({ onClearData }: { onClearData: () =
                         </div>
                     </div>
 
-                    <div className="flex items-center justify-between p-4 bg-[var(--color-surface-muted)]">
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-[var(--color-surface-muted)]">
                         <div className="flex items-center gap-3">
                             <Newspaper className="w-5 h-5 text-[color:var(--color-text-muted)]" />
                             <div>
@@ -257,9 +260,44 @@ const StorageTab = memo(function StorageTab({ onClearData }: { onClearData: () =
                                 </p>
                             </div>
                         </div>
-                        <span className="text-sm text-[color:var(--color-text-primary)]">
-                            {formatFileSize(rssStats.totalSize)}
-                        </span>
+                        <div className="flex items-center gap-3">
+                            <span className="text-sm text-[color:var(--color-text-primary)]">
+                                {formatFileSize(rssStats.totalSize)}
+                            </span>
+                            {rssStats.articleCount > 0 && (
+                                confirmClearRss ? (
+                                    <div className="flex items-center gap-1.5">
+                                        <Button
+                                            variant="danger"
+                                            onClick={() => {
+                                                const removed = clearCachedArticles({ includeSavedAndFavorites: true });
+                                                setConfirmClearRss(false);
+                                                void getRssStorageStats().then(setRssStats);
+                                                toast.success(`Cleared ${removed} cached ${removed === 1 ? "article" : "articles"}`);
+                                            }}
+                                            className="min-h-9 px-2.5 text-xs"
+                                        >
+                                            Confirm
+                                        </Button>
+                                        <Button
+                                            variant="ghost"
+                                            onClick={() => setConfirmClearRss(false)}
+                                            className="min-h-9 px-2.5 text-xs"
+                                        >
+                                            Cancel
+                                        </Button>
+                                    </div>
+                                ) : (
+                                    <Button
+                                        variant="ghost"
+                                        onClick={() => setConfirmClearRss(true)}
+                                        className="min-h-9 px-2.5 text-xs"
+                                    >
+                                        Clear Cache
+                                    </Button>
+                                )
+                            )}
+                        </div>
                     </div>
 
                     <div className="flex items-center justify-between p-4 bg-[var(--color-surface-muted)]">
