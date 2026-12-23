@@ -269,10 +269,12 @@ const StorageTab = memo(function StorageTab({ onClearData }: { onClearData: () =
                                     <div className="flex items-center gap-1.5">
                                         <Button
                                             variant="danger"
-                                            onClick={() => {
-                                                const removed = clearCachedArticles({ includeSavedAndFavorites: true });
+                                            onClick={async () => {
                                                 setConfirmClearRss(false);
-                                                void getRssStorageStats().then(setRssStats);
+                                                setRssStats({ articleCount: 0, totalSize: 0 });
+                                                const removed = await clearCachedArticles({ includeSavedAndFavorites: true });
+                                                const refreshed = await getRssStorageStats();
+                                                setRssStats(refreshed);
                                                 toast.success(`Cleared ${removed} cached ${removed === 1 ? "article" : "articles"}`);
                                             }}
                                             className="min-h-9 px-2.5 text-xs"

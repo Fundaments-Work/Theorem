@@ -275,7 +275,7 @@ interface RssStore {
     addFeed: (url: string) => Promise<RssFeed | null>;
     removeFeed: (feedId: string) => void;
     deleteArticle: (articleId: string) => void;
-    clearCachedArticles: (options?: { includeSavedAndFavorites?: boolean; feedId?: string }) => number;
+    clearCachedArticles: (options?: { includeSavedAndFavorites?: boolean; feedId?: string }) => Promise<number>;
     restoreArticle: (article: RssArticle) => void;
     refreshFeed: (feedId: string) => Promise<void>;
     refreshAll: () => Promise<void>;
@@ -398,7 +398,7 @@ export const useRssStore = create<RssStore>()(
                 scheduleMutationSync();
             },
 
-            clearCachedArticles: (options) => {
+            clearCachedArticles: async (options) => {
                 const includeSavedAndFavorites = options?.includeSavedAndFavorites ?? false;
                 const feedId = options?.feedId;
                 const current = get().articles;
@@ -419,14 +419,6 @@ export const useRssStore = create<RssStore>()(
                             : state.currentArticle,
                 }));
 
-                if (isTauri()) {
-                    void persistRss("clear cached articles", async ({ sqliteDeleteRssArticle }) => {
-                        for (const a of toRemove) {
-                            await sqliteDeleteRssArticle(a.id);
-                        }
-                    });
-                }
-
                 useLibraryStore.setState((state) => {
                     const existingIds = new Set(
                         state.deletionTombstones
@@ -445,6 +437,15 @@ export const useRssStore = create<RssStore>()(
                         : state;
                 });
                 scheduleMutationSync();
+
+                if (isTauri()) {
+                    await persistRss("clear cached articles", async ({ sqliteDeleteRssArticle }) => {
+                        for (const a of toRemove) {
+                            await sqliteDeleteRssArticle(a.id);
+                        }
+                    });
+                }
+
                 return toRemove.length;
             },
 

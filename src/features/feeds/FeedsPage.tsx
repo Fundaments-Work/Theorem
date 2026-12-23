@@ -1050,12 +1050,12 @@ export function FeedsPage() {
                                 <div className="flex items-center gap-1">
                                     <Button
                                         variant="danger"
-                                        onClick={() => {
-                                            const removed = clearCachedArticles({
+                                        onClick={async () => {
+                                            setConfirmClearArticles(false);
+                                            const removed = await clearCachedArticles({
                                                 feedId: selectedFeed?.id,
                                                 includeSavedAndFavorites: false,
                                             });
-                                            setConfirmClearArticles(false);
                                             if (removed > 0) {
                                                 toast.success(`Cleared ${removed} cached ${removed === 1 ? "article" : "articles"}`);
                                             } else {
