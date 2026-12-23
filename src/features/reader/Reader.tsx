@@ -226,7 +226,11 @@ const BookReaderPage = memo(function BookReaderPage() {
     useEffect(() => { immersionModeRef.current = immersionMode; }, [immersionMode]);
 
     useEffect(() => {
-        if (!immersionMode) return;
+        if (!immersionMode) {
+            immersionPlayer.stop();
+            setTtsState("idle");
+            return;
+        }
         const data = readerRef.current?.getVisibleTextForTts?.();
         if (data?.text) setTtsData(data);
     }, [immersionMode]);
@@ -2143,7 +2147,18 @@ const BookReaderPage = memo(function BookReaderPage() {
                     />
                     {immersionMode && !audioTrack && !mediaOverlay && (
                         <ReaderNavbar
-                            location={null}
+                            location={
+                                pdfTotalPages > 0
+                                    ? {
+                                        cfi: `pdf:${pdfCurrentPage}`,
+                                        percentage: pdfCurrentPage / pdfTotalPages,
+                                        pageInfo: {
+                                            currentPage: pdfCurrentPage,
+                                            totalPages: pdfTotalPages,
+                                        },
+                                    }
+                                    : null
+                            }
                             toc={effectiveToc}
                             sectionFractions={sectionFractions}
                             onSeek={(fraction) => {

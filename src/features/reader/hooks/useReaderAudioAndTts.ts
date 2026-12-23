@@ -127,9 +127,13 @@ export function useReaderAudioAndTts({
     }, [isPdfFormat, pdfReaderRef, ttsEnabled, immersionMode, readerRef, setTtsData, setTtsState, ttsSpeakOptions]);
 
     const handleTtsPlay = useCallback(() => {
+        const currentVisibleText = ttsData?.text?.trim();
         if (ttsState === "paused" || immersionPlayer.state === "paused") {
-            void immersionPlayer.resume();
-            return;
+            if (!currentVisibleText || currentVisibleText === lastSpokenTtsTextRef.current) {
+                void immersionPlayer.resume();
+                return;
+            }
+            immersionPlayer.stop();
         }
         void (async () => {
             let text = ttsData?.text?.trim();
@@ -364,6 +368,23 @@ export function useReaderAudioAndTts({
             immersionPlayer.destroy();
         };
     }, []);
+
+    // Keep PDF/EPUB TTS in sync if the user manually turns a page while playing.
+    useEffect(() => {
+        if (!isPdfFormat || !ttsEnabled || !immersionMode || ttsState !== "playing") return;
+        const currentText = ttsData?.text?.trim() ?? "";
+        if (!currentText) {
+            lastSpokenTtsTextRef.current = "";
+            immersionPlayer.stop();
+            setTtsState("idle");
+            return;
+        }
+        if (currentText !== lastSpokenTtsTextRef.current) {
+            lastSpokenTtsTextRef.current = currentText;
+            immersionPlayer.stop();
+            void immersionPlayer.speak(currentText, ttsSpeakOptions());
+        }
+    }, [isPdfFormat, ttsEnabled, immersionMode, ttsState, ttsData, setTtsState, ttsSpeakOptions]);
 
     // Neural voice: warm the next page's first synthesized chunks while the
     // current page reads, so turning the page doesn't wait on synthesis.
