@@ -14,6 +14,7 @@ import {
     cloudKeySetup,
     cloudKeyUnlock,
     cloudRedeemCoupon,
+    cloudStartEventStream,
     cloudSyncNow,
     type CloudStatus,
     type DeviceLoginStart,
@@ -28,17 +29,30 @@ import {
 } from "../../core/lib/web-cloud-sync";
 import { notifyWebCloudUpdated } from "../library/components/WebCloudSyncBanner";
 
+function generateAutoPassphrase(): string {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    const bytes = new Uint8Array(24);
+    if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+        globalThis.crypto.getRandomValues(bytes);
+    } else {
+        for (let i = 0; i < bytes.length; i++) {
+            bytes[i] = Math.floor(Math.random() * 256);
+        }
+    }
+    return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+}
+
 function formatError(err: unknown): string {
     const kind = errorKind(err);
     const raw = err instanceof Error ? err.message : String(err);
     if (kind === "crypto") {
-        return `Wrong sync passphrase or recovery key (${raw}).`;
+        return "Incorrect passphrase or backup words. Please try again.";
     }
     if (kind === "quota_exceeded") {
-        return `Storage quota reached: ${raw}`;
+        return "Cloud storage limit reached. Your books on this device are unaffected.";
     }
     if (kind === "unauthorized") {
-        return "This device authorization expired or was revoked. Sign in again.";
+        return "Your session expired. Please sign in again.";
     }
     return raw;
 }
@@ -99,7 +113,7 @@ function WebCloudAccountCard() {
             setSetupConfirm("");
             setResetConfirmOpen(false);
             setRecoveryReveal(res.recoveryWords);
-            setNotice("Sync key initialized. Save your 24 recovery words.");
+            setNotice("Sync is ready. Save your 24 backup words below.");
             await refresh();
         } catch (err) {
             setError(typeof err === "string" ? err : err instanceof Error ? err.message : String(err));
@@ -232,8 +246,8 @@ function WebCloudAccountCard() {
                                 {unlocked
                                     ? "Sync active"
                                     : keyInitialized
-                                      ? "Sync key locked — enter your passphrase or recovery key"
-                                      : "Initialize a sync passphrase to encrypt this library"}
+                                      ? "Locked — enter your passphrase or backup words"
+                                      : "Choose a passphrase to finish setting up sync"}
                             </p>
                         </div>
                         <div className="flex flex-wrap gap-2">
@@ -281,8 +295,8 @@ function WebCloudAccountCard() {
                                     <Lock className="w-3.5 h-3.5" />
                                     <span>
                                         {resetConfirmOpen
-                                            ? "Reset sync key (clears existing cloud-synced data)"
-                                            : "Set a sync passphrase (minimum 8 characters)"}
+                                            ? "Reset sync (clears older cloud backup)"
+                                            : "Create a sync passphrase (at least 8 characters)"}
                                     </span>
                                 </span>
                                 {resetConfirmOpen && (
@@ -324,7 +338,7 @@ function WebCloudAccountCard() {
                                         ? "Initializing..."
                                         : resetConfirmOpen
                                           ? "Reset key"
-                                          : "Initialize key"}
+                                          : "Enable sync"}
                                 </Button>
                             </div>
                         </form>
@@ -447,6 +461,7 @@ export function CloudSyncSection() {
             const platform = mobilePlatform ? "android" : "desktop";
             const started = await cloudAuthStartDeviceLogin(deviceName, platform);
             setPendingLogin(started);
+            void openExternalUrl(started.verificationUri);
 
             const intervalMs = Math.max(started.interval || 5, 3) * 1000;
             const poll = async () => {
@@ -455,8 +470,30 @@ export function CloudSyncSection() {
                     if (done) {
                         stopPolling();
                         setPendingLogin(null);
-                        setNotice("Device linked. Initialize or unlock your sync key below.");
-                        await refreshStatus();
+                        const next = await cloudAuthStatus();
+                        setStatus(next);
+                        if ((next.keyEpoch ?? 0) === 0 && !next.keyUnlocked) {
+                            try {
+                                const autoResult = await cloudKeySetup(generateAutoPassphrase(), false);
+                                setRecoveryReveal(autoResult.recoveryWords);
+                                await cloudSyncNow().catch(() => undefined);
+                                await cloudStartEventStream().catch(() => undefined);
+                                setNotice("Signed in and sync enabled. Save your 24 backup words below in case you add another device.");
+                                await refreshStatus();
+                                return;
+                            } catch {
+                                setNotice("Signed in. Finish setting up sync below.");
+                                return;
+                            }
+                        }
+                        if (next.keyUnlocked) {
+                            await cloudSyncNow().catch(() => undefined);
+                            await cloudStartEventStream().catch(() => undefined);
+                            setNotice("Signed in and synced.");
+                            await refreshStatus();
+                            return;
+                        }
+                        setNotice("Signed in. Enter your passphrase or 24 backup words below to unlock sync.");
                         return;
                     }
                     pollTimerRef.current = window.setTimeout(() => {
@@ -514,7 +551,7 @@ export function CloudSyncSection() {
 
     const handleSetupKey = async (resetExisting: boolean) => {
         if (!setupPassphrase.trim()) {
-            setError("Enter a passphrase before initializing your sync key.");
+            setError("Enter a passphrase to enable sync.");
             return;
         }
         setError(null);
@@ -525,7 +562,9 @@ export function CloudSyncSection() {
             setSetupPassphrase("");
             setResetConfirmOpen(false);
             setRecoveryReveal(result.recoveryWords);
-            setNotice("Sync key initialized. Save the 24 recovery words below now.");
+            await cloudSyncNow().catch(() => undefined);
+            await cloudStartEventStream().catch(() => undefined);
+            setNotice("Sync enabled. Save your 24 backup words below.");
             await refreshStatus();
         } catch (err) {
             setError(formatError(err));
@@ -546,7 +585,9 @@ export function CloudSyncSection() {
                 unlockMode === "recovery" ? secret : undefined,
             );
             setUnlockSecret("");
-            setNotice("Sync key unlocked.");
+            await cloudSyncNow().catch(() => undefined);
+            await cloudStartEventStream().catch(() => undefined);
+            setNotice("Sync unlocked.");
             await refreshStatus();
         } catch (err) {
             setError(formatError(err));
@@ -624,10 +665,10 @@ export function CloudSyncSection() {
                         <div className="flex flex-wrap items-center justify-between gap-3">
                             <div>
                                 <p className="text-sm text-[color:var(--color-text-primary)]">
-                                    Sign in to link this device
+                                    Sign in to sync across devices
                                 </p>
                                 <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
-                                    Uses a one-time device code approved in your browser.
+                                    Keep your books, highlights, and reading progress backed up and in sync everywhere.
                                 </p>
                             </div>
                             <Button onClick={() => void handleStartLogin()} disabled={busy !== null}>
@@ -646,7 +687,7 @@ export function CloudSyncSection() {
                                 <Button
                                     onClick={() => void openExternalUrl(pendingLogin.verificationUri)}
                                 >
-                                    Open verification page
+                                    Open sign-in page
                                 </Button>
                                 <Button
                                     variant="ghost"
@@ -673,7 +714,7 @@ export function CloudSyncSection() {
                             <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
                                 {unlocked
                                     ? "Sync active"
-                                    : "Sync key locked — enter your passphrase or recovery key"}
+                                    : "Locked — enter your passphrase or backup words"}
                             </p>
                         </div>
                         <div className="flex flex-wrap gap-2">
@@ -705,7 +746,7 @@ export function CloudSyncSection() {
                                     <span>
                                         {status?.lastCloudSyncAt
                                             ? `Last synced ${formatRelativeDate(status.lastCloudSyncAt)}`
-                                            : "Ready to run first encrypted sync round"}
+                                            : "Ready to sync"}
                                     </span>
                                 </div>
                                 <Button onClick={() => void handleSyncNow()} disabled={busy !== null}>
@@ -714,13 +755,13 @@ export function CloudSyncSection() {
                                 </Button>
                             </div>
                         </div>
-                    ) : (
+                    ) : (status?.keyEpoch ?? 0) > 0 ? (
                         <div className="p-4 space-y-4">
                             <div className="space-y-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <span className="text-xs text-[color:var(--color-text-primary)] flex items-center gap-1.5">
                                         <Lock className="w-3.5 h-3.5" />
-                                        Unlock existing account
+                                        Unlock your library
                                     </span>
                                     <div className="flex gap-2">
                                         <Button
@@ -747,7 +788,7 @@ export function CloudSyncSection() {
                                         placeholder={
                                             unlockMode === "passphrase"
                                                 ? "Sync passphrase"
-                                                : "Paste 24 recovery words"
+                                                : "Paste 24 backup words"
                                         }
                                         aria-label={
                                             unlockMode === "passphrase"
@@ -757,45 +798,35 @@ export function CloudSyncSection() {
                                         className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                     />
                                     <Button onClick={() => void handleUnlockKey()} disabled={busy !== null}>
-                                        Unlock
+                                        {busy === "unlock" ? "Unlocking…" : "Unlock"}
                                     </Button>
                                 </div>
                             </div>
 
-                            <div className="border-t border-[var(--color-border)] pt-4 space-y-2">
-                                <p className="text-xs text-[color:var(--color-text-primary)]">
-                                    First time on Cloud Sync? Set an encryption passphrase
-                                </p>
-                                <div className="flex flex-wrap gap-2">
-                                    <input
-                                        type="password"
-                                        value={setupPassphrase}
-                                        onChange={(e) => setSetupPassphrase(e.target.value)}
-                                        placeholder="Choose strong sync passphrase"
-                                        aria-label="New sync passphrase"
-                                        className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
-                                    />
-                                    <Button
-                                        variant="ghost"
-                                        onClick={() => void handleSetupKey(false)}
-                                        disabled={busy !== null}
-                                    >
-                                        Initialize key
-                                    </Button>
-                                    <Button
-                                        variant="ghost"
+                            <div className="border-t border-[var(--color-border)] pt-3 space-y-2">
+                                {!resetConfirmOpen ? (
+                                    <button
+                                        type="button"
                                         onClick={() => setResetConfirmOpen(true)}
                                         disabled={busy !== null}
+                                        className="text-xs text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)]"
                                     >
-                                        Reset encrypted cloud
-                                    </Button>
-                                </div>
-                                {resetConfirmOpen && (
-                                    <div className="border border-[var(--color-error)] p-3 space-y-2">
+                                        Forgot passphrase? Reset cloud backup
+                                    </button>
+                                ) : (
+                                    <div className="border border-[var(--color-error)] p-3 space-y-2.5">
                                         <p className="text-xs text-[color:var(--color-text-primary)]">
-                                            Resetting replaces the encryption key and makes existing cloud data unavailable. Continue?
+                                            Resetting clears your older cloud backup so you can start fresh. Books on this device won't be affected.
                                         </p>
-                                        <div className="flex gap-2">
+                                        <div className="flex flex-wrap gap-2">
+                                            <input
+                                                type="password"
+                                                value={setupPassphrase}
+                                                onChange={(e) => setSetupPassphrase(e.target.value)}
+                                                placeholder="New sync passphrase (8+ chars)"
+                                                aria-label="New sync passphrase"
+                                                className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                            />
                                             <Button
                                                 variant="danger"
                                                 onClick={() => void handleSetupKey(true)}
@@ -814,6 +845,57 @@ export function CloudSyncSection() {
                                 )}
                             </div>
                         </div>
+                    ) : (
+                        <div className="p-4 space-y-3">
+                            <p className="text-xs text-[color:var(--color-text-primary)]">
+                                Finish setting up sync for your account
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                                <Button
+                                    onClick={async () => {
+                                        setError(null);
+                                        setBusy("setup");
+                                        try {
+                                            const res = await cloudKeySetup(generateAutoPassphrase(), false);
+                                            setRecoveryReveal(res.recoveryWords);
+                                            await cloudSyncNow().catch(() => undefined);
+                                            await cloudStartEventStream().catch(() => undefined);
+                                            setNotice("Sync enabled. Save your 24 backup words above in case you add another device.");
+                                            await refreshStatus();
+                                        } catch (err) {
+                                            setError(formatError(err));
+                                        } finally {
+                                            setBusy(null);
+                                        }
+                                    }}
+                                    disabled={busy !== null}
+                                >
+                                    {busy === "setup" ? "Enabling sync…" : "Enable Cloud Sync"}
+                                </Button>
+                            </div>
+                            <details className="text-xs text-[color:var(--color-text-muted)]">
+                                <summary className="cursor-pointer hover:text-[color:var(--color-text-primary)]">
+                                    Or choose your own passphrase
+                                </summary>
+                                <div className="mt-2 flex flex-wrap gap-2">
+                                    <input
+                                        type="password"
+                                        value={setupPassphrase}
+                                        onChange={(e) => setSetupPassphrase(e.target.value)}
+                                        placeholder="Choose a sync passphrase (8+ chars)"
+                                        aria-label="New sync passphrase"
+                                        className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                    />
+                                    <Button
+                                        variant="ghost"
+                                        onClick={() => void handleSetupKey(false)}
+                                        disabled={busy !== null}
+                                    >
+                                        Enable sync
+                                    </Button>
+                                </div>
+                            </details>
+                        </div>
                     )}
 
                     <div className="p-4 flex flex-wrap items-center gap-2">
@@ -821,7 +903,7 @@ export function CloudSyncSection() {
                             type="text"
                             value={couponCode}
                             onChange={(e) => setCouponCode(e.target.value)}
-                            placeholder="Beta or invite coupon code"
+                            placeholder="Invite or promo code"
                             aria-label="Coupon code"
                             className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 font-mono text-xs uppercase text-[color:var(--color-text-primary)]"
                         />
@@ -830,7 +912,7 @@ export function CloudSyncSection() {
                             onClick={() => void handleRedeemCoupon()}
                             disabled={busy !== null || !couponCode.trim()}
                         >
-                            Redeem coupon
+                            Apply code
                         </Button>
                     </div>
                 </div>

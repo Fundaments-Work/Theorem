@@ -128,7 +128,7 @@ export function WebCloudSyncBanner() {
                             Cloud Sync
                         </span>
                         <span className="text-[13px] text-[color:var(--color-text-secondary)]">
-                            Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || "your account"}</strong> — initialize your sync passphrase in Settings to start syncing.
+                            Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || "your account"}</strong> — finish setting up sync in Settings.
                         </span>
                     </div>
                     <button
