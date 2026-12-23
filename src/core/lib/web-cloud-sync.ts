@@ -10,7 +10,7 @@
 import { decompress as decompressZstd } from "fzstd";
 import { get as idbGet, set as idbSet } from "idb-keyval";
 import { useLibraryStore } from "../store";
-import { saveBookData } from "./storage";
+import { getBookData, saveBookData } from "./storage";
 import { CLOUD_SYNC_API_ORIGIN } from "./distribution";
 import { initTheoremCoreWasm } from "./theorem-core";
 import { buildCoverEntry, coverEntryKey, needsCoverEntry } from "./sync-covers";
@@ -21,11 +21,13 @@ import {
     tombstoneEntryKey,
 } from "./sync-runtime-state";
 import {
+    wasm_cloud_blinded_blob_hmac,
     wasm_cloud_blinded_entity_hmac,
     wasm_cloud_blinded_object_hmac,
     wasm_cloud_decrypt_blob,
     wasm_cloud_decrypt_delta,
     wasm_cloud_decrypt_object,
+    wasm_cloud_encrypt_blob_framed,
     wasm_cloud_encrypt_delta,
     wasm_cloud_encrypt_object,
     wasm_cloud_setup_key,
@@ -372,6 +374,81 @@ async function collectChangedEntries(
     return { changed, deletedKeys };
 }
 
+interface BlobPrepareResponse {
+    alreadyExists: boolean;
+    reservationId?: string | null;
+    uploadTarget?: {
+        key: string;
+        uploadUrl: string;
+    } | null;
+}
+
+async function uploadMissingWebBookBlobs(
+    uid: string,
+    keyEpoch: number,
+    dekB64: string,
+): Promise<void> {
+    const books = useLibraryStore.getState().books;
+    for (const book of books) {
+        if (book.syncedWithoutFile || book.blobHash) continue;
+        try {
+            const buf = await getBookData(book.id, book.storagePath || book.filePath);
+            if (!buf || buf.byteLength === 0) continue;
+
+            const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+            const blobHmac = wasm_cloud_blinded_blob_hmac(dekB64, digest);
+            const encrypted = wasm_cloud_encrypt_blob_framed(
+                dekB64,
+                uid,
+                keyEpoch,
+                blobHmac,
+                new Uint8Array(buf),
+            );
+
+            const prepRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/blobs/prepare`, {
+                method: "POST",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    keyEpoch,
+                    blobHmac,
+                    sizeBytes: encrypted.byteLength,
+                }),
+            });
+            if (!prepRes.ok) {
+                continue;
+            }
+            const prep = (await prepRes.json()) as BlobPrepareResponse;
+            if (!prep.alreadyExists && prep.uploadTarget && prep.reservationId) {
+                const putRes = await fetch(prep.uploadTarget.uploadUrl, {
+                    method: "PUT",
+                    body: new Uint8Array(encrypted),
+                });
+                if (!putRes.ok) continue;
+
+                const commitRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/blobs/commit`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        reservationId: prep.reservationId,
+                        blobHmac,
+                    }),
+                });
+                if (!commitRes.ok) continue;
+            }
+
+            useLibraryStore.getState().updateBook(book.id, {
+                blobHash: blobHmac,
+                fileSize: buf.byteLength,
+                metadataUpdatedAt: new Date().toISOString(),
+            });
+        } catch {
+            // Best-effort per-book blob upload; metadata sync continues.
+        }
+    }
+}
+
 let inFlightWebSync: Promise<CloudSyncReport> | null = null;
 
 export function webCloudSyncNow(): Promise<CloudSyncReport> {
@@ -465,7 +542,9 @@ async function runWebCloudSyncNow(): Promise<CloudSyncReport> {
     }
     lastCloudSeq = pull.latestSeq;
 
-    // 2. Push changed local web entries (reading progress, annotations, tombstones).
+    // 2. Upload any local web book files missing from R2, then push changed metadata/annotations.
+    await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64);
+
     const { changed, deletedKeys } = await collectChangedEntries(syncState.markers);
     let pushedSeq: number | null = null;
     const nextMarkers = { ...syncState.markers };
