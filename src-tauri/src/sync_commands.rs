@@ -201,6 +201,20 @@ pub async fn iroh_start(app: tauri::AppHandle) -> Result<IrohNodeIdResponse, Str
     Err("iroh-docs not initialized after 5s wait".to_string())
 }
 
+/// Nudges the active Iroh endpoint after a network transition or app resume
+/// so relay and direct paths re-probe promptly without a full restart.
+#[tauri::command]
+pub async fn iroh_network_change() -> Result<(), String> {
+    let endpoint = IROH_ENDPOINT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(ep) = endpoint {
+        ep.endpoint.network_change().await;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn iroh_stop(app: tauri::AppHandle) -> Result<(), String> {
     let _stop_lock = IROH_START_LOCK.lock().await;
@@ -293,11 +307,18 @@ pub(crate) async fn forget_device(
     removed_by_peer: bool,
 ) -> Result<(), String> {
     let was_running = forget_device_local(app, device_id, removed_by_peer).await?;
-    // The gate only checks new connections: restart to close the open ones.
+    // The gate only checks new connections: restart to close the open ones,
+    // unless no paired devices remain (in which case leave Iroh stopped).
     if was_running {
         iroh_stop(app.clone()).await?;
-        if let Err(e) = iroh_start(app.clone()).await {
-            log::warn!("[iroh-sync] Sync restart after unpairing: {e}");
+        let has_remaining = match get_sync_state(app) {
+            Ok(s) => !s.transport_state.paired_devices.lock().await.is_empty(),
+            Err(_) => false,
+        };
+        if has_remaining {
+            if let Err(e) = iroh_start(app.clone()).await {
+                log::warn!("[iroh-sync] Sync restart after unpairing: {e}");
+            }
         }
     }
     Ok(())

@@ -23,7 +23,7 @@ pub struct SyncMergeResult {
     pub conflicts: usize,
 }
 
-pub(super) fn parse_sync_date(val: Option<&serde_json::Value>) -> Option<i64> {
+pub fn parse_sync_date(val: Option<&serde_json::Value>) -> Option<i64> {
     match val {
         Some(serde_json::Value::Number(n)) => n.as_i64(),
         Some(serde_json::Value::String(s)) => {

@@ -294,14 +294,20 @@ export const AppTitlebar = memo(function AppTitlebar({
         setIsQuickSyncing(true);
 
         try {
-            const pairedDevices = await getPairedDevices();
+            const [pairedDevices, cloudStatus] = await Promise.all([
+                getPairedDevices(),
+                import("../core/lib/cloud-sync")
+                    .then((m) => m.cloudAuthStatus())
+                    .catch(() => ({ signedIn: false, keyUnlocked: false })),
+            ]);
+            const cloudReady = Boolean(cloudStatus.signedIn && cloudStatus.keyUnlocked);
 
-            if (pairedDevices.length === 0) {
+            if (pairedDevices.length === 0 && !cloudReady) {
                 openDeviceSyncSettings();
                 return;
             }
 
-            // Every paired device, one after another (was only the first).
+            // Every paired device + Cloud Sync if configured, one after another.
             const { syncAllPairedDevices } = await import("../core/lib/sync-orchestrator");
             await syncAllPairedDevices(pairedDevices.map((d) => d.deviceId), true);
         } catch (error: unknown) {

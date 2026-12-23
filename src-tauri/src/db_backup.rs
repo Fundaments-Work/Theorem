@@ -342,6 +342,7 @@ pub fn strip_device_identity(conn: &Connection) -> Result<(), String> {
         "cloud_sync_state",
         "cloud_deleted_markers",
         "cloud_blob_state",
+        "cloud_provision_state",
         "sync_provision_state",
     ] {
         let _ = conn.execute(&format!("DELETE FROM {tbl}"), []);

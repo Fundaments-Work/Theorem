@@ -313,6 +313,12 @@ pub(super) const CLOUD_SYNC_SCHEMA: &str = r#"
         size_bytes INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
+
+    CREATE TABLE IF NOT EXISTS cloud_provision_state (
+        entity_key TEXT PRIMARY KEY,
+        content_hash TEXT NOT NULL,
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
 "#;
 
 pub fn run_v153_database_migrations(connection: &Connection) -> rusqlite::Result<()> {
