@@ -28,6 +28,10 @@ vi.mock("../src/core/lib/device-sync", () => ({
 vi.mock("../src/core/lib/sync-orchestrator", () => ({
     syncAllPairedDevices: syncAll,
 }));
+vi.mock("../src/core/lib/web-cloud-sync", () => ({
+    webFetchAccountStatus: async () => ({ signedIn: true, keyUnlocked: false, keyEpoch: 0 }),
+    webCloudSyncNow: async () => undefined,
+}));
 
 import { AppTitlebar } from "../src/shell/AppTitlebar";
 import { useUIStore } from "../src/core/store";
@@ -71,7 +75,7 @@ describe("titlebar sync button", () => {
         expect(syncAll).not.toHaveBeenCalled();
     });
 
-    it("opens Settings → Devices in the browser build", async () => {
+    it("opens Settings → Devices in the browser build when Cloud Sync has no passphrase yet", async () => {
         tauri.value = false;
         await render();
         await clickSync();

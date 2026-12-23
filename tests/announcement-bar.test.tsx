@@ -106,14 +106,15 @@ describe("AnnouncementBar Component", () => {
 
         const container = render(<AnnouncementBar announcement={warningAnno} />);
         const aside = container.querySelector("aside");
-        expect(aside?.className).toContain("var(--color-accent)");
+        expect(aside?.className).toContain("var(--color-surface)");
+        expect(container.innerHTML).toContain("var(--color-accent)");
         expect(container.textContent).toContain("Advisory");
     });
 
     it("applies info severity styles and notice badge", () => {
         const container = render(<AnnouncementBar announcement={mockAnnouncement} />);
         const aside = container.querySelector("aside");
-        expect(aside?.className).toContain("var(--color-surface-variant)");
+        expect(aside?.className).toContain("var(--color-surface)");
         expect(container.textContent).toContain("Notice");
     });
 

@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-23 (Pre-release)
+
 ### Features & Enhancements
+
+- **Web Reader Cloud Sync & passphrase management** — Added browser-side encrypted `.epub`/`.pdf` blob uploads (`uploadMissingWebBookBlobs`), background auto-sync, titlebar Cloud Sync popover, passphrase confirmation + reset key flow in Settings, and stale lazy-chunk auto-reload recovery (`vite:preloadError`).
 
 - **On-device RSS signal ranking & story deduplication (#204)** — Added a pure-Rust sparse Passive-Aggressive ranker (`rss_signal.rs`, `< 32 KB` persisted in SQLite `kv_store`) plus 64-bit SimHash + 4-band LSH clustering (`Hamming <= 3`), exposed via `evaluate_rss_feed_intelligence` / `record_rss_signal_feedback` and surfaced in `FeedsPage` with **Recent / Signal** sorting, **High Signal** badges, and collapsible `+{n} similar` duplicate groups.
 - **Companion audiobook format, folder & Android SAF support (#157)** — Extended `audiobook.rs` with pure-Rust `.ogg` / `.opus` (Opus/Vorbis comments, `CHAPTERxxx`, `METADATA_BLOCK_PICTURE`) and `.flac` (`STREAMINFO`, `VORBIS_COMMENT`, `PICTURE`) parsers, ordered multi-file folder audiobooks via `extract_audiobook_folder_metadata` (ID3 `TRCK` + natural filename ordering + cumulative parts/chapters), Android `content://` copying via `prepare_audiobook_source`, **Attach Audiobook Folder...** in `BookCard`, and `convertFileSrc` local multi-part playback.
