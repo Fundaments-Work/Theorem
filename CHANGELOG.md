@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Mobile Cloud Sync and Settings layouts** — Keep web sign-in and unlock actions available in the phone titlebar, constrain its unlock panel to the viewport, wrap Cloud Sync forms and recovery keys, show friendly relative sync status instead of internal counters, and prevent fixed-width Settings and Device Sync details from crowding narrow screens.
+
 ## [1.6.3] - 2026-12-23 (Pre-release)
 
 ### Features & Enhancements

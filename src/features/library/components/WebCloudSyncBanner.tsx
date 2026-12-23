@@ -21,7 +21,7 @@ export function notifyWebCloudUpdated(): void {
 }
 
 const ACTION_BTN_CLASS =
-    "inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border transition-colors whitespace-nowrap shrink-0 " +
+    "inline-flex min-h-10 items-center gap-1.5 px-2.5 py-1 text-xs border transition-colors whitespace-nowrap shrink-0 " +
     "text-[color:var(--color-accent)] bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)] " +
     "hover:bg-[color-mix(in_srgb,var(--color-accent)_18%,transparent)] " +
     "border-[color-mix(in_srgb,var(--color-accent)_28%,transparent)] disabled:opacity-50";
@@ -75,8 +75,8 @@ export function WebCloudSyncBanner() {
                 aria-live="polite"
                 className="relative z-[39] w-full border-b bg-[color-mix(in_srgb,var(--color-surface-variant)_50%,var(--color-surface))] border-[var(--color-border)] border-l-[3px] border-l-[var(--color-accent)] text-[color:var(--color-text-primary)] text-xs animate-fade-in"
             >
-                <div className="max-w-[var(--layout-content-max-width)] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                <div className="max-w-[var(--layout-content-max-width)] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
                         <Cloud className="w-4 h-4 shrink-0 text-[color:var(--color-accent)]" />
                         <span className="font-mono text-[10px] tracking-[0.06em] uppercase select-none shrink-0 text-[color:var(--color-accent)]">
                             Cloud Sync
@@ -128,7 +128,7 @@ export function WebCloudSyncBanner() {
                             Cloud Sync
                         </span>
                         <span className="text-[13px] text-[color:var(--color-text-secondary)]">
-                            Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || status.uid}</strong> — initialize your sync passphrase in Settings to start syncing.
+                            Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || "your account"}</strong> — initialize your sync passphrase in Settings to start syncing.
                         </span>
                     </div>
                     <button
@@ -193,7 +193,7 @@ export function WebCloudSyncBanner() {
                         Cloud Sync
                     </span>
                     <span className="text-[13px] text-[color:var(--color-text-secondary)]">
-                        Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || status.uid}</strong> — unlock to load your books.
+                        Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || "your account"}</strong> — unlock to load your books.
                     </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

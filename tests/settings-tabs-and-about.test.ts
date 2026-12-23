@@ -1,6 +1,6 @@
 /**
  * Settings on a phone shows every tab at once (a sideways-scrolling row of
- * 10rem tabs hid four of six with no sign they were there), tabs report which
+ * 10rem tabs hid most tabs with no sign they were there), tabs report which
  * one is open, and About names the maker correctly without developer detail.
  */
 import { describe, it, expect } from "vitest";
@@ -10,8 +10,9 @@ import { resolve } from "path";
 const settings = readFileSync(resolve("src/features/settings/Settings.tsx"), "utf-8");
 
 describe("settings tabs", () => {
-    it("wrap into a grid on phones instead of scrolling sideways", () => {
-        expect(settings).toContain('<div className="grid grid-cols-3 gap-1">');
+    it("wrap into touch-sized rows on phones instead of scrolling sideways", () => {
+        expect(settings).toContain('<div className="flex flex-wrap gap-1">');
+        expect(settings).toContain("min-h-10 min-w-0 flex-[1_1_28%]");
         expect(settings).not.toContain("min-w-[10rem]");
         expect(settings).not.toContain('className="flex gap-2 overflow-x-auto pb-1"');
     });
