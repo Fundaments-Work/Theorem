@@ -625,8 +625,35 @@ function App() {
     }, []);
 
     useEffect(() => {
-        if (!isTauri() || !hasCompletedOnboarding) {
+        if (!hasCompletedOnboarding) {
             return;
+        }
+        if (!isTauri()) {
+            let cancelled = false;
+            const runWebSync = async () => {
+                if (cancelled) return;
+                try {
+                    const { webFetchAccountStatus, webCloudSyncNow } = await import("./core/lib/web-cloud-sync");
+                    const status = await webFetchAccountStatus();
+                    if (!cancelled && status.signedIn && status.keyUnlocked) {
+                        await webCloudSyncNow();
+                    }
+                } catch {
+                    // Best-effort background sync on web; errors surface in Library/Settings.
+                }
+            };
+            const startup = setTimeout(() => void runWebSync(), 1500);
+            const interval = setInterval(() => void runWebSync(), 60_000);
+            const onVisibility = () => {
+                if (document.visibilityState === "visible") void runWebSync();
+            };
+            document.addEventListener("visibilitychange", onVisibility);
+            return () => {
+                cancelled = true;
+                clearTimeout(startup);
+                clearInterval(interval);
+                document.removeEventListener("visibilitychange", onVisibility);
+            };
         }
 
         const stopSync = bootstrapAutoSync(

@@ -372,7 +372,17 @@ async function collectChangedEntries(
     return { changed, deletedKeys };
 }
 
-export async function webCloudSyncNow(): Promise<CloudSyncReport> {
+let inFlightWebSync: Promise<CloudSyncReport> | null = null;
+
+export function webCloudSyncNow(): Promise<CloudSyncReport> {
+    if (inFlightWebSync) return inFlightWebSync;
+    inFlightWebSync = runWebCloudSyncNow().finally(() => {
+        inFlightWebSync = null;
+    });
+    return inFlightWebSync;
+}
+
+async function runWebCloudSyncNow(): Promise<CloudSyncReport> {
     const status = await webFetchAccountStatus();
     if (!status.signedIn || !status.uid) {
         throw new Error("Sign in first via Theorem Cloud.");

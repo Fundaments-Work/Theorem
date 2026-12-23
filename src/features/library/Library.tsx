@@ -7,6 +7,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { cn } from "../../core/lib/utils";
 import { FILTER_CHIP_SELECTED } from "../../ui/filter-chips";
 import { FolderImportStatus } from "./components/FolderImportStatus";
+import { WebCloudSyncBanner } from "./components/WebCloudSyncBanner";
 import { isTauri } from "../../core/lib/env";
 import { useLibraryStore, useUIStore, useSettingsStore } from "../../core/store";
 import { LibraryFilterPanel } from "./LibraryFilterPanel";
@@ -817,6 +818,9 @@ export function LibraryPage() {
             {folderImportModal}
             {alertInfo && <AlertDialog isOpen title={alertInfo.title} message={alertInfo.message} onClose={() => setAlertInfo(null)} />}
             {folderImportStatus && <div className="mx-auto w-full max-w-[26rem] px-4 pt-6 sm:px-6">{folderImportStatus}</div>}
+            <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 pt-4 sm:px-6 lg:px-8">
+                <WebCloudSyncBanner hasBooks={false} />
+            </div>
             <EmptyLibrary
                 onAddBooks={handleAddBooks}
                 onScanFolder={isTauri() ? () => setShowFolderImport(true) : undefined}
@@ -913,6 +917,7 @@ export function LibraryPage() {
                 </div>
             )}
             {folderImportStatus}
+            <WebCloudSyncBanner hasBooks />
             </div>
 
             {isSelecting && (
