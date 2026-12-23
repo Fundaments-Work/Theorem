@@ -188,16 +188,19 @@ export async function webFetchAccountStatus(): Promise<WebAccountStatus> {
         credentials: "include",
     });
     if (!res.ok) {
-        return {
-            signedIn: false,
-            uid: null,
-            email: null,
-            plan: "none",
-            keyEpoch: 0,
-            keyUnlocked: false,
-            lastCloudSeq: 0,
-            lastCloudSyncAt: null,
-        };
+        if (res.status === 401 || res.status === 403) {
+            return {
+                signedIn: false,
+                uid: null,
+                email: null,
+                plan: "none",
+                keyEpoch: 0,
+                keyUnlocked: false,
+                lastCloudSeq: 0,
+                lastCloudSyncAt: null,
+            };
+        }
+        throw new Error(`Account status check failed (HTTP ${res.status})`);
     }
     const profile = (await res.json()) as {
         uid: string;
@@ -338,7 +341,7 @@ async function collectChangedEntries(
         if (book.syncedWithoutFile) continue;
         const val = serializeBookForSync(book);
         const key = `book:${book.id}`;
-        const marker = toMarkerString(book.metadataUpdatedAt) || toMarkerString(book.lastReadAt) || String(val.length);
+        const marker = `${toMarkerString(book.metadataUpdatedAt)}|${toMarkerString(book.lastReadAt)}|${val.length}`;
         candidates.push({ key, value: val, marker });
 
         if (needsCoverEntry(book.coverPath, book.coverUpdatedAt)) {
@@ -396,6 +399,7 @@ async function uploadMissingWebBookBlobs(
             if (!buf || buf.byteLength === 0) continue;
 
             const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+            const shaHex = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
             const blobHmac = wasm_cloud_blinded_blob_hmac(dekB64, digest);
             const encrypted = wasm_cloud_encrypt_blob_framed(
                 dekB64,
@@ -404,6 +408,7 @@ async function uploadMissingWebBookBlobs(
                 blobHmac,
                 new Uint8Array(buf),
             );
+            if (encrypted.byteLength > 63 * 1024 * 1024) continue;
 
             const prepRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/blobs/prepare`, {
                 method: "POST",
@@ -432,6 +437,7 @@ async function uploadMissingWebBookBlobs(
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                         reservationId: prep.reservationId,
+                        keyEpoch,
                         blobHmac,
                     }),
                 });
@@ -439,7 +445,7 @@ async function uploadMissingWebBookBlobs(
             }
 
             useLibraryStore.getState().updateBook(book.id, {
-                blobHash: blobHmac,
+                blobHash: shaHex,
                 fileSize: buf.byteLength,
                 metadataUpdatedAt: new Date().toISOString(),
             });
@@ -475,96 +481,132 @@ async function runWebCloudSyncNow(): Promise<CloudSyncReport> {
     const syncState = await loadSyncState(uid);
     let lastCloudSeq = syncState.lastCloudSeq;
     let currentEpoch = dekSession.keyEpoch;
-
-    // 1. Pull unseen encrypted deltas and external objects.
-    const pullRes = await fetch(
-        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/pull?since=${lastCloudSeq}&limit=100`,
-        { credentials: "include" },
-    );
-    if (!pullRes.ok) {
-        throw new Error(await parseApiError(pullRes, "Failed to pull cloud updates"));
-    }
-    const pull = (await pullRes.json()) as PullResponse;
-    if (pull.keyEpoch && pull.keyEpoch !== currentEpoch) {
-        clearUnlockedWebDek(uid);
-        throw new Error("Cloud encryption key epoch changed on another device. Unlock your sync key again.");
-    }
-    currentEpoch = pull.keyEpoch || currentEpoch;
-
     let pulledDeltas = 0;
-    const mergedBatch: Record<string, string> = {};
-    const decoder = new TextDecoder();
-
-    for (const delta of pull.deltas) {
-        const dlRes = await fetch(delta.downloadUrl);
-        if (!dlRes.ok) {
-            throw new Error(`Download delta seq ${delta.seq} failed (HTTP ${dlRes.status})`);
-        }
-        const ct = new Uint8Array(await dlRes.arrayBuffer());
-        let compressed: Uint8Array;
-        try {
-            compressed = wasm_cloud_decrypt_delta(
-                dekSession.dekB64,
-                uid,
-                currentEpoch,
-                delta.deviceId,
-                ct,
-            );
-        } catch (err) {
-            if (delta.deviceId === "web") {
-                compressed = wasm_cloud_decrypt_delta(
-                    dekSession.dekB64,
-                    uid,
-                    currentEpoch,
-                    "portal",
-                    ct,
-                );
-            } else {
-                throw err;
-            }
-        }
-        const plainBytes = decompressZstd(compressed);
-        const envelope = JSON.parse(decoder.decode(plainBytes)) as DeltaEnvelopePayload;
-
-        for (const [k, v] of Object.entries(envelope.entries ?? {})) {
-            mergedBatch[k] = v;
-        }
-        for (const [entryKey, objHmac] of Object.entries(envelope.externalObjects ?? {})) {
-            const objMetaRes = await fetch(
-                `${CLOUD_SYNC_API_ORIGIN}/v1/sync/objects/${encodeURIComponent(objHmac)}`,
-                { credentials: "include" },
-            );
-            if (!objMetaRes.ok) continue;
-            const objMeta = (await objMetaRes.json()) as { downloadUrl: string };
-            const objRes = await fetch(objMeta.downloadUrl);
-            if (!objRes.ok) continue;
-            const objCt = new Uint8Array(await objRes.arrayBuffer());
-            const objPlain = wasm_cloud_decrypt_object(
-                dekSession.dekB64,
-                uid,
-                currentEpoch,
-                objHmac,
-                objCt,
-            );
-            mergedBatch[entryKey] = decoder.decode(objPlain);
-        }
-        pulledDeltas += 1;
-    }
-
-    const mergedEntries = Object.keys(mergedBatch).length;
-    if (mergedEntries > 0) {
-        await mergeIncomingData(mergedBatch);
-    }
-    lastCloudSeq = pull.latestSeq;
-
-    // 2. Upload any local web book files missing from R2, then push changed metadata/annotations.
-    await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64);
-
-    const { changed, deletedKeys } = await collectChangedEntries(syncState.markers);
+    let mergedEntries = 0;
     let pushedSeq: number | null = null;
     const nextMarkers = { ...syncState.markers };
 
-    if (changed.length > 0) {
+    for (let attempt = 0; attempt <= 2; attempt++) {
+        // 1. Paginate unseen encrypted deltas and external objects.
+        let pullSince = lastCloudSeq;
+        let latestServerSeq = lastCloudSeq;
+        const mergedBatch: Record<string, string> = {};
+        const decoder = new TextDecoder();
+
+        while (true) {
+            const pullRes = await fetch(
+                `${CLOUD_SYNC_API_ORIGIN}/v1/sync/pull?since=${pullSince}&limit=100`,
+                { credentials: "include" },
+            );
+            if (!pullRes.ok) {
+                throw new Error(await parseApiError(pullRes, "Failed to pull cloud updates"));
+            }
+            const pull = (await pullRes.json()) as PullResponse;
+            if (pull.keyEpoch && pull.keyEpoch !== currentEpoch) {
+                clearUnlockedWebDek(uid);
+                throw new Error("Cloud encryption key changed on another device. Unlock your sync key again.");
+            }
+            currentEpoch = pull.keyEpoch || currentEpoch;
+            latestServerSeq = pull.latestSeq;
+
+            for (const delta of pull.deltas) {
+                const dlRes = await fetch(delta.downloadUrl);
+                if (!dlRes.ok) {
+                    throw new Error(`Download delta seq ${delta.seq} failed (HTTP ${dlRes.status})`);
+                }
+                const ct = new Uint8Array(await dlRes.arrayBuffer());
+                let compressed: Uint8Array;
+                try {
+                    compressed = wasm_cloud_decrypt_delta(
+                        dekSession.dekB64,
+                        uid,
+                        currentEpoch,
+                        delta.deviceId,
+                        ct,
+                    );
+                } catch (err) {
+                    if (delta.deviceId === "web") {
+                        compressed = wasm_cloud_decrypt_delta(
+                            dekSession.dekB64,
+                            uid,
+                            currentEpoch,
+                            "portal",
+                            ct,
+                        );
+                    } else {
+                        throw err;
+                    }
+                }
+                const plainBytes = decompressZstd(compressed);
+                const envelope = JSON.parse(decoder.decode(plainBytes)) as DeltaEnvelopePayload;
+
+                for (const [k, v] of Object.entries(envelope.entries ?? {})) {
+                    mergedBatch[k] = v;
+                }
+                for (const entityKey of envelope.deletedKeys ?? []) {
+                    const sep = entityKey.indexOf(":");
+                    if (sep > 0) {
+                        const tombKey = `tomb:${entityKey}`;
+                        if (!mergedBatch[tombKey]) {
+                            mergedBatch[tombKey] = JSON.stringify({
+                                entityType: entityKey.slice(0, sep),
+                                entityId: entityKey.slice(sep + 1),
+                                deletedAt: envelope.sentAtMs || Date.now(),
+                            });
+                        }
+                    }
+                }
+                for (const [entryKey, objHmac] of Object.entries(envelope.externalObjects ?? {})) {
+                    const objMetaRes = await fetch(
+                        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/objects/${encodeURIComponent(objHmac)}`,
+                        { credentials: "include" },
+                    );
+                    if (!objMetaRes.ok) continue;
+                    const objMeta = (await objMetaRes.json()) as { downloadUrl: string };
+                    const objRes = await fetch(objMeta.downloadUrl);
+                    if (!objRes.ok) continue;
+                    const objCt = new Uint8Array(await objRes.arrayBuffer());
+                    const objPlain = wasm_cloud_decrypt_object(
+                        dekSession.dekB64,
+                        uid,
+                        currentEpoch,
+                        objHmac,
+                        objCt,
+                    );
+                    mergedBatch[entryKey] = decoder.decode(objPlain);
+                }
+                pulledDeltas += 1;
+            }
+
+            const pageMax = pull.deltas.length > 0 ? pull.deltas[pull.deltas.length - 1].seq : pull.latestSeq;
+            if (pull.deltas.length === 0 || pageMax <= pullSince || pageMax >= pull.latestSeq) {
+                break;
+            }
+            pullSince = pageMax;
+        }
+
+        const batchCount = Object.keys(mergedBatch).length;
+        if (batchCount > 0) {
+            mergedEntries += batchCount;
+            await mergeIncomingData(mergedBatch);
+        }
+        lastCloudSeq = latestServerSeq;
+        await saveSyncState(uid, {
+            keyEpoch: currentEpoch,
+            lastCloudSeq,
+            lastCloudSyncAt: syncState.lastCloudSyncAt,
+            markers: nextMarkers,
+        });
+
+        // 2. Upload any local web book files missing from R2, then push changed metadata/annotations.
+        if (attempt === 0) {
+            await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64);
+        }
+
+        const { changed, deletedKeys } = await collectChangedEntries(nextMarkers);
+        if (changed.length === 0 && deletedKeys.length === 0) {
+            break;
+        }
         const inlineEntries: Record<string, string> = {};
         const externalObjects: Record<string, string> = {};
         const objectSpecs: Array<{ objHmac: string; sizeBytes: number }> = [];
@@ -660,11 +702,15 @@ async function runWebCloudSyncNow(): Promise<CloudSyncReport> {
             }),
         });
         if (!commitRes.ok) {
+            if (commitRes.status === 409 && attempt < 2) {
+                continue;
+            }
             throw new Error(await parseApiError(commitRes, "Failed to commit sync delta"));
         }
         const commit = (await commitRes.json()) as PushCommitResponse;
         lastCloudSeq = commit.seq;
         pushedSeq = commit.seq;
+        break;
     }
 
     const nowIso = new Date().toISOString();
@@ -701,8 +747,17 @@ export async function webDownloadBookOnDemand(bookId: string): Promise<boolean> 
     const ok = await initTheoremCoreWasm();
     if (!ok) throw new Error("Crypto WASM runtime unavailable");
 
+    let blobHmac = book.blobHash;
+    if (/^[0-9a-fA-F]{64}$/.test(book.blobHash)) {
+        const shaBytes = new Uint8Array(32);
+        for (let i = 0; i < 32; i++) {
+            shaBytes[i] = parseInt(book.blobHash.slice(i * 2, i * 2 + 2), 16);
+        }
+        blobHmac = wasm_cloud_blinded_blob_hmac(dekSession.dekB64, shaBytes);
+    }
+
     const dlMetaRes = await fetch(
-        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/blobs/${encodeURIComponent(book.blobHash)}`,
+        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/blobs/${encodeURIComponent(blobHmac)}`,
         { credentials: "include" },
     );
     if (!dlMetaRes.ok) return false;
@@ -717,7 +772,7 @@ export async function webDownloadBookOnDemand(bookId: string): Promise<boolean> 
         dekSession.dekB64,
         status.uid,
         epoch,
-        book.blobHash,
+        blobHmac,
         encrypted,
     );
     const buffer = plaintext.slice().buffer;

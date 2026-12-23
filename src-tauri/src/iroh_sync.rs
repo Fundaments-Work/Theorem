@@ -664,6 +664,11 @@ pub fn start_accept_loop(
                 log::error!("[iroh-sync] Failed to load blobs store: {e}");
 
                 let _ = std::fs::remove_dir_all(&blobs_path);
+                crate::sync_commands::doc_merge::reset_delivery_cache();
+                if let Ok(store) = crate::database::DataStore::open(&data_dir) {
+                    let _ = store.with_connection(crate::database::clear_provision_hashes_inner);
+                }
+                let _ = state.app_handle.emit("sync-needs-reprovision", ());
                 return;
             }
         };
@@ -705,6 +710,11 @@ pub fn start_accept_loop(
                 log::warn!("[iroh-sync] Removing corrupted databases and retrying...");
                 let _ = std::fs::remove_dir_all(&blobs_path);
                 let _ = std::fs::remove_dir_all(&docs_path);
+                crate::sync_commands::doc_merge::reset_delivery_cache();
+                if let Ok(store) = crate::database::DataStore::open(&data_dir) {
+                    let _ = store.with_connection(crate::database::clear_provision_hashes_inner);
+                }
+                let _ = state.app_handle.emit("sync-needs-reprovision", ());
 
                 return;
             }

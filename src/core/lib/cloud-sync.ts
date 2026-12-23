@@ -35,6 +35,7 @@ export interface CloudSyncReport {
     mergedEntries: number;
     pushedSeq: number | null;
     lastCloudSeq: number;
+    pulledEntries?: Record<string, string>;
 }
 
 export function cloudAuthStatus(): Promise<CloudStatus> {

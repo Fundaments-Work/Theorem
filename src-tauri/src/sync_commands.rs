@@ -1,4 +1,4 @@
-mod doc_merge;
+pub(crate) mod doc_merge;
 mod doc_ops;
 mod engine;
 mod pairing;
@@ -102,6 +102,7 @@ pub async fn iroh_start(app: tauri::AppHandle) -> Result<IrohNodeIdResponse, Str
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(10), handle.join).await;
             }
             *sync_state.transport_state.docs_api.lock().await = None;
+            doc_merge::reset_delivery_cache();
             let blobs_path = data_dir.join("iroh-blobs");
             let docs_path = data_dir.join("iroh-docs");
             let _ = std::fs::remove_dir_all(&blobs_path);

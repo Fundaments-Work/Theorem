@@ -51,6 +51,9 @@ function formatError(err: unknown): string {
     if (kind === "quota_exceeded") {
         return "Cloud storage limit reached. Your books on this device are unaffected.";
     }
+    if (kind === "rate_limited") {
+        return "Too many sync updates today. Sync will resume automatically later.";
+    }
     if (kind === "unauthorized") {
         return "Your session expired. Please sign in again.";
     }
@@ -207,9 +210,23 @@ function WebCloudAccountCard() {
                     <p className="font-mono text-xs break-words [overflow-wrap:anywhere] bg-[var(--color-background)] border border-[var(--color-border)] p-3 select-all text-[color:var(--color-text-primary)]">
                         {recoveryReveal}
                     </p>
-                    <Button variant="ghost" onClick={() => setRecoveryReveal(null)}>
-                        I saved my recovery key
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                        <Button
+                            variant="ghost"
+                            onClick={() => {
+                                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                    void navigator.clipboard.writeText(recoveryReveal).then(() => {
+                                        setNotice("Backup words copied to clipboard.");
+                                    }).catch(() => undefined);
+                                }
+                            }}
+                        >
+                            Copy backup words
+                        </Button>
+                        <Button variant="ghost" onClick={() => setRecoveryReveal(null)}>
+                            I saved my recovery key
+                        </Button>
+                    </div>
                 </div>
             )}
 
@@ -653,9 +670,23 @@ export function CloudSyncSection() {
                     <p className="font-mono text-xs break-words [overflow-wrap:anywhere] bg-[var(--color-background)] border border-[var(--color-border)] p-3 select-all text-[color:var(--color-text-primary)]">
                         {recoveryReveal}
                     </p>
-                    <Button variant="ghost" onClick={() => setRecoveryReveal(null)}>
-                        I saved my recovery key
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                        <Button
+                            variant="ghost"
+                            onClick={() => {
+                                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                    void navigator.clipboard.writeText(recoveryReveal).then(() => {
+                                        setNotice("Backup words copied to clipboard.");
+                                    }).catch(() => undefined);
+                                }
+                            }}
+                        >
+                            Copy backup words
+                        </Button>
+                        <Button variant="ghost" onClick={() => setRecoveryReveal(null)}>
+                            I saved my recovery key
+                        </Button>
+                    </div>
                 </div>
             )}
 
@@ -801,6 +832,11 @@ export function CloudSyncSection() {
                                         {busy === "unlock" ? "Unlocking…" : "Unlock"}
                                     </Button>
                                 </div>
+                                {unlockMode === "passphrase" && (
+                                    <p className="text-[11px] text-[color:var(--color-text-muted)]">
+                                        Used one-click setup on your first device? Switch to 24 words above.
+                                    </p>
+                                )}
                             </div>
 
                             <div className="border-t border-[var(--color-border)] pt-3 space-y-2">

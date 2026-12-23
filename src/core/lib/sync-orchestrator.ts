@@ -164,12 +164,17 @@ export async function runDeviceSync(
     return promise;
 }
 
+let _cloudSyncReadyCached = false;
+let _cloudRateLimitedUntil = 0;
+
 async function isCloudSyncReady(): Promise<boolean> {
     if (!isTauri()) return false;
     try {
         const { cloudAuthStatus } = await import("./cloud-sync");
         const status = await cloudAuthStatus();
-        return Boolean(status.signedIn && status.keyUnlocked);
+        const ready = Boolean(status.signedIn && status.keyUnlocked);
+        _cloudSyncReadyCached = ready;
+        return ready;
     } catch {
         return false;
     }
@@ -186,17 +191,25 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
         await flushAllPersistence().catch(() => undefined);
         const { cloudSyncNow } = await import("./cloud-sync");
         const report = await cloudSyncNow();
-        if (report.mergedEntries > 0) {
-            syncRuntime.applyingRemote++;
-            try {
-                await Promise.all([
-                    useLibraryStore.persist?.rehydrate?.(),
-                    useSettingsStore.persist?.rehydrate?.(),
-                    useVocabularyStore.persist?.rehydrate?.(),
-                    useRssStore.persist?.rehydrate?.(),
-                ]);
-            } finally {
-                syncRuntime.applyingRemote--;
+        _cloudRateLimitedUntil = 0;
+        const pulledEntries = report.pulledEntries ?? {};
+        const pulledKeys = Object.keys(pulledEntries);
+        if (pulledKeys.length > 0) {
+            await mergeIncomingData(pulledEntries, undefined, [], { skipNativeMerge: true });
+            const tombEntities = pulledKeys
+                .filter((k) => k.startsWith("tomb:"))
+                .map((k) => {
+                    const rest = k.slice("tomb:".length);
+                    const idx = rest.indexOf(":");
+                    return idx > 0
+                        ? { entityType: rest.slice(0, idx), entityId: rest.slice(idx + 1) }
+                        : null;
+                })
+                .filter((x): x is { entityType: string; entityId: string } => x !== null);
+            if (tombEntities.length > 0 && syncRuntime.initialProvisionDone) {
+                void import("@tauri-apps/api/core")
+                    .then(({ invoke }) => invoke("docs_purge_entities", { entities: tombEntities }).catch(() => undefined))
+                    .catch(() => undefined);
             }
         }
         setStatus("synced", report.mergedEntries > 0 ? "Cloud changes applied" : "Cloud synced");
@@ -206,6 +219,9 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
         return { success: true, domainsUpdated: report.mergedEntries > 0 ? ["cloud"] : [] };
     } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
+        if (msg.toLowerCase().includes("rate") || msg.includes("429")) {
+            _cloudRateLimitedUntil = Date.now() + 5 * 60_000;
+        }
         setStatus("error", msg);
         return { success: false, domainsUpdated: [], error: msg };
     } finally {
@@ -683,7 +699,8 @@ async function autoSyncRound(force = false): Promise<void> {
             !force &&
             _lastMutationKind === "reading" &&
             Date.now() - _lastCloudSyncAt < CLOUD_READING_MIN_INTERVAL_MS;
-        if (cloudReady && !skipCloudForReading) {
+        const skipCloudForRateLimit = !force && Date.now() < _cloudRateLimitedUntil;
+        if (cloudReady && !skipCloudForReading && !skipCloudForRateLimit) {
             const cloudResult = await runCloudSync();
             if (cloudResult.success) {
                 _lastCloudSyncAt = Date.now();
@@ -716,7 +733,7 @@ let _lastResumeSyncAt = 0;
 export function syncAfterResume(now = Date.now()): boolean {
     if (!isTauri() || _isAutoSyncing) return false;
     const { settings } = useSettingsStore.getState();
-    if (!settings.deviceSync?.autoSyncEnabled) return false;
+    if (!settings.deviceSync?.autoSyncEnabled && !_cloudSyncReadyCached) return false;
     if (now - Math.max(_lastAutoSyncRoundAt, _lastResumeSyncAt) < RESUME_SYNC_STALE_MS) return false;
     _lastResumeSyncAt = now;
     void autoSyncRound(true);
@@ -742,7 +759,7 @@ export function __setLastAutoSyncRoundAtForTests(at: number): void {
 export function scheduleMutationSync(kind: "edit" | "reading" = "edit"): void {
     _lastMutationKind = kind;
     const { settings } = useSettingsStore.getState();
-    if (!settings.deviceSync?.autoSyncEnabled) return;
+    if (!settings.deviceSync?.autoSyncEnabled && !_cloudSyncReadyCached) return;
 
     syncRuntime.dataDirty = true;
 
@@ -815,12 +832,19 @@ export async function startAutoSync(): Promise<() => void> {
         try {
             const { listen } = await import("@tauri-apps/api/event");
             cleanups.push(await listen("tauri://resumed", () => {
-                if (syncRuntime.initialProvisionDone) {
-                    void import("@tauri-apps/api/core")
-                        .then(({ invoke }) => invoke("iroh_network_change").catch(() => undefined))
-                        .catch(() => undefined);
-                }
-                syncAfterResume();
+                void (async () => {
+                    if (syncRuntime.initialProvisionDone) {
+                        await import("@tauri-apps/api/core")
+                            .then(({ invoke }) => invoke("iroh_network_change").catch(() => undefined))
+                            .catch(() => undefined);
+                    }
+                    syncAfterResume();
+                    if (await isCloudSyncReady()) {
+                        await import("./cloud-sync")
+                            .then((m) => m.cloudStartEventStream())
+                            .catch(() => undefined);
+                    }
+                })();
             }));
         } catch (e) {
             console.error("[sync] Resume listener could not be set up:", e);

@@ -1,6 +1,6 @@
 use crate::sync_state::*;
 
-pub(super) fn reset_delivery_cache() {
+pub(crate) fn reset_delivery_cache() {
     *DELIVERY.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 

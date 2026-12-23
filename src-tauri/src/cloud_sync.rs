@@ -81,6 +81,8 @@ pub struct CloudSyncReport {
     pub merged_entries: usize,
     pub pushed_seq: Option<u64>,
     pub last_cloud_seq: u64,
+    #[serde(default)]
+    pub pulled_entries: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -657,6 +659,8 @@ async fn setup_sync_key_with_client(
     store.with_connection(|conn| {
         if reset_existing {
             clear_cloud_provision_hashes_inner(conn)?;
+            conn.execute("DELETE FROM cloud_deleted_markers", [])?;
+            conn.execute("DELETE FROM cloud_blob_state", [])?;
         }
         store_cloud_state(
             conn,
@@ -816,130 +820,175 @@ async fn run_cloud_sync_round_with_clients(
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
 
     let state = store.with_connection(load_cloud_state)?;
-    let mut last_cloud_seq = match state {
-        Some((uid, _, _, _, seq, _)) if uid == creds.uid => seq,
-        _ => 0,
+    let (mut last_cloud_seq, mut local_key_epoch) = match state {
+        Some((uid, _, _, epoch, seq, _)) if uid == creds.uid => (seq, epoch),
+        _ => (0, 0),
     };
 
     let mut total_pulled_deltas = 0usize;
     let mut total_merged_entries = 0usize;
+    let mut all_pulled_entries: HashMap<String, String> = HashMap::new();
     let mut pushed_seq = None;
 
     for attempt in 0..=MAX_SEQ_CONFLICT_RETRIES {
-        // 1. Pull unseen deltas since `last_cloud_seq`.
-        let pull_resp = api_client
-            .get(format!(
-                "{api_origin}/v1/sync/pull?since={last_cloud_seq}&limit=100"
-            ))
-            .bearer_auth(&creds.access_token)
-            .timeout(CLOUD_REQUEST_TIMEOUT)
-            .send()
-            .await
-            .map_err(|e| AppError::network(format!("cloud pull failed: {e}")))?;
-        let pull_status = pull_resp.status();
-        let pull_bytes = crate::http::read_response_bytes_bounded(pull_resp, 2 * 1024 * 1024)
-            .await
-            .map_err(AppError::network)?;
-        if !pull_status.is_success() {
-            return Err(map_http_error(pull_status, &pull_bytes));
-        }
-        let pull: PullResponse = serde_json::from_slice(&pull_bytes)
-            .map_err(|e| AppError::network(format!("invalid pull response: {e}")))?;
-        let key_epoch = pull.key_epoch.max(1);
-
+        // 1. Paginate unseen deltas since `last_cloud_seq`.
+        let mut pull_since = last_cloud_seq;
         let mut merged_batch: HashMap<String, String> = HashMap::new();
+        let mut pulled_markers: Vec<DeletedMarkerWire> = Vec::new();
+        let mut latest_server_seq;
+        let mut key_epoch;
 
-        for delta in &pull.deltas {
-            let dl_resp = r2_client
-                .get(&delta.download_url)
-                .timeout(OBJECT_TRANSFER_TIMEOUT)
+        loop {
+            let pull_resp = api_client
+                .get(format!(
+                    "{api_origin}/v1/sync/pull?since={pull_since}&limit=100"
+                ))
+                .bearer_auth(&creds.access_token)
+                .timeout(CLOUD_REQUEST_TIMEOUT)
                 .send()
                 .await
-                .map_err(|e| AppError::network(format!("download delta seq {}: {e}", delta.seq)))?;
-            let dl_status = dl_resp.status();
-            let ct = crate::http::read_response_bytes_bounded(dl_resp, MAX_DELTA_PAYLOAD_BYTES)
+                .map_err(|e| AppError::network(format!("cloud pull failed: {e}")))?;
+            let pull_status = pull_resp.status();
+            let pull_bytes = crate::http::read_response_bytes_bounded(pull_resp, 2 * 1024 * 1024)
                 .await
                 .map_err(AppError::network)?;
-            if !dl_status.is_success() {
-                return Err(map_http_error(dl_status, &ct));
+            if !pull_status.is_success() {
+                return Err(map_http_error(pull_status, &pull_bytes));
             }
-            let compressed = cloud_crypto::decrypt_delta_payload(
-                &subkeys.batch_key,
-                &creds.uid,
-                pull.key_epoch,
-                &delta.device_id,
-                &ct,
-            )
-            .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-            let plain = decompress_zstd(&compressed)?;
-            let env: DeltaEnvelopePayload = serde_json::from_slice(&plain).map_err(|e| {
-                AppError::new(ErrorKind::Crypto, format!("corrupt delta JSON: {e}"))
-            })?;
-            let clamped_sent_at =
-                sync_engine::clamp_timestamp_ms(env.sent_at_ms, pull.server_time_ms, 300_000);
+            let pull: PullResponse = serde_json::from_slice(&pull_bytes)
+                .map_err(|e| AppError::network(format!("invalid pull response: {e}")))?;
+            key_epoch = pull.key_epoch.max(1);
+            latest_server_seq = pull.latest_seq;
 
-            for (k, v) in env.entries {
-                merged_batch.insert(k, v);
+            if local_key_epoch > 0 && pull.key_epoch > local_key_epoch {
+                cloud_keystore::clear_dek(data_dir);
+                let _ = store.with_connection(|conn| {
+                    store_cloud_state(
+                        conn,
+                        &creds.uid,
+                        None,
+                        api_origin,
+                        pull.key_epoch,
+                        pull.latest_seq,
+                        None,
+                    )
+                });
+                return Err(AppError::new(
+                    ErrorKind::Conflict,
+                    "Sync key was reset on another device; unlock with your new passphrase or backup words",
+                ));
             }
-            for entity_key in env.deleted_keys {
-                if let Some((entity_type, entity_id)) = entity_key.split_once(':') {
-                    let tomb_key = format!("tomb:{entity_key}");
-                    merged_batch.entry(tomb_key).or_insert_with(|| {
-                        serde_json::json!({
-                            "entityType": entity_type,
-                            "entityId": entity_id,
-                            "deletedAt": clamped_sent_at,
-                        })
-                        .to_string()
-                    });
-                }
-            }
-            for (entry_key, obj_hmac) in env.external_objects {
-                let url_resp = api_client
-                    .get(format!("{api_origin}/v1/sync/objects/{obj_hmac}"))
-                    .bearer_auth(&creds.access_token)
-                    .timeout(CLOUD_REQUEST_TIMEOUT)
-                    .send()
-                    .await
-                    .map_err(|e| AppError::network(format!("fetch object URL {entry_key}: {e}")))?;
-                if !url_resp.status().is_success() {
-                    continue;
-                }
-                let url_bytes = crate::http::read_response_bytes_bounded(url_resp, 64 * 1024)
-                    .await
-                    .map_err(AppError::network)?;
-                let obj_dl: ObjectDownloadResponse = serde_json::from_slice(&url_bytes)
-                    .map_err(|e| AppError::network(format!("invalid object download URL: {e}")))?;
-                let obj_resp = r2_client
-                    .get(&obj_dl.download_url)
+            local_key_epoch = key_epoch;
+
+            for delta in &pull.deltas {
+                let dl_resp = r2_client
+                    .get(&delta.download_url)
                     .timeout(OBJECT_TRANSFER_TIMEOUT)
                     .send()
                     .await
-                    .map_err(|e| AppError::network(format!("download object {entry_key}: {e}")))?;
-                if obj_resp.status().is_success() {
-                    let obj_ct =
-                        crate::http::read_response_bytes_bounded(obj_resp, MAX_DELTA_PAYLOAD_BYTES)
-                            .await
-                            .map_err(AppError::network)?;
-                    if let Ok(obj_plain) = cloud_crypto::decrypt_external_object(
-                        &subkeys.batch_key,
-                        &creds.uid,
-                        pull.key_epoch,
-                        &obj_hmac,
-                        &obj_ct,
-                    ) {
-                        if let Ok(val) = String::from_utf8(obj_plain) {
-                            merged_batch.insert(entry_key, val);
+                    .map_err(|e| {
+                        AppError::network(format!("download delta seq {}: {e}", delta.seq))
+                    })?;
+                let dl_status = dl_resp.status();
+                let ct = crate::http::read_response_bytes_bounded(dl_resp, MAX_DELTA_PAYLOAD_BYTES)
+                    .await
+                    .map_err(AppError::network)?;
+                if !dl_status.is_success() {
+                    return Err(map_http_error(dl_status, &ct));
+                }
+                let compressed = cloud_crypto::decrypt_delta_payload(
+                    &subkeys.batch_key,
+                    &creds.uid,
+                    pull.key_epoch,
+                    &delta.device_id,
+                    &ct,
+                )
+                .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+                let plain = decompress_zstd(&compressed)?;
+                let env: DeltaEnvelopePayload = serde_json::from_slice(&plain).map_err(|e| {
+                    AppError::new(ErrorKind::Crypto, format!("corrupt delta JSON: {e}"))
+                })?;
+                let clamped_sent_at =
+                    sync_engine::clamp_timestamp_ms(env.sent_at_ms, pull.server_time_ms, 300_000);
+
+                for (k, v) in env.entries {
+                    merged_batch.insert(k, v);
+                }
+                for entity_key in env.deleted_keys {
+                    if let Some((entity_type, entity_id)) = entity_key.split_once(':') {
+                        let tomb_key = format!("tomb:{entity_key}");
+                        merged_batch.entry(tomb_key).or_insert_with(|| {
+                            serde_json::json!({
+                                "entityType": entity_type,
+                                "entityId": entity_id,
+                                "deletedAt": clamped_sent_at,
+                            })
+                            .to_string()
+                        });
+                    }
+                }
+                for (entry_key, obj_hmac) in env.external_objects {
+                    let url_resp = api_client
+                        .get(format!("{api_origin}/v1/sync/objects/{obj_hmac}"))
+                        .bearer_auth(&creds.access_token)
+                        .timeout(CLOUD_REQUEST_TIMEOUT)
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            AppError::network(format!("fetch object URL {entry_key}: {e}"))
+                        })?;
+                    if !url_resp.status().is_success() {
+                        continue;
+                    }
+                    let url_bytes = crate::http::read_response_bytes_bounded(url_resp, 64 * 1024)
+                        .await
+                        .map_err(AppError::network)?;
+                    let obj_dl: ObjectDownloadResponse = serde_json::from_slice(&url_bytes)
+                        .map_err(|e| {
+                            AppError::network(format!("invalid object download URL: {e}"))
+                        })?;
+                    let obj_resp = r2_client
+                        .get(&obj_dl.download_url)
+                        .timeout(OBJECT_TRANSFER_TIMEOUT)
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            AppError::network(format!("download object {entry_key}: {e}"))
+                        })?;
+                    if obj_resp.status().is_success() {
+                        let obj_ct = crate::http::read_response_bytes_bounded(
+                            obj_resp,
+                            MAX_DELTA_PAYLOAD_BYTES,
+                        )
+                        .await
+                        .map_err(AppError::network)?;
+                        if let Ok(obj_plain) = cloud_crypto::decrypt_external_object(
+                            &subkeys.batch_key,
+                            &creds.uid,
+                            pull.key_epoch,
+                            &obj_hmac,
+                            &obj_ct,
+                        ) {
+                            if let Ok(val) = String::from_utf8(obj_plain) {
+                                merged_batch.insert(entry_key, val);
+                            }
                         }
                     }
                 }
+                total_pulled_deltas += 1;
             }
-            total_pulled_deltas += 1;
+
+            pulled_markers.extend(pull.deleted_markers);
+            let page_max = pull.deltas.last().map(|d| d.seq).unwrap_or(pull.latest_seq);
+            if pull.deltas.is_empty() || page_max <= pull_since || page_max >= pull.latest_seq {
+                break;
+            }
+            pull_since = page_max;
         }
 
-        if !pull.deleted_markers.is_empty() {
+        if !pulled_markers.is_empty() {
             store.with_connection(|conn| {
-                for marker in &pull.deleted_markers {
+                for marker in &pulled_markers {
                     let remote_key = format!("hmac:{}", marker.entity_hmac);
                     conn.execute(
                         "INSERT INTO cloud_deleted_markers (entity_key, entity_hmac, deleted_at_ms)
@@ -956,12 +1005,27 @@ async fn run_cloud_sync_round_with_clients(
 
         if !merged_batch.is_empty() {
             total_merged_entries += merged_batch.len();
+            for (k, v) in &merged_batch {
+                all_pulled_entries.insert(k.clone(), v.clone());
+            }
             store.with_connection(|conn| {
                 sqlite_merge_sync_entries_with_dir(conn, merged_batch, Some(data_dir))?;
                 Ok(())
             })?;
         }
-        last_cloud_seq = pull.latest_seq;
+        last_cloud_seq = latest_server_seq;
+        // Persist pulled seq & key_epoch immediately so a later push error doesn't lose pull progress.
+        let _ = store.with_connection(|conn| {
+            store_cloud_state(
+                conn,
+                &creds.uid,
+                None,
+                api_origin,
+                key_epoch,
+                last_cloud_seq,
+                None,
+            )
+        });
 
         // 2. Upload any local cached book blobs not yet marked 'ready' so their
         // `blobHash` is included in the metadata diff below.
@@ -970,20 +1034,23 @@ async fn run_cloud_sync_round_with_clients(
         }
 
         // 3. Collect local SQLite diff + deduplicated tombstones and push if anything changed.
-        let (candidates, known_hashes, tombstones, existing_deleted) =
-            store.with_connection(|conn| {
+        let (candidates, known_hashes, tombstones, existing_deleted_by_hmac) = store
+            .with_connection(|conn| {
                 let c = collect_sqlite_sync_entries_inner(conn, false)?;
                 let h = load_cloud_provision_hashes_inner(conn)?;
                 let t = collect_sqlite_tombstones_inner(conn)?;
                 let mut stmt =
-                    conn.prepare("SELECT entity_key, deleted_at_ms FROM cloud_deleted_markers")?;
+                    conn.prepare("SELECT entity_hmac, deleted_at_ms FROM cloud_deleted_markers")?;
                 let rows = stmt.query_map([], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
                 })?;
-                let mut existing = HashMap::new();
+                let mut existing: HashMap<String, i64> = HashMap::new();
                 for row in rows {
-                    let (k, ts) = row?;
-                    existing.insert(k, ts);
+                    let (hmac, ts) = row?;
+                    existing
+                        .entry(hmac)
+                        .and_modify(|cur| *cur = (*cur).max(ts))
+                        .or_insert(ts);
                 }
                 Ok((c, h, t, existing))
             })?;
@@ -1001,11 +1068,11 @@ async fn run_cloud_sync_round_with_clients(
                 .ok()
                 .and_then(|v| parse_sync_date(v.get("deletedAt")))
                 .unwrap_or_else(now_ms);
-            if existing_deleted.get(&entity_key).copied().unwrap_or(0) >= deleted_at_ms {
-                continue;
-            }
             let hmac = cloud_crypto::blinded_entity_hmac(&subkeys.index_key, &entity_key)
                 .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+            if existing_deleted_by_hmac.get(&hmac).copied().unwrap_or(0) >= deleted_at_ms {
+                continue;
+            }
             deleted_keys.push(entity_key);
             deleted_markers.push(DeletedMarkerWire {
                 entity_hmac: hmac,
@@ -1209,6 +1276,7 @@ async fn run_cloud_sync_round_with_clients(
         merged_entries: total_merged_entries,
         pushed_seq,
         last_cloud_seq,
+        pulled_entries: all_pulled_entries,
     })
 }
 
@@ -1263,6 +1331,15 @@ async fn upload_missing_book_blobs(
         let Some(file_path) = candidate_path else {
             continue;
         };
+        if let Ok(meta_fs) = std::fs::metadata(&file_path) {
+            if meta_fs.len() > 60 * 1024 * 1024 {
+                log::info!(
+                    "[cloud-sync] skipping blob upload for {book_id} (size {} exceeds 60 MiB gateway limit)",
+                    meta_fs.len()
+                );
+                continue;
+            }
+        }
 
         match upload_book_blob_with_clients(
             data_dir, store, api_origin, &book_id, &file_path, api_client, r2_client,
@@ -1601,6 +1678,17 @@ pub async fn cloud_auth_poll_device_login(
 #[tauri::command]
 pub async fn cloud_auth_logout(app: tauri::AppHandle) -> Result<(), AppError> {
     let (dir, store) = app_store(&app)?;
+    if let Ok(Some(creds)) = cloud_keystore::load_credentials(&dir) {
+        if let Ok(client) = crate::http::client() {
+            let api_origin = resolve_api_origin();
+            let _ = client
+                .post(format!("{api_origin}/v1/auth/logout"))
+                .bearer_auth(&creds.access_token)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await;
+        }
+    }
     logout_in(&dir, &store)
 }
 
@@ -1717,8 +1805,20 @@ pub async fn cloud_start_event_stream(app: tauri::AppHandle) -> Result<(), AppEr
             if *rx.borrow() {
                 break;
             }
-            let Ok(creds) = ensure_valid_creds_with_client(&dir, &api_origin, client).await else {
-                break;
+            let creds = match ensure_valid_creds_with_client(&dir, &api_origin, client).await {
+                Ok(c) => c,
+                Err(e) if matches!(e.kind(), ErrorKind::Unauthorized | ErrorKind::Forbidden) => {
+                    break;
+                }
+                Err(_) => {
+                    let jitter = u64::try_from(now_ms().unsigned_abs() % 500).unwrap_or(0);
+                    tokio::select! {
+                        _ = rx.changed() => break,
+                        _ = tokio::time::sleep(Duration::from_millis(backoff_ms + jitter)) => {}
+                    }
+                    backoff_ms = std::cmp::min(backoff_ms * 2, 60_000);
+                    continue;
+                }
             };
             let since_seq = store
                 .with_connection(load_cloud_state)

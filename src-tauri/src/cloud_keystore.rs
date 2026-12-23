@@ -92,6 +92,10 @@ pub fn load_dek(app_data_dir: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, AppE
     Ok(Some(Zeroizing::new(arr)))
 }
 
+pub fn clear_dek(app_data_dir: &Path) {
+    let _ = std::fs::remove_file(secrets_dir(app_data_dir).join(DEK_FILE));
+}
+
 pub fn clear_all_secrets(app_data_dir: &Path) {
     let dir = secrets_dir(app_data_dir);
     let _ = std::fs::remove_file(dir.join(CREDENTIALS_FILE));
