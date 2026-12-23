@@ -13,7 +13,7 @@ use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
 use rand::Rng;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
@@ -154,13 +154,17 @@ pub fn derive_subkeys(dek: &[u8; 32]) -> Result<CloudSubkeys, CloudCryptoError> 
     })
 }
 
+fn hmac_sha256(key: &[u8; 32], context: &str) -> Result<HmacSha256, CloudCryptoError> {
+    <HmacSha256 as HmacKeyInit>::new_from_slice(key)
+        .map_err(|_| CloudCryptoError::InvalidKeyMaterial(context.into()))
+}
+
 pub fn compute_key_check_tag(
     key_check_key: &[u8; 32],
     uid: &str,
     key_epoch: u32,
 ) -> Result<String, CloudCryptoError> {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(key_check_key)
-        .map_err(|_| CloudCryptoError::InvalidKeyMaterial("hmac key_check".into()))?;
+    let mut mac = hmac_sha256(key_check_key, "hmac key_check")?;
     mac.update(format!("{uid}:{key_epoch}").as_bytes());
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
@@ -198,8 +202,7 @@ pub fn blinded_entity_hmac(
     index_key: &[u8; 32],
     entity_key: &str,
 ) -> Result<String, CloudCryptoError> {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(index_key)
-        .map_err(|_| CloudCryptoError::InvalidKeyMaterial("hmac index_key".into()))?;
+    let mut mac = hmac_sha256(index_key, "hmac index_key")?;
     mac.update(b"entity:");
     mac.update(entity_key.as_bytes());
     Ok(hex::encode(mac.finalize().into_bytes()))
@@ -209,8 +212,7 @@ pub fn blinded_blob_hmac(
     index_key: &[u8; 32],
     file_sha256: &[u8; 32],
 ) -> Result<String, CloudCryptoError> {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(index_key)
-        .map_err(|_| CloudCryptoError::InvalidKeyMaterial("hmac index_key".into()))?;
+    let mut mac = hmac_sha256(index_key, "hmac index_key")?;
     mac.update(b"blob:");
     mac.update(file_sha256);
     Ok(hex::encode(mac.finalize().into_bytes()))
@@ -221,8 +223,7 @@ pub fn blinded_object_hmac(
     plaintext: &[u8],
 ) -> Result<String, CloudCryptoError> {
     let digest = Sha256::digest(plaintext);
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(index_key)
-        .map_err(|_| CloudCryptoError::InvalidKeyMaterial("hmac index_key".into()))?;
+    let mut mac = hmac_sha256(index_key, "hmac index_key")?;
     mac.update(b"object:");
     mac.update(&digest);
     Ok(hex::encode(mac.finalize().into_bytes()))
@@ -301,13 +302,13 @@ pub fn decrypt_blob_chunk(
 }
 
 fn aead_encrypt(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CloudCryptoError> {
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let cipher = ChaCha20Poly1305::new(&Key::from(*key));
     let mut nonce_bytes = [0_u8; 12];
     rand::rng().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let ct = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: plaintext,
                 aad,
@@ -325,9 +326,10 @@ fn aead_decrypt(key: &[u8; 32], aad: &[u8], data: &[u8]) -> Result<Vec<u8>, Clou
         return Err(CloudCryptoError::DecryptionFailed);
     }
     let (nonce_bytes, ct) = data.split_at(12);
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let nonce = Nonce::try_from(nonce_bytes).map_err(|_| CloudCryptoError::DecryptionFailed)?;
+    let cipher = ChaCha20Poly1305::new(&Key::from(*key));
     cipher
-        .decrypt(Nonce::from_slice(nonce_bytes), Payload { msg: ct, aad })
+        .decrypt(&nonce, Payload { msg: ct, aad })
         .map_err(|_| CloudCryptoError::DecryptionFailed)
 }
 
