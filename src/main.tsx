@@ -12,6 +12,23 @@ import "./index.css";
 registerReaderCoreRuntime();
 void initSentry(import.meta.env.VITE_SENTRY_DSN as string | undefined, import.meta.env.MODE);
 
+// Recover automatically once when a new web deployment invalidates old lazy chunk hashes.
+const CHUNK_RELOAD_KEY = "theorem_chunk_reload_at";
+if (typeof window !== "undefined") {
+    window.addEventListener("vite:preloadError", (event) => {
+        try {
+            const lastReload = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || "0");
+            if (Date.now() - lastReload > 15_000) {
+                sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+                event.preventDefault();
+                window.location.reload();
+            }
+        } catch {
+            // Ignore restricted storage contexts.
+        }
+    });
+}
+
 const DatabaseRecovery = lazy(() => import("./shell/DatabaseRecovery"));
 
 const rootElement = document.getElementById("root");

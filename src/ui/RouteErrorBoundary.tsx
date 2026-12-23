@@ -25,6 +25,21 @@ export class RouteErrorBoundary extends Component<Props, State> {
 
     componentDidCatch(error: Error, info: React.ErrorInfo) {
         void reportCaughtError("RouteErrorBoundary", error, info.componentStack);
+        const msg = error?.message ?? "";
+        if (
+            typeof window !== "undefined" &&
+            /dynamically imported module|Importing a module script failed/i.test(msg)
+        ) {
+            try {
+                const lastReload = Number(sessionStorage.getItem("theorem_chunk_reload_at") || "0");
+                if (Date.now() - lastReload > 15_000) {
+                    sessionStorage.setItem("theorem_chunk_reload_at", String(Date.now()));
+                    window.location.reload();
+                }
+            } catch {
+                // Ignore restricted storage contexts.
+            }
+        }
     }
 
     componentDidUpdate(prevProps: Props) {
@@ -34,6 +49,14 @@ export class RouteErrorBoundary extends Component<Props, State> {
     }
 
     handleRetry = () => {
+        const msg = this.state.error?.message ?? "";
+        if (
+            typeof window !== "undefined" &&
+            /dynamically imported module|Importing a module script failed/i.test(msg)
+        ) {
+            window.location.reload();
+            return;
+        }
         this.setState({ hasError: false, error: undefined });
         this.props.onReset?.();
     };
