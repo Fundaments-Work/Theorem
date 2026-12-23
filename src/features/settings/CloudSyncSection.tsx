@@ -5,6 +5,7 @@ import { isMobile, isTauri } from "../../core/lib/env";
 import { openExternalUrl } from "../../core/lib/open-external-url";
 import { canShowExternalUpgradeLinks, CLOUD_PORTAL_ACCOUNT_URL } from "../../core/lib/distribution";
 import { errorKind } from "../../core/lib/error-kind";
+import { formatRelativeDate } from "../../core/lib/utils";
 import {
     cloudAuthLogout,
     cloudAuthPollDeviceLogin,
@@ -15,7 +16,6 @@ import {
     cloudRedeemCoupon,
     cloudSyncNow,
     type CloudStatus,
-    type CloudSyncReport,
     type DeviceLoginStart,
 } from "../../core/lib/cloud-sync";
 import {
@@ -56,8 +56,6 @@ function WebCloudAccountCard() {
     const [recoveryReveal, setRecoveryReveal] = useState<string | null>(null);
     const [unlockMode, setUnlockMode] = useState<"passphrase" | "recovery">("passphrase");
     const [unlockSecret, setUnlockSecret] = useState("");
-    const [lastReport, setLastReport] = useState<CloudSyncReport | null>(null);
-
     const refresh = useCallback(async () => {
         try {
             const next = await webFetchAccountStatus();
@@ -78,7 +76,6 @@ function WebCloudAccountCard() {
         setError(null);
         try {
             await webCloudLogout(status?.uid);
-            setLastReport(null);
             setRecoveryReveal(null);
             notifyWebCloudUpdated();
             await refresh();
@@ -102,7 +99,7 @@ function WebCloudAccountCard() {
             setSetupConfirm("");
             setResetConfirmOpen(false);
             setRecoveryReveal(res.recoveryWords);
-            setNotice(`Encryption key initialized (epoch ${res.keyEpoch}). Save your 24 recovery words.`);
+            setNotice("Sync key initialized. Save your 24 recovery words.");
             await refresh();
         } catch (err) {
             setError(typeof err === "string" ? err : err instanceof Error ? err.message : String(err));
@@ -117,16 +114,14 @@ function WebCloudAccountCard() {
         setNotice(null);
         setBusy("key-unlock");
         try {
-            const epoch =
-                unlockMode === "passphrase"
-                    ? await webCloudKeyUnlock(unlockSecret, undefined)
-                    : await webCloudKeyUnlock(undefined, unlockSecret);
+            if (unlockMode === "passphrase") {
+                await webCloudKeyUnlock(unlockSecret, undefined);
+            } else {
+                await webCloudKeyUnlock(undefined, unlockSecret);
+            }
             setUnlockSecret("");
-            setNotice(`Sync key unlocked (epoch ${epoch}). Running first sync…`);
-            await refresh();
-            const report = await webCloudSyncNow();
-            setLastReport(report);
-            setNotice(null);
+            await webCloudSyncNow();
+            setNotice("Sync unlocked and up to date.");
             notifyWebCloudUpdated();
             await refresh();
         } catch (err) {
@@ -141,8 +136,8 @@ function WebCloudAccountCard() {
         setNotice(null);
         setBusy("sync");
         try {
-            const report = await webCloudSyncNow();
-            setLastReport(report);
+            await webCloudSyncNow();
+            setNotice("Cloud sync complete.");
             notifyWebCloudUpdated();
             await refresh();
         } catch (err) {
@@ -166,7 +161,7 @@ function WebCloudAccountCard() {
                 <div className="p-2 bg-[var(--color-surface-muted)] text-[color:var(--color-text-muted)]">
                     <Cloud className="w-5 h-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                     <h2 className="text-[color:var(--color-text-primary)]">Theorem Cloud Sync</h2>
                     <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
                         Unlock your end-to-end encrypted library to read synced books, highlights, and progress on the web.
@@ -195,7 +190,7 @@ function WebCloudAccountCard() {
                         <KeyRound className="w-4 h-4" />
                         <span>24-word recovery key — write these down; they cannot be shown again</span>
                     </div>
-                    <p className="font-mono text-xs bg-[var(--color-background)] border border-[var(--color-border)] p-3 select-all text-[color:var(--color-text-primary)]">
+                    <p className="font-mono text-xs break-words [overflow-wrap:anywhere] bg-[var(--color-background)] border border-[var(--color-border)] p-3 select-all text-[color:var(--color-text-primary)]">
                         {recoveryReveal}
                     </p>
                     <Button variant="ghost" onClick={() => setRecoveryReveal(null)}>
@@ -230,12 +225,12 @@ function WebCloudAccountCard() {
                 <div className="border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
                     <div className="p-4 flex flex-wrap items-center justify-between gap-3">
                         <div>
-                            <p className="text-sm text-[color:var(--color-text-primary)]">
-                                {status?.email || status?.uid}
+                            <p className="text-sm text-[color:var(--color-text-primary)] break-words">
+                                {status?.email || "Signed in"}
                             </p>
                             <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
                                 {unlocked
-                                    ? `Key unlocked (epoch ${status?.keyEpoch ?? 1}) • seq ${status?.lastCloudSeq ?? 0}`
+                                    ? "Sync active"
                                     : keyInitialized
                                       ? "Sync key locked — enter your passphrase or recovery key"
                                       : "Initialize a sync passphrase to encrypt this library"}
@@ -269,7 +264,7 @@ function WebCloudAccountCard() {
                                     <ShieldCheck className="w-4 h-4 text-[color:var(--color-accent)]" />
                                     <span>
                                         {status?.lastCloudSyncAt
-                                            ? `Last synced ${status.lastCloudSyncAt}`
+                                            ? `Last synced ${formatRelativeDate(status.lastCloudSyncAt)}`
                                             : "Ready to pull encrypted books and progress"}
                                     </span>
                                 </div>
@@ -278,17 +273,10 @@ function WebCloudAccountCard() {
                                     {busy === "sync" ? "Syncing..." : "Sync Now"}
                                 </Button>
                             </div>
-                            {lastReport && (
-                                <p className="text-xs font-mono text-[color:var(--color-text-muted)]">
-                                    Pulled {lastReport.pulledDeltas} delta(s), merged {lastReport.mergedEntries} item(s)
-                                    {lastReport.pushedSeq ? `, pushed seq ${lastReport.pushedSeq}` : ""}
-                                    .
-                                </p>
-                            )}
                         </div>
                     ) : !keyInitialized || resetConfirmOpen ? (
                         <form onSubmit={(e) => void handleKeySetup(e)} className="p-4 space-y-3">
-                            <div className="flex items-center justify-between gap-2 text-xs text-[color:var(--color-text-primary)]">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[color:var(--color-text-primary)]">
                                 <span className="flex items-center gap-2">
                                     <Lock className="w-3.5 h-3.5" />
                                     <span>
@@ -320,7 +308,7 @@ function WebCloudAccountCard() {
                                     value={setupPassphrase}
                                     onChange={(e) => setSetupPassphrase(e.target.value)}
                                     placeholder="New sync passphrase"
-                                    className="flex-1 min-w-[180px] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                    className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                 />
                                 <input
                                     type="password"
@@ -329,7 +317,7 @@ function WebCloudAccountCard() {
                                     value={setupConfirm}
                                     onChange={(e) => setSetupConfirm(e.target.value)}
                                     placeholder="Confirm passphrase"
-                                    className="flex-1 min-w-[180px] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                    className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                 />
                                 <Button type="submit" disabled={busy !== null}>
                                     {busy === "key-setup"
@@ -347,26 +335,26 @@ function WebCloudAccountCard() {
                                     <KeyRound className="w-3.5 h-3.5" />
                                     Unlock your existing sync key
                                 </span>
-                                <div className="flex gap-3 text-xs">
+                                <div className="flex flex-wrap gap-2 text-xs">
                                     <button
                                         type="button"
                                         onClick={() => setUnlockMode("passphrase")}
-                                        className={
+                                        className={`min-h-10 px-2 ${
                                             unlockMode === "passphrase"
                                                 ? "text-[color:var(--color-accent)] underline"
                                                 : "text-[color:var(--color-text-muted)]"
-                                        }
+                                        }`}
                                     >
                                         Passphrase
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => setUnlockMode("recovery")}
-                                        className={
+                                        className={`min-h-10 px-2 ${
                                             unlockMode === "recovery"
                                                 ? "text-[color:var(--color-accent)] underline"
                                                 : "text-[color:var(--color-text-muted)]"
-                                        }
+                                        }`}
                                     >
                                         24-word recovery key
                                     </button>
@@ -383,7 +371,7 @@ function WebCloudAccountCard() {
                                             ? "Enter sync passphrase"
                                             : "Enter 24 recovery words separated by spaces"
                                     }
-                                    className="flex-1 min-w-[200px] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                    className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                 />
                                 <Button type="submit" disabled={busy !== null}>
                                     {busy === "key-unlock" ? "Unlocking..." : "Unlock & Sync"}
@@ -425,7 +413,6 @@ export function CloudSyncSection() {
     const [recoveryReveal, setRecoveryReveal] = useState<string | null>(null);
     const [unlockMode, setUnlockMode] = useState<"passphrase" | "recovery">("passphrase");
     const [unlockSecret, setUnlockSecret] = useState("");
-    const [lastReport, setLastReport] = useState<CloudSyncReport | null>(null);
 
     const pollTimerRef = useRef<number | null>(null);
 
@@ -499,7 +486,6 @@ export function CloudSyncSection() {
         setBusy("logout");
         try {
             await cloudAuthLogout();
-            setLastReport(null);
             setNotice("Signed out of Cloud Sync on this device. Local books are untouched.");
             await refreshStatus();
         } catch (err) {
@@ -539,7 +525,7 @@ export function CloudSyncSection() {
             setSetupPassphrase("");
             setResetConfirmOpen(false);
             setRecoveryReveal(result.recoveryWords);
-            setNotice(`Sync key initialized (epoch ${result.keyEpoch}). Save the 24 recovery words below now.`);
+            setNotice("Sync key initialized. Save the 24 recovery words below now.");
             await refreshStatus();
         } catch (err) {
             setError(formatError(err));
@@ -555,12 +541,12 @@ export function CloudSyncSection() {
         setNotice(null);
         setBusy("unlock");
         try {
-            const epoch = await cloudKeyUnlock(
+            await cloudKeyUnlock(
                 unlockMode === "passphrase" ? secret : undefined,
                 unlockMode === "recovery" ? secret : undefined,
             );
             setUnlockSecret("");
-            setNotice(`Sync key unlocked (epoch ${epoch}).`);
+            setNotice("Sync key unlocked.");
             await refreshStatus();
         } catch (err) {
             setError(formatError(err));
@@ -574,11 +560,8 @@ export function CloudSyncSection() {
         setNotice(null);
         setBusy("sync");
         try {
-            const report = await cloudSyncNow();
-            setLastReport(report);
-            setNotice(
-                `Cloud sync finished: pulled ${report.pulledDeltas} delta(s) (${report.mergedEntries} entries), seq ${report.lastCloudSeq}.`,
-            );
+            await cloudSyncNow();
+            setNotice("Cloud sync complete.");
             await refreshStatus();
         } catch (err) {
             setError(formatError(err));
@@ -602,9 +585,6 @@ export function CloudSyncSection() {
                 </div>
                 <div>
                     <h2 className="text-[color:var(--color-text-primary)]">Theorem Cloud Sync</h2>
-                    <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
-                        Optional end-to-end encrypted cloud backup and sync. Local reading and free LAN P2P sync below work offline without an account.
-                    </p>
                 </div>
             </div>
 
@@ -629,7 +609,7 @@ export function CloudSyncSection() {
                         <KeyRound className="w-4 h-4" />
                         <span>24-word recovery key — write these down; they cannot be shown again</span>
                     </div>
-                    <p className="font-mono text-xs bg-[var(--color-background)] border border-[var(--color-border)] p-3 select-all text-[color:var(--color-text-primary)]">
+                    <p className="font-mono text-xs break-words [overflow-wrap:anywhere] bg-[var(--color-background)] border border-[var(--color-border)] p-3 select-all text-[color:var(--color-text-primary)]">
                         {recoveryReveal}
                     </p>
                     <Button variant="ghost" onClick={() => setRecoveryReveal(null)}>
@@ -687,12 +667,12 @@ export function CloudSyncSection() {
                 <div className="border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
                     <div className="p-4 flex flex-wrap items-center justify-between gap-3">
                         <div>
-                            <p className="text-sm text-[color:var(--color-text-primary)]">
-                                {status?.email || status?.uid}
+                            <p className="text-sm text-[color:var(--color-text-primary)] break-words">
+                                {status?.email || "Signed in"}
                             </p>
                             <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
                                 {unlocked
-                                    ? `Key unlocked (epoch ${status?.keyEpoch ?? 1}) • seq ${status?.lastCloudSeq ?? 0}`
+                                    ? "Sync active"
                                     : "Sync key locked — enter your passphrase or recovery key"}
                             </p>
                         </div>
@@ -724,7 +704,7 @@ export function CloudSyncSection() {
                                     <ShieldCheck className="w-4 h-4 text-[color:var(--color-accent)]" />
                                     <span>
                                         {status?.lastCloudSyncAt
-                                            ? `Last synced ${status.lastCloudSyncAt}`
+                                            ? `Last synced ${formatRelativeDate(status.lastCloudSyncAt)}`
                                             : "Ready to run first encrypted sync round"}
                                     </span>
                                 </div>
@@ -733,17 +713,11 @@ export function CloudSyncSection() {
                                     {busy === "sync" ? "Syncing..." : "Sync Now"}
                                 </Button>
                             </div>
-                            {lastReport && (
-                                <p className="text-xs font-mono text-[color:var(--color-text-muted)]">
-                                    pulled={lastReport.pulledDeltas} merged={lastReport.mergedEntries} pushedSeq=
-                                    {lastReport.pushedSeq ?? "none"} cloudSeq={lastReport.lastCloudSeq}
-                                </p>
-                            )}
                         </div>
                     ) : (
                         <div className="p-4 space-y-4">
                             <div className="space-y-2">
-                                <div className="flex items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
                                     <span className="text-xs text-[color:var(--color-text-primary)] flex items-center gap-1.5">
                                         <Lock className="w-3.5 h-3.5" />
                                         Unlock existing account
@@ -752,12 +726,14 @@ export function CloudSyncSection() {
                                         <Button
                                             variant={unlockMode === "passphrase" ? "primary" : "ghost"}
                                             onClick={() => setUnlockMode("passphrase")}
+                                            className="min-h-10"
                                         >
                                             Passphrase
                                         </Button>
                                         <Button
                                             variant={unlockMode === "recovery" ? "primary" : "ghost"}
                                             onClick={() => setUnlockMode("recovery")}
+                                            className="min-h-10"
                                         >
                                             24 words
                                         </Button>
@@ -778,7 +754,7 @@ export function CloudSyncSection() {
                                                 ? "Sync passphrase"
                                                 : "24-word recovery key"
                                         }
-                                        className="flex-1 min-w-[14rem] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                        className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                     />
                                     <Button onClick={() => void handleUnlockKey()} disabled={busy !== null}>
                                         Unlock
@@ -797,7 +773,7 @@ export function CloudSyncSection() {
                                         onChange={(e) => setSetupPassphrase(e.target.value)}
                                         placeholder="Choose strong sync passphrase"
                                         aria-label="New sync passphrase"
-                                        className="flex-1 min-w-[14rem] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                        className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                     />
                                     <Button
                                         variant="ghost"
@@ -817,7 +793,7 @@ export function CloudSyncSection() {
                                 {resetConfirmOpen && (
                                     <div className="border border-[var(--color-error)] p-3 space-y-2">
                                         <p className="text-xs text-[color:var(--color-text-primary)]">
-                                            Resetting increments keyEpoch and invalidates older encrypted cloud data. Continue?
+                                            Resetting replaces the encryption key and makes existing cloud data unavailable. Continue?
                                         </p>
                                         <div className="flex gap-2">
                                             <Button
@@ -847,7 +823,7 @@ export function CloudSyncSection() {
                             onChange={(e) => setCouponCode(e.target.value)}
                             placeholder="Beta or invite coupon code"
                             aria-label="Coupon code"
-                            className="flex-1 min-w-[14rem] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 font-mono text-xs uppercase text-[color:var(--color-text-primary)]"
+                            className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 font-mono text-xs uppercase text-[color:var(--color-text-primary)]"
                         />
                         <Button
                             variant="ghost"

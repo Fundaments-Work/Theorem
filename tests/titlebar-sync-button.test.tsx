@@ -10,10 +10,11 @@ import { createRoot, type Root } from "react-dom/client";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { tauri, paired, syncAll } = vi.hoisted(() => ({
+const { tauri, paired, syncAll, webStatus } = vi.hoisted(() => ({
     tauri: { value: true },
     paired: { value: [] as Array<{ deviceId: string }> },
     syncAll: vi.fn(async () => undefined),
+    webStatus: { value: { signedIn: true, keyUnlocked: false, keyEpoch: 0 } },
 }));
 
 vi.mock("../src/core/lib/env", () => ({
@@ -29,7 +30,7 @@ vi.mock("../src/core/lib/sync-orchestrator", () => ({
     syncAllPairedDevices: syncAll,
 }));
 vi.mock("../src/core/lib/web-cloud-sync", () => ({
-    webFetchAccountStatus: async () => ({ signedIn: true, keyUnlocked: false, keyEpoch: 0 }),
+    webFetchAccountStatus: async () => webStatus.value,
     webCloudSyncNow: async () => undefined,
 }));
 
@@ -54,6 +55,7 @@ async function clickSync() {
 beforeEach(() => {
     tauri.value = true;
     paired.value = [];
+    webStatus.value = { signedIn: true, keyUnlocked: false, keyEpoch: 0 };
     syncAll.mockClear();
     sessionStorage.clear();
     useUIStore.getState().setRoute("library");
@@ -80,6 +82,36 @@ describe("titlebar sync button", () => {
         await render();
         await clickSync();
         expect(useUIStore.getState().currentRoute).toBe("settings");
+    });
+
+    it("keeps sign-in and unlock actions available on narrow web titlebars", async () => {
+        tauri.value = false;
+        webStatus.value = { signedIn: false, keyUnlocked: false, keyEpoch: 0 };
+        await render();
+
+        const signInButton = Array.from(document.querySelectorAll("button")).find((button) =>
+            button.textContent?.includes("Sign in"),
+        );
+        expect(signInButton).toBeTruthy();
+        expect(signInButton?.className).not.toContain("hidden");
+
+        act(() => root?.unmount());
+        root = null;
+        document.body.innerHTML = "";
+
+        webStatus.value = { signedIn: true, keyUnlocked: false, keyEpoch: 1 };
+        await render();
+        const unlockButton = Array.from(document.querySelectorAll("button")).find((button) =>
+            button.textContent?.includes("Unlock sync"),
+        );
+        expect(unlockButton).toBeTruthy();
+        expect(unlockButton?.className).not.toContain("hidden");
+        await act(async () => unlockButton!.click());
+
+        const unlockForm = document.querySelector("form");
+        expect(unlockForm?.className).toContain("fixed");
+        expect(unlockForm?.className).toContain("inset-x-3");
+        expect(unlockForm?.className).toContain("sm:absolute");
     });
 
     it("syncs every paired device and stays on the page", async () => {

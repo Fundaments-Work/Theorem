@@ -18,8 +18,13 @@ The `AppSettings` type is also used as the Zod schema (`AppSettingsSchema`) for 
 ## Settings Page Tabs
 
 The Settings page (`Settings.tsx`) shows General, Dictionary, Devices & Export,
-Data & Storage, About and Help. Desktop also shows Shortcuts; phones use a
-three-column, two-row grid with every tab visible.
+Data & Storage, About and Help. Desktop also shows Shortcuts; phones wrap all
+tabs into visible, touch-sized rows.
+
+Cloud Sync status uses a friendly account label and relative local sync time;
+sequence, key-epoch and delta counters are not shown. In the web titlebar,
+sign-in and key-unlock actions remain available on phones, and the unlock panel
+is constrained to the viewport.
 
 ### General
 - Theme: Light, Dark, System

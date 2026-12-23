@@ -721,14 +721,14 @@ export const SettingsPage = memo(function SettingsPage() {
             <div className="mb-8 space-y-3">
                 {/* Phones: every tab visible at once (a sideways-scrolling row hid most of them). */}
                 <div className="sm:hidden">
-                    <div className="grid grid-cols-3 gap-1">
+                    <div className="flex flex-wrap gap-1">
                         {tabButtons.map((tab) => (
                             <button
                                 key={tab.id}
                                 aria-pressed={activeTab === tab.id}
                                 onClick={() => setActiveTab(tab.id)}
                                 className={cn(
-                                    "flex min-w-0 items-center justify-center border border-[var(--color-border)] px-2 py-2.5 font-sans text-[11px] transition-colors",
+                                    "flex min-h-10 min-w-0 flex-[1_1_28%] items-center justify-center border border-[var(--color-border)] px-2 py-2.5 font-sans text-[11px] transition-colors",
                                     activeTab === tab.id
                                         ? "ui-selected"
                                         : "bg-[var(--color-surface)] text-[color:var(--color-text-secondary)]"
@@ -1223,7 +1223,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                         })}
                                         aria-label="Export folder"
                                         placeholder="Select a folder for exported Markdown notes"
-                                        className="min-w-[20rem] sm:w-[28rem]"
+                                        className="w-full min-w-0 sm:w-[28rem]"
                                     />
                                     <Button
                                         onClick={() => {
@@ -1346,7 +1346,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                                 updateVaultSettings({ highlightsFileName: normalized });
                                             }}
                                             placeholder="Books"
-                                            className="min-w-[16rem]"
+                                            className="w-full min-w-0 sm:min-w-[16rem]"
                                         />
                                     </div>
                                     <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
@@ -1365,7 +1365,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                                 updateVaultSettings({ vocabularyFileName: trimmed });
                                             }}
                                             placeholder="Vocabulary.md"
-                                            className="min-w-[16rem]"
+                                            className="w-full min-w-0 sm:min-w-[16rem]"
                                         />
                                     </div>
                                 </div>
