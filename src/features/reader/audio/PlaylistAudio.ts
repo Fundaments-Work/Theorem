@@ -1,4 +1,6 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
 import type { AudioTrackPart } from "../../../core/types";
+import { isTauri } from "../../../core/lib/env";
 import { isSafeWebUrl } from "../../../core/lib/url-safety";
 import type { AudiobookAudio } from "./native-audiobook";
 
@@ -135,8 +137,13 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         this.partIndex = clampedIndex;
         this.wantsPlay = autoPlay;
         this.error = null;
-        const targetUrl = this.parts[clampedIndex].url;
-        if (!isSafeWebUrl(targetUrl)) {
+        const rawUrl = this.parts[clampedIndex].url;
+        const targetUrl = isSafeWebUrl(rawUrl)
+            ? rawUrl
+            : isTauri() && rawUrl && !rawUrl.startsWith("javascript:") && !rawUrl.startsWith("data:")
+                ? convertFileSrc(rawUrl)
+                : "";
+        if (!targetUrl) {
             this.error = { code: 4 };
             this.wantsPlay = false;
             this.paused = true;

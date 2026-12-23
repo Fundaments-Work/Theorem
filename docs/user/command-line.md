@@ -15,6 +15,7 @@ Every subcommand and its options, as printed by `theorem --help` and the help of
 | `theorem search <query> [book_id] [--limit N]` | Without a book id: finds books whose title or author contains every word of the query (a word also matches the start of a longer one, so `dun` finds Dune). With a book id: searches the text of that book. `--limit` caps the results (default 50) |
 | `theorem read <book_id> [--chapter N] [--cfi <cfi>]` | Prints one chapter as plain text. `--chapter` is 1-based and defaults to 1. `--cfi` prints the text at an EPUB location |
 | `theorem dict <term> [--online]` | Looks the term up in your installed StarDict and MDict dictionaries. `--online` also asks the online dictionary service |
+| `theorem dict import [--format stardict\|mdict] <path>` | Imports a local StarDict folder/`.ifo`/`.zip` or an MDict `.mdx` dictionary into offline storage |
 | `theorem extract <url>` | Fetches a web page and prints the article text |
 | `theorem library list [--format table\|json]` | Lists your books |
 | `theorem library info <book_id>` | Shows details for one book |
@@ -180,7 +181,7 @@ whole graphemes, including CJK characters, combining marks and joined emoji.
 | Where | Keys |
 | :--- | :--- |
 | Library list | `j` or Down, `k` or Up to move; Enter to read; `o` to open the book in the Theorem window; `/` to filter by title or author (Esc clears); `q` to quit; `?` for help |
-| Reader | `j`/`k` or the arrow keys to scroll; Page Up and Page Down to scroll by 20 lines; `g` or Home for the top; `]`, `l` or Right for the next chapter; `[`, `h` or Left for the previous chapter; Esc or Backspace back to the list; `?` for help |
+| Reader | `j`/`k` or the arrow keys to scroll; Page Up and Page Down to scroll by 20 lines; `g` or Home for the top; `/` to search in book (`n`/`N` for next/previous match, `Enter`/`Esc` to exit prompt); `]`, `l` or Right for the next chapter; `[`, `h` or Left for the previous chapter; Esc or Backspace back to the list; `?` for help |
 
 ## What can the command line not do?
 

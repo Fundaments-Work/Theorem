@@ -380,6 +380,29 @@ export async function importStarDictDictionary(
     const list = Array.from(files);
     const find = (extension: string) => list.find((file) => file.name.toLowerCase().endsWith(extension));
 
+    const mdxFile = find(".mdx");
+    if (mdxFile) {
+        if (!isTauri()) {
+            throw new Error("MDict (.mdx) dictionary import is available in the Theorem desktop app.");
+        }
+        const { invoke } = await import("@tauri-apps/api/core");
+        const bytes = Array.from(new Uint8Array(await mdxFile.arrayBuffer()));
+        const result = await invoke<{
+            id: string;
+            name: string;
+            language: string;
+            sizeBytes: number;
+        }>("mdx_import_bytes", { filename: mdxFile.name, bytes });
+        return {
+            id: result.id,
+            name: result.name,
+            language: result.language,
+            format: "mdx",
+            sizeBytes: result.sizeBytes,
+            importedAt: new Date(),
+        };
+    }
+
     const ifoFile = find(".ifo");
     const idxFile = find(".idx") || find(".index");
     const dictFile = list.find(

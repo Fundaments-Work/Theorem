@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { toast } from "sonner";
-import { isTauriDesktop } from "../../../core/lib/env";
+import { isAndroid, isTauriDesktop } from "../../../core/lib/env";
 import { useLibraryStore, useSettingsStore } from "../../../core/store";
 import type { AppRoute, AudioChapter } from "../../../core/types";
 import { getNeuralStatus, immersionPlayer, resolveNeuralVoice } from "../audio/ImmersionPlayer";
 import { showTtsError } from "../audio/tts-errors";
 import type { ReaderViewportHandle } from "../components/ReaderViewport";
 import type { MediaOverlayPlayer } from "../engines/foliate-engine";
+import type { PDFJsEngineRef } from "../engines/pdfjs-engine";
 
 export interface UseReaderAudioAndTtsParams {
     currentBookId?: string;
     readerRef: RefObject<ReaderViewportHandle | null>;
+    pdfReaderRef?: RefObject<PDFJsEngineRef | null>;
     isPdfFormat: boolean;
     ttsEnabled: boolean;
     immersionMode: boolean;
@@ -27,6 +29,7 @@ export interface UseReaderAudioAndTtsParams {
 export function useReaderAudioAndTts({
     currentBookId,
     readerRef,
+    pdfReaderRef,
     isPdfFormat,
     ttsEnabled,
     immersionMode,
@@ -42,21 +45,64 @@ export function useReaderAudioAndTts({
     // Set when the listener chose "Use system voice" after a neural failure; kept while the reader is open.
     const ttsPlatformOnlyRef = useRef(false);
     const ttsSpeakOptions = useCallback(
-        () => ({
-            voice: ttsVoice,
-            speed: ttsSpeed,
-            lang: useLibraryStore.getState().getBook(currentBookId || "")?.language?.slice(0, 2) || "en",
-            engine: ttsPlatformOnlyRef.current ? ("platform" as const) : ("auto" as const),
-        }),
+        () => {
+            const book = useLibraryStore.getState().getBook(currentBookId || "");
+            return {
+                voice: ttsVoice,
+                speed: ttsSpeed,
+                lang: book?.language?.slice(0, 2) || "en",
+                engine: ttsPlatformOnlyRef.current ? ("platform" as const) : ("auto" as const),
+                title: book?.title,
+                author: book?.author,
+            };
+        },
         [ttsVoice, ttsSpeed, currentBookId],
     );
 
     // Text of the page that just finished narrating, to recognise the end of the book.
     const lastSpokenTtsTextRef = useRef("");
 
+    const readVisibleTtsData = useCallback(async () => {
+        if (isPdfFormat) {
+            return await pdfReaderRef?.current?.getVisiblePageTextForTts() ?? null;
+        }
+        return readerRef.current?.getVisibleTextForTts?.() ?? null;
+    }, [isPdfFormat, pdfReaderRef, readerRef]);
+
     const handleTtsComplete = useCallback(async () => {
-        if (isPdfFormat || !ttsEnabled || !immersionMode) return;
+        if (!ttsEnabled || !immersionMode) return;
         const finished = lastSpokenTtsTextRef.current;
+        if (isPdfFormat) {
+            const pdf = pdfReaderRef?.current;
+            if (!pdf) {
+                setTtsState("idle");
+                return;
+            }
+            const MAX_BLANK_PAGES = 5;
+            let currentPage = pdf.getCurrentPage();
+            const totalPages = pdf.getTotalPages();
+            for (let attempt = 0; attempt <= MAX_BLANK_PAGES; attempt++) {
+                if (currentPage >= totalPages) {
+                    lastSpokenTtsTextRef.current = "";
+                    setTtsState("idle");
+                    toast("Reached the end of the book");
+                    return;
+                }
+                pdf.nextPage();
+                await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+                currentPage = pdf.getCurrentPage();
+                const newData = await pdf.getVisiblePageTextForTts();
+                const text = newData?.text?.trim();
+                if (!newData || !text) continue;
+                lastSpokenTtsTextRef.current = text;
+                setTtsData({ text: newData.text, startWordId: newData.startWordId });
+                void immersionPlayer.speak(newData.text, ttsSpeakOptions());
+                return;
+            }
+            setTtsState("idle");
+            return;
+        }
+
         // Skip pages with nothing to read (images, blank pages) instead of going quiet.
         const MAX_BLANK_PAGES = 5;
         for (let attempt = 0; attempt <= MAX_BLANK_PAGES; attempt++) {
@@ -78,25 +124,39 @@ export function useReaderAudioAndTts({
             return;
         }
         setTtsState("idle");
-    }, [isPdfFormat, ttsEnabled, immersionMode, readerRef, setTtsData, setTtsState, ttsSpeakOptions]);
+    }, [isPdfFormat, pdfReaderRef, ttsEnabled, immersionMode, readerRef, setTtsData, setTtsState, ttsSpeakOptions]);
 
     const handleTtsPlay = useCallback(() => {
         if (ttsState === "paused" || immersionPlayer.state === "paused") {
             void immersionPlayer.resume();
             return;
         }
-        let text = ttsData?.text?.trim();
-        if (!text) {
-            const data = readerRef.current?.getVisibleTextForTts?.();
-            if (data?.text?.trim()) {
-                setTtsData(data);
-                text = data.text.trim();
+        void (async () => {
+            let text = ttsData?.text?.trim();
+            let scanned = false;
+            if (!text) {
+                const data = await readVisibleTtsData();
+                if (data?.text?.trim()) {
+                    setTtsData({ text: data.text, startWordId: data.startWordId });
+                    text = data.text.trim();
+                } else if (isPdfFormat && data && "isScanned" in data && data.isScanned) {
+                    scanned = true;
+                }
             }
-        }
-        if (!text) return;
-        lastSpokenTtsTextRef.current = text;
-        void immersionPlayer.speak(text, ttsSpeakOptions());
-    }, [readerRef, setTtsData, ttsState, ttsData, ttsSpeakOptions]);
+            if (!text) {
+                if (isPdfFormat) {
+                    toast(
+                        scanned
+                            ? "This PDF page appears to be scanned (no selectable text layer to read aloud)."
+                            : "No readable text found on this PDF page.",
+                    );
+                }
+                return;
+            }
+            lastSpokenTtsTextRef.current = text;
+            void immersionPlayer.speak(text, ttsSpeakOptions());
+        })();
+    }, [isPdfFormat, readVisibleTtsData, setTtsData, ttsState, ttsData, ttsSpeakOptions]);
 
     const handleTtsPause = useCallback(() => {
         immersionPlayer.pause();
@@ -266,16 +326,30 @@ export function useReaderAudioAndTts({
                 setTtsState(state);
             },
             onNearEnd: () => {
+                if (isPdfFormat) {
+                    void pdfReaderRef?.current?.getNextPageTextForTts().then((next) => {
+                        if (next?.text) {
+                            void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                            if (isAndroid()) void immersionPlayer.enqueueUpcomingPages([next.text]);
+                        }
+                    });
+                    return;
+                }
                 const next = readerRef.current?.getNextPageTextForTts?.();
-                if (next?.text) void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                if (next?.text) {
+                    void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                    if (isAndroid()) void immersionPlayer.enqueueUpcomingPages([next.text]);
+                }
             },
             onError: (message, engine) => {
                 setTtsState("idle");
                 showTtsError(message, engine, () => {
                     ttsPlatformOnlyRef.current = true;
-                    const text = lastSpokenTtsTextRef.current
-                        || readerRef.current?.getVisibleTextForTts?.()?.text?.trim();
-                    if (text) void immersionPlayer.speak(text, ttsSpeakOptions());
+                    void (async () => {
+                        const text = lastSpokenTtsTextRef.current
+                            || (await readVisibleTtsData())?.text?.trim();
+                        if (text) void immersionPlayer.speak(text, ttsSpeakOptions());
+                    })();
                 });
             },
             onWarning: (message) => {
@@ -283,7 +357,7 @@ export function useReaderAudioAndTts({
             },
             onComplete: handleTtsComplete,
         });
-    }, [handleTtsComplete, readerRef, setTtsState, ttsSpeakOptions]);
+    }, [handleTtsComplete, isPdfFormat, pdfReaderRef, readVisibleTtsData, readerRef, setTtsState, ttsSpeakOptions]);
 
     useEffect(() => {
         return () => {
@@ -293,11 +367,24 @@ export function useReaderAudioAndTts({
 
     // Neural voice: warm the next page's first synthesized chunks while the
     // current page reads, so turning the page doesn't wait on synthesis.
+    // On Android, also stage the next page in the native background queue.
     useEffect(() => {
-        if (isPdfFormat || !ttsEnabled || !immersionMode || !ttsData || mediaOverlay) return;
+        if (!ttsEnabled || !immersionMode || !ttsData || mediaOverlay) return;
+        if (isPdfFormat) {
+            void pdfReaderRef?.current?.getNextPageTextForTts().then((next) => {
+                if (next?.text) {
+                    void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+                    if (isAndroid()) void immersionPlayer.enqueueUpcomingPages([next.text]);
+                }
+            });
+            return;
+        }
         const next = readerRef.current?.getNextPageTextForTts?.();
-        if (next?.text) void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
-    }, [ttsData, isPdfFormat, ttsEnabled, immersionMode, mediaOverlay, readerRef, ttsSpeakOptions]);
+        if (next?.text) {
+            void immersionPlayer.prefetch(next.text, ttsSpeakOptions());
+            if (isAndroid()) void immersionPlayer.enqueueUpcomingPages([next.text]);
+        }
+    }, [ttsData, isPdfFormat, pdfReaderRef, ttsEnabled, immersionMode, mediaOverlay, readerRef, ttsSpeakOptions]);
 
     return {
         readerUnmountedRef,

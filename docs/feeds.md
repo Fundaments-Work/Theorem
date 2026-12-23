@@ -68,6 +68,13 @@ Opened articles are converted to a synthetic EPUB (`convertArticleToEpubBlob`) a
 - **Synthetic book ID**: `rss:<articleId>` — allows annotations to use the same data model
 - **Per-article annotations**: Highlights and notes work the same way as in books
 
+## On-Device Signal Ranking & Story Clustering
+
+`FeedsPage` supports **Recent** and **Signal** sorting alongside cross-feed near-duplicate clustering without external network calls (`theorem-core/src/rss_signal.rs`, `src/core/lib/rss-intelligence.ts`):
+
+- **Signal ranking**: Sparse hashed bag-of-words Passive-Aggressive online learner persisted in SQLite `kv_store` (`rss-signal-model:v1`). Reading an article, favoriting it, or saving it offline records positive feedback; deleting an unread article records negative feedback. Top-scoring unread items receive a **High Signal** pill badge.
+- **Cross-feed deduplication**: 64-bit token SimHash over title and lead text indexed with 4-band LSH (`Hamming <= 3`) collapses syndicated duplicates across feeds into expandable `+{n} similar` groups.
+
 ## Store Constraints
 
 The `rssStore` (Zustand, version 1, persisted) indexes feeds/articles by ID for $\mathcal{O}(1)$ lookups and enforces:

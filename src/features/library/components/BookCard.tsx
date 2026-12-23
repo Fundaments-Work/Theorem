@@ -10,7 +10,7 @@ import { useMediaQuery } from "../../../core/lib/use-media-query";
 import { useLibraryStore, useUIStore } from "../../../core/store";
 import type { Book, Collection, LibraryViewMode } from "../../../core/types";
 import { LIBRARY_LIST_ROW_HEIGHT } from "../row-height";
-import { attachAudiobookToBook } from "../audiobook-attach";
+import { attachAudiobookFolderToBook, attachAudiobookToBook } from "../audiobook-attach";
 import { ContextMenu, TheoremBookCover, HighlightMatch } from "../../../ui";
 import type { ContextMenuItem } from "../../../ui";
 
@@ -181,19 +181,36 @@ export const BookCard = memo(function BookCard({
                 });
             },
         }] : []),
-        ...(isTauri() ? [{
-            id: "audiobook",
-            label: book.audioTrack?.filePath ? "Detach Audiobook" : "Attach Audiobook...",
-            icon: <Headphones className={cn("w-4 h-4", book.audioTrack?.filePath && "text-[color:var(--color-accent)]")} />,
-            onClick: () => {
-                if (book.audioTrack?.filePath) {
-                    useLibraryStore.getState().removeAudiobook(book.id);
-                    toast.success("Audiobook detached");
-                } else {
-                    void attachAudiobookToBook(book);
-                }
-            },
-        }] : []),
+        ...(isTauri() ? (
+            book.audioTrack?.filePath
+                ? [{
+                    id: "audiobook-detach",
+                    label: "Detach Audiobook",
+                    icon: <Headphones className="w-4 h-4 text-[color:var(--color-accent)]" />,
+                    onClick: () => {
+                        useLibraryStore.getState().removeAudiobook(book.id);
+                        toast.success("Audiobook detached");
+                    },
+                }]
+                : [
+                    {
+                        id: "audiobook-attach-file",
+                        label: "Attach Audiobook File...",
+                        icon: <Headphones className="w-4 h-4" />,
+                        onClick: () => {
+                            void attachAudiobookToBook(book);
+                        },
+                    },
+                    {
+                        id: "audiobook-attach-folder",
+                        label: "Attach Audiobook Folder...",
+                        icon: <Headphones className="w-4 h-4" />,
+                        onClick: () => {
+                            void attachAudiobookFolderToBook(book);
+                        },
+                    },
+                ]
+        ) : []),
         ...(book.syncedWithoutFile ? [{
             id: "download-file",
             label: "Download File",

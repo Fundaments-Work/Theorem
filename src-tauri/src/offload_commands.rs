@@ -717,6 +717,94 @@ pub async fn extract_audiobook_metadata(
 }
 
 #[tauri::command]
+pub async fn extract_audiobook_folder_metadata(
+    path: String,
+) -> Result<crate::audiobook::AudiobookFolderMetadata, AppError> {
+    offload(move || crate::audiobook::extract_audiobook_folder_metadata(path)).await
+}
+
+/// Move a temporary Android `content://` copy (from `theorem_import/`) into
+/// persistent app storage under `<app_data_dir>/audiobooks/` so companion tracks
+/// stay readable across restarts. Desktop paths pass through unchanged.
+#[tauri::command]
+pub async fn prepare_audiobook_source(app: AppHandle, path: String) -> Result<String, AppError> {
+    offload(move || {
+        use tauri::Manager;
+        let src = std::path::Path::new(&path);
+        let in_temp_import = src
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name == "theorem_import");
+        if !in_temp_import {
+            return Ok::<_, AppError>(path);
+        }
+        let app_data = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::io(e.to_string()))?;
+        let dest_dir = app_data.join("audiobooks");
+        std::fs::create_dir_all(&dest_dir)?;
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .unwrap_or("mp3");
+        let dest = dest_dir.join(format!("{}.{}", uuid::Uuid::new_v4(), ext));
+        if std::fs::rename(src, &dest).is_err() {
+            std::fs::copy(src, &dest)?;
+            let _ = std::fs::remove_file(src);
+        }
+        Ok(dest.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+const RSS_SIGNAL_MODEL_KV_KEY: &str = "rss-signal-model:v1";
+
+#[tauri::command]
+pub async fn evaluate_rss_feed_intelligence(
+    app: AppHandle,
+    articles: Vec<theorem_core::rss_signal::RssSignalInput>,
+) -> Result<theorem_core::rss_signal::RssSignalEvaluation, AppError> {
+    offload(move || {
+        let model = crate::database::with_connection(&app, |conn| {
+            crate::database::sqlite_get_kv_inner(conn, RSS_SIGNAL_MODEL_KV_KEY)
+        })
+        .ok()
+        .flatten();
+        let state =
+            theorem_core::rss_signal::SignalModelState::from_json_or_default(model.as_deref());
+        Ok::<_, AppError>(theorem_core::rss_signal::evaluate_articles(
+            &state, &articles,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn record_rss_signal_feedback(
+    app: AppHandle,
+    article: theorem_core::rss_signal::RssSignalInput,
+    positive: bool,
+) -> Result<u32, AppError> {
+    offload_kv(move || {
+        crate::database::with_connection(&app, |conn| {
+            let existing = crate::database::sqlite_get_kv_inner(conn, RSS_SIGNAL_MODEL_KV_KEY)?;
+            let mut state = theorem_core::rss_signal::SignalModelState::from_json_or_default(
+                existing.as_deref(),
+            );
+            state.update_feedback(&article, positive);
+            if let Ok(serialized) = serde_json::to_string(&state) {
+                crate::database::sqlite_set_kv_inner(conn, RSS_SIGNAL_MODEL_KV_KEY, &serialized)?;
+            }
+            Ok(state.trained_updates)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn rewrite_epub_metadata(
     app: AppHandle,
     book_id: String,
@@ -952,9 +1040,114 @@ pub async fn tts_speak(
     speed: Option<f32>,
     lang: Option<String>,
     utterance_id: Option<String>,
+    title: Option<String>,
+    author: Option<String>,
+    queued_pages: Option<Vec<String>>,
 ) -> Result<serde_json::Value, AppError> {
-    offload(move || crate::tts_platform::tts_speak(app, text, voice, speed, lang, utterance_id))
-        .await
+    offload(move || {
+        crate::tts_platform::tts_speak(
+            app,
+            tauri_plugin_android_tts_audio::SpeakRequest {
+                text,
+                voice,
+                speed,
+                lang,
+                utterance_id,
+                title,
+                author,
+                queued_pages,
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn tts_set_narration_queue(
+    app: AppHandle,
+    pages: Vec<String>,
+) -> Result<serde_json::Value, AppError> {
+    offload(move || {
+        tauri_plugin_android_tts_audio::tts_set_narration_queue(&app, pages)
+            .map_err(AppError::internal)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn android_audiobook_open(
+    app: AppHandle,
+    path: String,
+    parts: Option<Vec<String>>,
+    title: Option<String>,
+    author: Option<String>,
+) -> Result<u32, AppError> {
+    offload(move || {
+        tauri_plugin_android_tts_audio::android_audiobook_open(&app, path, parts, title, author)
+            .map_err(AppError::internal)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn android_audiobook_snapshot(
+    app: AppHandle,
+    _id: Option<u32>,
+) -> Result<serde_json::Value, AppError> {
+    offload(move || {
+        tauri_plugin_android_tts_audio::android_audiobook_snapshot(&app).map_err(AppError::internal)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn android_audiobook_play(app: AppHandle, _id: Option<u32>) -> Result<(), AppError> {
+    offload(move || {
+        tauri_plugin_android_tts_audio::android_audiobook_play(&app).map_err(AppError::internal)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn android_audiobook_pause(app: AppHandle, _id: Option<u32>) -> Result<(), AppError> {
+    offload(move || {
+        tauri_plugin_android_tts_audio::android_audiobook_pause(&app).map_err(AppError::internal)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn android_audiobook_seek(
+    app: AppHandle,
+    _id: Option<u32>,
+    seconds: f64,
+) -> Result<(), AppError> {
+    offload(move || {
+        tauri_plugin_android_tts_audio::android_audiobook_seek(&app, seconds)
+            .map_err(AppError::internal)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn android_audiobook_set_rate(
+    app: AppHandle,
+    _id: Option<u32>,
+    rate: f64,
+) -> Result<(), AppError> {
+    offload(move || {
+        tauri_plugin_android_tts_audio::android_audiobook_set_rate(&app, rate)
+            .map_err(AppError::internal)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn android_audiobook_close(app: AppHandle, _id: Option<u32>) -> Result<(), AppError> {
+    offload(move || {
+        tauri_plugin_android_tts_audio::android_audiobook_close(&app).map_err(AppError::internal)
+    })
+    .await
 }
 
 #[tauri::command]

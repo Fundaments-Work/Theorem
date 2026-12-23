@@ -30,6 +30,34 @@ class SpeakArgs {
     var lang: String? = null
     /** Echoed in the utterance events as `utteranceId`, so the app can ignore stale ones. */
     var utteranceId: String? = null
+    /** Optional book title/author for lock-screen MediaSession display. */
+    var title: String? = null
+    var author: String? = null
+    /** Upcoming pages queued natively so TTS advances cleanly even with screen off. */
+    var queuedPages: List<String>? = null
+}
+
+@InvokeArg
+class EnqueueNarrationArgs {
+    var pages: List<String> = emptyList()
+}
+
+@InvokeArg
+class AudiobookOpenArgs {
+    var path: String = ""
+    var parts: List<String>? = null
+    var title: String? = null
+    var author: String? = null
+}
+
+@InvokeArg
+class AudiobookSeekArgs {
+    var seconds: Double = 0.0
+}
+
+@InvokeArg
+class AudiobookRateArgs {
+    var rate: Double = 1.0
 }
 
 @InvokeArg
@@ -52,6 +80,10 @@ class TtsAudioPlugin(private val activity: Activity) : Plugin(activity) {
         private const val SPEAK_DONE_EVENT = "tts-utterance-done"
         private const val SPEAK_RANGE_EVENT = "tts-utterance-range"
         private const val SPEAK_ERROR_EVENT = "tts-utterance-error"
+        private const val REMOTE_ACTION_EVENT = "tts-remote-action"
+        private const val AUDIOBOOK_ENDED_EVENT = "android-audiobook-ended"
+        private const val AUDIOBOOK_ERROR_EVENT = "android-audiobook-error"
+        private const val BACKGROUND_ADVANCE_DELAY_MS = 450L
     }
 
     @Volatile
@@ -78,6 +110,76 @@ class TtsAudioPlugin(private val activity: Activity) : Plugin(activity) {
     private val pendingSynthInvokes = ConcurrentHashMap<String, Invoke>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var lastSpeakArgs: SpeakArgs? = null
+    private var pendingBackgroundRunnable: Runnable? = null
+
+    init {
+        PlaybackMediaService.activeCallbacks = object : PlaybackMediaService.ServiceCallbacks {
+            override fun onRemoteTtsPlay() {
+                val args = lastSpeakArgs
+                if (args != null) {
+                    val data = JSObject()
+                    data.put("action", "play")
+                    trigger(REMOTE_ACTION_EVENT, data)
+                    PlaybackMediaService.runWhenReady(activity) { svc ->
+                        svc.updateTtsPlaying(true)
+                    }
+                    doSpeak(args) { /* resumed */ }
+                }
+            }
+
+            override fun onRemoteTtsPause() {
+                cancelPendingBackgroundAdvance()
+                runOnUiThread { tts?.stop() }
+                PlaybackMediaService.instance?.updateTtsPlaying(false)
+                val data = JSObject()
+                data.put("action", "pause")
+                trigger(REMOTE_ACTION_EVENT, data)
+            }
+
+            override fun onRemoteTtsSkipNext() {
+                cancelPendingBackgroundAdvance()
+                val nextPage = PlaybackMediaService.queueController.popNextPage()
+                if (nextPage != null) {
+                    val base = lastSpeakArgs ?: SpeakArgs()
+                    val nextArgs = SpeakArgs().apply {
+                        text = nextPage.text
+                        voice = base.voice
+                        speed = base.speed
+                        lang = base.lang
+                        title = base.title
+                        author = base.author
+                    }
+                    lastSpeakArgs = nextArgs
+                    doSpeak(nextArgs) { /* advanced */ }
+                }
+                val data = JSObject()
+                data.put("action", "next")
+                trigger(REMOTE_ACTION_EVENT, data)
+            }
+
+            override fun onRemoteTtsSkipPrevious() {
+                val data = JSObject()
+                data.put("action", "previous")
+                trigger(REMOTE_ACTION_EVENT, data)
+            }
+
+            override fun onAudiobookEnded() {
+                trigger(AUDIOBOOK_ENDED_EVENT, JSObject())
+            }
+
+            override fun onAudiobookError() {
+                trigger(AUDIOBOOK_ERROR_EVENT, JSObject())
+            }
+        }
+    }
+
+    private fun cancelPendingBackgroundAdvance() {
+        pendingBackgroundRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingBackgroundRunnable = null
+    }
 
     private fun runOnUiThread(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -152,6 +254,34 @@ class TtsAudioPlugin(private val activity: Activity) : Plugin(activity) {
             // A long page is several queued pieces: it is done after the last one.
             if (id != lastPieceId) return
             trigger(SPEAK_DONE_EVENT, utteranceEvent(id!!, utterance))
+
+            // Fallback across page/chapter boundaries if screen is locked and WebView pauses.
+            if (PlaybackMediaService.queueController.queueSize() > 0) {
+                cancelPendingBackgroundAdvance()
+                val runnable = Runnable {
+                    if (currentUtterance != utterance) return@Runnable
+                    val next = PlaybackMediaService.queueController.popNextPage()
+                    if (next == null) {
+                        PlaybackMediaService.instance?.updateTtsPlaying(false)
+                        return@Runnable
+                    }
+                    val base = lastSpeakArgs ?: SpeakArgs()
+                    val nextArgs = SpeakArgs().apply {
+                        text = next.text
+                        voice = base.voice
+                        speed = base.speed
+                        lang = base.lang
+                        title = base.title
+                        author = base.author
+                    }
+                    lastSpeakArgs = nextArgs
+                    doSpeak(nextArgs) { /* background advance */ }
+                }
+                pendingBackgroundRunnable = runnable
+                mainHandler.postDelayed(runnable, BACKGROUND_ADVANCE_DELAY_MS)
+            } else {
+                PlaybackMediaService.instance?.updateTtsPlaying(false)
+            }
         }
 
         override fun onError(id: String?) {
@@ -276,6 +406,16 @@ class TtsAudioPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve()
                 return
             }
+            cancelPendingBackgroundAdvance()
+            lastSpeakArgs = args
+            args.queuedPages?.let { upcoming ->
+                PlaybackMediaService.queueController.replaceQueue(
+                    upcoming.map { QueuedNarrationPage(it) },
+                )
+            }
+            PlaybackMediaService.runWhenReady(activity) { svc ->
+                svc.activateTtsSession(args.title, args.author)
+            }
             doSpeak(args) { outcome ->
                 if (outcome.ok) {
                     val result = JSObject()
@@ -296,15 +436,105 @@ class TtsAudioPlugin(private val activity: Activity) : Plugin(activity) {
     fun stop(invoke: Invoke) {
         try {
             // Whatever the engine still reports for the stopped utterance is stale.
+            cancelPendingBackgroundAdvance()
             currentUtterance = null
             lastPieceId = null
             runOnUiThread {
                 tts?.stop()
             }
+            PlaybackMediaService.instance?.stopTtsSession()
             invoke.resolve()
         } catch (error: Exception) {
             invoke.reject(error.message ?: "Failed to stop")
         }
+    }
+
+    @Command
+    fun setNarrationQueue(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(EnqueueNarrationArgs::class.java)
+            PlaybackMediaService.queueController.replaceQueue(
+                args.pages.map { QueuedNarrationPage(it) },
+            )
+            val result = JSObject()
+            result.put("queued", PlaybackMediaService.queueController.queueSize())
+            invoke.resolve(result)
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Failed to queue narration pages")
+        }
+    }
+
+    @Command
+    fun audiobookOpen(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(AudiobookOpenArgs::class.java)
+            val sources = args.parts?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }
+                ?: listOf(args.path)
+            runOnUiThread {
+                PlaybackMediaService.runWhenReady(activity) { svc ->
+                    svc.openAudiobook(sources, args.title, args.author)
+                }
+            }
+            val result = JSObject()
+            result.put("id", 1)
+            invoke.resolve(result)
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Failed to open audiobook")
+        }
+    }
+
+    @Command
+    fun audiobookSnapshot(invoke: Invoke) {
+        val snap = PlaybackMediaService.instance?.audiobookSnapshot()
+        val result = JSObject()
+        result.put("ready", (snap?.get("ready") as? Boolean) ?: false)
+        result.put("playing", (snap?.get("playing") as? Boolean) ?: false)
+        result.put("finished", (snap?.get("finished") as? Boolean) ?: false)
+        result.put("position", (snap?.get("position") as? Double) ?: 0.0)
+        result.put("duration", (snap?.get("duration") as? Double) ?: 0.0)
+        invoke.resolve(result)
+    }
+
+    @Command
+    fun audiobookPlay(invoke: Invoke) {
+        runOnUiThread {
+            PlaybackMediaService.runWhenReady(activity) { svc -> svc.playAudiobook() }
+        }
+        invoke.resolve()
+    }
+
+    @Command
+    fun audiobookPause(invoke: Invoke) {
+        runOnUiThread {
+            PlaybackMediaService.instance?.pauseAudiobook()
+        }
+        invoke.resolve()
+    }
+
+    @Command
+    fun audiobookSeek(invoke: Invoke) {
+        val args = invoke.parseArgs(AudiobookSeekArgs::class.java)
+        runOnUiThread {
+            PlaybackMediaService.instance?.seekAudiobookSeconds(args.seconds)
+        }
+        invoke.resolve()
+    }
+
+    @Command
+    fun audiobookSetRate(invoke: Invoke) {
+        val args = invoke.parseArgs(AudiobookRateArgs::class.java)
+        runOnUiThread {
+            PlaybackMediaService.instance?.setAudiobookRate(args.rate)
+        }
+        invoke.resolve()
+    }
+
+    @Command
+    fun audiobookClose(invoke: Invoke) {
+        runOnUiThread {
+            PlaybackMediaService.instance?.closeAudiobook()
+        }
+        invoke.resolve()
     }
 
     @Command

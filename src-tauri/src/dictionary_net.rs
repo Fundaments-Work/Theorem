@@ -216,7 +216,7 @@ fn read_bounded_entry<R: std::io::Read>(
     Ok(data)
 }
 
-fn extract_stardict_parts_from_zip(data: &[u8]) -> Result<StardictParts, String> {
+pub(crate) fn extract_stardict_parts_from_zip(data: &[u8]) -> Result<StardictParts, String> {
     let reader = std::io::Cursor::new(data);
     let mut archive = crate::zip_util::open_zip_archive(reader)
         .map_err(|e| format!("ZIP parsing failed: {e}"))?;

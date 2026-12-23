@@ -23,14 +23,22 @@ interface Snapshot {
 
 const POLL_MS = 250;
 
-/** Linux playback is native because WebKitGTK cannot play Tauri asset URLs. */
+export type NativeAudiobookPrefix = "linux_audiobook" | "opus_audiobook" | "android_audiobook";
+
+export interface NativeAudiobookOptions {
+    parts?: string[];
+    title?: string;
+    author?: string;
+}
+
+/** Native playback handles Linux (WebKitGTK lacks asset URL audio) and Android Media3. */
 export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio {
     preload = "";
     duration = Number.NaN;
     error: { code: number } | null = null;
     paused = true;
     private path: string;
-    private readonly commandPrefix: "linux_audiobook" | "opus_audiobook";
+    private readonly commandPrefix: NativeAudiobookPrefix;
     private id: number | null = null;
     private readonly onPageHide = () => {
         if (this.id !== null) {
@@ -56,7 +64,11 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
         this.readyReject = reject;
     });
 
-    constructor(path: string, commandPrefix: "linux_audiobook" | "opus_audiobook" = "linux_audiobook") {
+    constructor(
+        path: string,
+        commandPrefix: NativeAudiobookPrefix = "linux_audiobook",
+        options?: NativeAudiobookOptions,
+    ) {
         super();
         this.path = path;
         this.commandPrefix = commandPrefix;
@@ -65,7 +77,11 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
         }
         // The player may fail before a play request is made.
         void this.ready.catch(() => undefined);
-        void invoke<number>(`${this.commandPrefix}_open`, { path }).then(async id => {
+        const openArgs: Record<string, unknown> = { path };
+        if (options?.parts && options.parts.length > 0) openArgs.parts = options.parts;
+        if (options?.title) openArgs.title = options.title;
+        if (options?.author) openArgs.author = options.author;
+        void invoke<number>(`${this.commandPrefix}_open`, openArgs).then(async id => {
             if (this.disposed) {
                 await invoke(`${this.commandPrefix}_close`, { id });
                 return;
@@ -175,7 +191,21 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
                 this.readyResolve();
                 this.dispatchEvent(new Event("loadedmetadata"));
             }
-            if (this.metadataReady) this.dispatchEvent(new Event("timeupdate"));
+            if (this.metadataReady) {
+                if (
+                    this.commandPrefix === "android_audiobook" &&
+                    playbackRevision === this.playbackRevision &&
+                    !status.finished
+                ) {
+                    const shouldBePaused = !status.playing;
+                    if (shouldBePaused !== this.paused) {
+                        this.paused = shouldBePaused;
+                        this.wantsPlayback = status.playing;
+                        this.dispatchEvent(new Event(status.playing ? "play" : "pause"));
+                    }
+                }
+                this.dispatchEvent(new Event("timeupdate"));
+            }
             if (status.finished && !this.ended && playbackRevision === this.playbackRevision) {
                 this.ended = true;
                 this.paused = true;

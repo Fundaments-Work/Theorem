@@ -744,15 +744,633 @@ fn ms_to_sec(ms: u64) -> f64 {
     ms as f64 / 1000.0
 }
 
+#[derive(Serialize)]
+pub struct AudiobookPart {
+    pub file_path: Box<str>,
+    pub title: Box<str>,
+    pub format: Box<str>,
+    pub duration_sec: f64,
+}
+
+#[derive(Serialize)]
+pub struct AudiobookFolderMetadata {
+    pub format: Box<str>,
+    pub duration_sec: f64,
+    pub title: Option<Box<str>>,
+    pub author: Option<Box<str>>,
+    pub cover_data_url: Option<Box<str>>,
+    pub chapters: Box<[AudiobookChapter]>,
+    pub parts: Box<[AudiobookPart]>,
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.is_empty() || !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn parse_hms_timestamp(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let h: f64 = parts[0].parse().ok()?;
+    let m: f64 = parts[1].parse().ok()?;
+    let s: f64 = parts[2].parse().ok()?;
+    if !h.is_finite() || !m.is_finite() || !s.is_finite() {
+        return None;
+    }
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+fn parse_flac_picture_data_url(data: &[u8]) -> Option<Box<str>> {
+    if data.len() < 32 {
+        return None;
+    }
+    let mime_len = u32::from_be_bytes(data.get(4..8)?.try_into().ok()?) as usize;
+    let mime_end = 8usize.checked_add(mime_len)?;
+    let mime = std::str::from_utf8(data.get(8..mime_end)?)
+        .ok()?
+        .trim()
+        .to_ascii_lowercase();
+    let desc_len_off = mime_end;
+    let desc_len =
+        u32::from_be_bytes(data.get(desc_len_off..desc_len_off + 4)?.try_into().ok()?) as usize;
+    let img_len_off = desc_len_off + 4 + desc_len + 16;
+    let img_len =
+        u32::from_be_bytes(data.get(img_len_off..img_len_off + 4)?.try_into().ok()?) as usize;
+    let img_start = img_len_off + 4;
+    let img_end = img_start.checked_add(img_len)?;
+    let img_bytes = data.get(img_start..img_end)?;
+    if !matches!(
+        mime.as_str(),
+        "image/jpeg" | "image/jpg" | "image/png" | "image/webp"
+    ) {
+        return None;
+    }
+    Some(format!("data:{mime};base64,{}", base64_encode(img_bytes)).into_boxed_str())
+}
+
+#[derive(Default)]
+struct VorbisCommentFields {
+    title: Option<Box<str>>,
+    author: Option<Box<str>>,
+    track_number: Option<u32>,
+    cover_data_url: Option<Box<str>>,
+    chapters: Vec<AudiobookChapter>,
+}
+
+fn parse_vorbis_comment_block(data: &[u8], duration_sec: f64) -> VorbisCommentFields {
+    let mut out = VorbisCommentFields::default();
+    if data.len() < 8 {
+        return out;
+    }
+    let vendor_len = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+    let Some(count_off) = 4usize.checked_add(vendor_len) else {
+        return out;
+    };
+    let Some(count_bytes) = data.get(count_off..count_off + 4) else {
+        return out;
+    };
+    let comment_count = (u32::from_le_bytes([
+        count_bytes[0],
+        count_bytes[1],
+        count_bytes[2],
+        count_bytes[3],
+    ]) as usize)
+        .min(16_384);
+    let mut pos = count_off + 4;
+    let mut chap_times: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    let mut chap_names: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+
+    for _ in 0..comment_count {
+        let Some(len_bytes) = data.get(pos..pos + 4) else {
+            break;
+        };
+        let len =
+            u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
+        pos += 4;
+        let Some(raw) = data.get(pos..pos + len) else {
+            break;
+        };
+        pos += len;
+        let Ok(entry) = std::str::from_utf8(raw) else {
+            continue;
+        };
+        let Some((k, v)) = entry.split_once('=') else {
+            continue;
+        };
+        let key_upper = k.trim().to_ascii_uppercase();
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key_upper.as_str() {
+            "TITLE" => out.title = Some(val.to_string().into_boxed_str()),
+            "ARTIST" | "ALBUMARTIST" if out.author.is_none() => {
+                out.author = Some(val.to_string().into_boxed_str());
+            }
+            "TRACKNUMBER" | "TRACK" if out.track_number.is_none() => {
+                out.track_number = val
+                    .split('/')
+                    .next()
+                    .and_then(|s| s.trim().parse::<u32>().ok());
+            }
+            "METADATA_BLOCK_PICTURE" if out.cover_data_url.is_none() => {
+                if let Some(decoded) = decode_base64(val) {
+                    out.cover_data_url = parse_flac_picture_data_url(&decoded);
+                }
+            }
+            _ if key_upper.starts_with("CHAPTER") => {
+                if let Some(num) = key_upper
+                    .strip_prefix("CHAPTER")
+                    .and_then(|rest| rest.strip_suffix("NAME"))
+                {
+                    chap_names.insert(num.to_string(), val.to_string());
+                } else if let Some(num) = key_upper.strip_prefix("CHAPTER") {
+                    if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+                        if let Some(sec) = parse_hms_timestamp(val) {
+                            chap_times.insert(num.to_string(), sec);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut parsed_chaps: Vec<(f64, String)> = chap_times
+        .into_iter()
+        .map(|(num, start)| {
+            let name = chap_names
+                .remove(&num)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| format!("Chapter {}", num.trim_start_matches('0')));
+            (start, name)
+        })
+        .collect();
+    parsed_chaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    out.chapters = parsed_chaps
+        .iter()
+        .enumerate()
+        .map(|(idx, (start, title))| {
+            let end = parsed_chaps
+                .get(idx + 1)
+                .map_or(duration_sec.max(*start), |next| next.0);
+            AudiobookChapter {
+                id: format!("ch{idx}").into_boxed_str(),
+                title: title.clone().into_boxed_str(),
+                start_sec: *start,
+                end_sec: end,
+            }
+        })
+        .collect();
+
+    out
+}
+
+fn parse_ogg(path: &str, ext_hint: &str) -> Result<AudiobookMetadata, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat file: {e}"))?
+        .len();
+
+    let mut is_opus = ext_hint == "opus";
+    let mut sample_rate: u32 = if is_opus { 48_000 } else { 0 };
+    let mut pre_skip: u64 = 0;
+    let mut comment_payload: Option<Vec<u8>> = None;
+    let mut last_granule: u64 = 0;
+
+    // Scan leading pages (headers + comment packets fit in first few hundred KB).
+    let head_cap = file_len.min(2 * 1024 * 1024) as usize;
+    let mut head_buf = vec![0u8; head_cap];
+    let n = file
+        .read(&mut head_buf)
+        .map_err(|e| format!("Failed to read Ogg header: {e}"))?;
+    head_buf.truncate(n);
+
+    let mut offset = 0usize;
+    let mut assembled_comment = Vec::new();
+    let mut collecting_comment = false;
+    while offset + 27 <= head_buf.len() {
+        if &head_buf[offset..offset + 4] != b"OggS" {
+            break;
+        }
+        let header_type = head_buf[offset + 5];
+        let granule = i64::from_le_bytes(head_buf[offset + 6..offset + 14].try_into().unwrap());
+        if granule > 0 {
+            last_granule = last_granule.max(granule as u64);
+        }
+        let seg_count = head_buf[offset + 26] as usize;
+        let seg_table_end = offset + 27 + seg_count;
+        if seg_table_end > head_buf.len() {
+            break;
+        }
+        let payload_len: usize = head_buf[offset + 27..seg_table_end]
+            .iter()
+            .map(|&b| usize::from(b))
+            .sum();
+        let payload_end = seg_table_end + payload_len;
+        if payload_end > head_buf.len() {
+            break;
+        }
+        let payload = &head_buf[seg_table_end..payload_end];
+        if payload.starts_with(b"OpusHead") && payload.len() >= 12 {
+            is_opus = true;
+            sample_rate = 48_000;
+            pre_skip = u64::from(u16::from_le_bytes([payload[10], payload[11]]));
+        } else if payload.starts_with(b"\x01vorbis") && payload.len() >= 16 {
+            is_opus = false;
+            sample_rate = u32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]]);
+        } else if payload.starts_with(b"OpusTags") {
+            assembled_comment.clear();
+            assembled_comment.extend_from_slice(&payload[8..]);
+            collecting_comment = true;
+        } else if payload.starts_with(b"\x03vorbis") {
+            assembled_comment.clear();
+            assembled_comment.extend_from_slice(&payload[7..]);
+            collecting_comment = true;
+        } else if collecting_comment && (header_type & 0x01) != 0 {
+            assembled_comment.extend_from_slice(payload);
+        } else if collecting_comment {
+            comment_payload = Some(std::mem::take(&mut assembled_comment));
+            collecting_comment = false;
+        }
+
+        if comment_payload.is_some() && sample_rate > 0 && payload_end > 64 * 1024 {
+            break;
+        }
+        offset = payload_end;
+    }
+    if collecting_comment && !assembled_comment.is_empty() {
+        comment_payload = Some(assembled_comment);
+    }
+
+    // Read tail window to get final page granule_pos for accurate duration.
+    if file_len > 27 {
+        let tail_start = file_len.saturating_sub(65_536);
+        file.seek(SeekFrom::Start(tail_start)).ok();
+        let mut tail = Vec::new();
+        if file.read_to_end(&mut tail).is_ok() {
+            for pos in (0..tail.len().saturating_sub(27)).rev() {
+                if &tail[pos..pos + 4] == b"OggS" {
+                    let granule = i64::from_le_bytes(tail[pos + 6..pos + 14].try_into().unwrap());
+                    if granule > 0 {
+                        last_granule = last_granule.max(granule as u64);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let duration_sec = if sample_rate > 0 && last_granule > pre_skip {
+        (last_granule - pre_skip) as f64 / f64::from(sample_rate)
+    } else {
+        0.0
+    };
+
+    let fields = comment_payload
+        .as_deref()
+        .map(|raw| parse_vorbis_comment_block(raw, duration_sec))
+        .unwrap_or_default();
+
+    Ok(AudiobookMetadata {
+        format: if is_opus { "opus" } else { "ogg" }.into(),
+        duration_sec,
+        title: fields.title,
+        author: fields.author,
+        cover_data_url: fields.cover_data_url,
+        chapters: fields.chapters.into_boxed_slice(),
+    })
+}
+
+fn parse_flac(path: &str) -> Result<AudiobookMetadata, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic)
+        .map_err(|e| format!("Failed to read FLAC header: {e}"))?;
+    if &magic != b"fLaC" {
+        return Err("Not a valid FLAC file".to_string());
+    }
+
+    let mut duration_sec = 0.0;
+    let mut comment_block: Option<Vec<u8>> = None;
+    let mut cover_data_url: Option<Box<str>> = None;
+
+    for _ in 0..64 {
+        let mut blk = [0u8; 4];
+        if file.read_exact(&mut blk).is_err() {
+            break;
+        }
+        let is_last = (blk[0] & 0x80) != 0;
+        let block_type = blk[0] & 0x7f;
+        let len = (u32::from(blk[1]) << 16) | (u32::from(blk[2]) << 8) | u32::from(blk[3]);
+        let capped_len = (len as usize).min(16 * 1024 * 1024);
+
+        if block_type == 0 && capped_len >= 18 && len as usize <= capped_len {
+            let mut info = vec![0u8; capped_len];
+            if file.read_exact(&mut info).is_ok() {
+                let sample_rate = (u32::from(info[10]) << 12)
+                    | (u32::from(info[11]) << 4)
+                    | (u32::from(info[12]) >> 4);
+                let total_samples = (u64::from(info[13] & 0x0f) << 32)
+                    | (u64::from(info[14]) << 24)
+                    | (u64::from(info[15]) << 16)
+                    | (u64::from(info[16]) << 8)
+                    | u64::from(info[17]);
+                if sample_rate > 0 && total_samples > 0 {
+                    duration_sec = total_samples as f64 / f64::from(sample_rate);
+                }
+            }
+        } else if block_type == 4 && len as usize <= capped_len {
+            let mut buf = vec![0u8; capped_len];
+            if file.read_exact(&mut buf).is_ok() {
+                comment_block = Some(buf);
+            }
+        } else if block_type == 6 && cover_data_url.is_none() && len as usize <= capped_len {
+            let mut buf = vec![0u8; capped_len];
+            if file.read_exact(&mut buf).is_ok() {
+                cover_data_url = parse_flac_picture_data_url(&buf);
+            }
+        } else if file.seek(SeekFrom::Current(i64::from(len))).is_err() {
+            break;
+        }
+
+        if is_last {
+            break;
+        }
+    }
+
+    let fields = comment_block
+        .as_deref()
+        .map(|raw| parse_vorbis_comment_block(raw, duration_sec))
+        .unwrap_or_default();
+
+    Ok(AudiobookMetadata {
+        format: "flac".into(),
+        duration_sec,
+        title: fields.title,
+        author: fields.author,
+        cover_data_url: cover_data_url.or(fields.cover_data_url),
+        chapters: fields.chapters.into_boxed_slice(),
+    })
+}
+
+fn read_mp3_track_number(path: &std::path::Path) -> Option<u32> {
+    use id3::TagLike;
+    let tag = id3::Tag::read_from_path(path).ok()?;
+    tag.track().or_else(|| {
+        tag.get("TRCK")
+            .and_then(|f| f.content().text()?.split('/').next()?.trim().parse().ok())
+    })
+}
+
+fn natural_sort_key(name: &str) -> Vec<(u8, u64, String)> {
+    let mut parts = Vec::new();
+    let mut chars = name.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_digit() {
+            let mut num = 0u64;
+            while let Some(&d) = chars.peek() {
+                if d.is_ascii_digit() {
+                    num = num
+                        .saturating_mul(10)
+                        .saturating_add(u64::from(d as u8 - b'0'));
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            parts.push((0, num, String::new()));
+        } else {
+            let mut txt = String::new();
+            while let Some(&ch) = chars.peek() {
+                if !ch.is_ascii_digit() {
+                    txt.extend(ch.to_lowercase());
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            parts.push((1, 0, txt));
+        }
+    }
+    parts
+}
+
 pub fn extract_audiobook_metadata(path: String) -> Result<AudiobookMetadata, String> {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".m4b") || lower.ends_with(".m4a") {
         parse_m4b(&path)
     } else if lower.ends_with(".mp3") {
         parse_mp3(&path)
+    } else if lower.ends_with(".opus") {
+        parse_ogg(&path, "opus")
+    } else if lower.ends_with(".ogg") || lower.ends_with(".oga") {
+        parse_ogg(&path, "ogg")
+    } else if lower.ends_with(".flac") {
+        parse_flac(&path)
     } else {
-        Err("Unsupported audiobook format — use .m4b, .m4a or .mp3".to_string())
+        Err(
+            "Unsupported audiobook format — use .m4b, .m4a, .mp3, .ogg, .opus, or .flac"
+                .to_string(),
+        )
     }
+}
+
+pub fn extract_audiobook_folder_metadata(
+    dir_path: String,
+) -> Result<AudiobookFolderMetadata, String> {
+    let dir = std::path::Path::new(&dir_path);
+    if !dir.is_dir() {
+        return Err(format!("Audiobook folder not found: {dir_path}"));
+    }
+
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("Failed to inspect audiobook folder: {e}"))?;
+    type TrackCandidate = (Option<u32>, Vec<(u8, u64, String)>, std::path::PathBuf);
+    let mut track_files: Vec<TrackCandidate> = Vec::new();
+    let mut fallback_cover: Option<std::path::PathBuf> = None;
+
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "cover.jpg" | "cover.jpeg" | "cover.png" | "folder.jpg" | "folder.png"
+        ) && fallback_cover.is_none()
+        {
+            fallback_cover = Some(p.clone());
+            continue;
+        }
+        if name.ends_with(".mp3")
+            || name.ends_with(".m4b")
+            || name.ends_with(".m4a")
+            || name.ends_with(".ogg")
+            || name.ends_with(".oga")
+            || name.ends_with(".opus")
+            || name.ends_with(".flac")
+        {
+            let track_num = if name.ends_with(".mp3") {
+                read_mp3_track_number(&p)
+            } else {
+                None
+            };
+            track_files.push((track_num, natural_sort_key(&name), p));
+        }
+    }
+
+    if track_files.is_empty() {
+        return Err(
+            "No supported audio files (.mp3, .m4b, .m4a, .ogg, .opus, .flac) found in folder"
+                .to_string(),
+        );
+    }
+
+    track_files.sort_by(|a, b| match (a.0, b.0) {
+        (Some(ta), Some(tb)) if ta != tb => ta.cmp(&tb),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        _ => a.1.cmp(&b.1),
+    });
+
+    let mut total_duration = 0.0_f64;
+    let mut title: Option<Box<str>> = None;
+    let mut author: Option<Box<str>> = None;
+    let mut cover_data_url: Option<Box<str>> = None;
+    let mut parts = Vec::with_capacity(track_files.len());
+    let mut chapters = Vec::new();
+    let mut primary_format: Box<str> = "mp3".into();
+
+    for (idx, (_, _, path)) in track_files.into_iter().enumerate() {
+        let path_str = path.to_string_lossy().into_owned();
+        let meta = extract_audiobook_metadata(path_str.clone())?;
+        if idx == 0 {
+            primary_format = meta.format.clone();
+        }
+        if author.is_none() {
+            author = meta.author.clone();
+        }
+        if cover_data_url.is_none() {
+            cover_data_url = meta.cover_data_url.clone();
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Track")
+            .to_string();
+        let track_title = meta
+            .title
+            .as_ref()
+            .map(|t| t.to_string())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| stem.clone());
+        if title.is_none() {
+            title = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string().into_boxed_str())
+                .or_else(|| Some(track_title.clone().into_boxed_str()));
+        }
+
+        let start = total_duration;
+        let dur = meta.duration_sec.max(0.0);
+        if meta.chapters.is_empty() {
+            chapters.push(AudiobookChapter {
+                id: format!("part-{idx:03}").into_boxed_str(),
+                title: track_title.clone().into_boxed_str(),
+                start_sec: start,
+                end_sec: start + dur,
+            });
+        } else {
+            for ch in meta.chapters.iter() {
+                chapters.push(AudiobookChapter {
+                    id: format!("part-{idx:03}-{}", ch.id).into_boxed_str(),
+                    title: ch.title.clone(),
+                    start_sec: start + ch.start_sec,
+                    end_sec: start + ch.end_sec,
+                });
+            }
+        }
+        total_duration += dur;
+        parts.push(AudiobookPart {
+            file_path: path_str.into_boxed_str(),
+            title: track_title.into_boxed_str(),
+            format: meta.format,
+            duration_sec: dur,
+        });
+    }
+
+    if cover_data_url.is_none() {
+        if let Some(cover_path) = fallback_cover {
+            if let Ok(bytes) = std::fs::read(&cover_path) {
+                if bytes.len() <= 5 * 1024 * 1024 {
+                    let ext = cover_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("jpg")
+                        .to_ascii_lowercase();
+                    let mime = if ext == "png" {
+                        "image/png"
+                    } else {
+                        "image/jpeg"
+                    };
+                    cover_data_url = Some(
+                        format!("data:{mime};base64,{}", base64_encode(&bytes)).into_boxed_str(),
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(AudiobookFolderMetadata {
+        format: primary_format,
+        duration_sec: total_duration,
+        title,
+        author,
+        cover_data_url,
+        chapters: chapters.into_boxed_slice(),
+        parts: parts.into_boxed_slice(),
+    })
 }
 
 #[cfg(test)]
@@ -998,5 +1616,158 @@ mod tests {
         let mut f = std::fs::File::open(&large_path).unwrap();
         assert!(read_top_box(&mut f, b"moov").is_none());
         std::fs::remove_file(large_path).ok();
+    }
+
+    fn ogg_page(granule: u64, payload: &[u8], header_type: u8, seq: u32) -> Vec<u8> {
+        let mut page = Vec::new();
+        page.extend_from_slice(b"OggS");
+        page.push(0);
+        page.push(header_type);
+        page.extend_from_slice(&granule.to_le_bytes());
+        page.extend_from_slice(&1u32.to_le_bytes()); // serial
+        page.extend_from_slice(&seq.to_le_bytes());
+        page.extend_from_slice(&0u32.to_le_bytes()); // crc placeholder
+        let mut segs = Vec::new();
+        let mut rem = payload.len();
+        while rem >= 255 {
+            segs.push(255u8);
+            rem -= 255;
+        }
+        segs.push(rem as u8);
+        page.push(segs.len() as u8);
+        page.extend_from_slice(&segs);
+        page.extend_from_slice(payload);
+        page
+    }
+
+    fn vorbis_comments_payload(pairs: &[(&str, &str)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let vendor = b"TheoremTest";
+        buf.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+        buf.extend_from_slice(vendor);
+        buf.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
+        for (k, v) in pairs {
+            let entry = format!("{k}={v}");
+            buf.extend_from_slice(&(entry.len() as u32).to_le_bytes());
+            buf.extend_from_slice(entry.as_bytes());
+        }
+        buf
+    }
+
+    #[test]
+    fn ogg_opus_reads_duration_tags_and_chapters() {
+        let mut opus_head = b"OpusHead".to_vec();
+        opus_head.push(1); // version
+        opus_head.push(2); // channels
+        opus_head.extend_from_slice(&312u16.to_le_bytes()); // pre_skip
+        opus_head.extend_from_slice(&48_000u32.to_le_bytes());
+        opus_head.extend_from_slice(&0u16.to_le_bytes());
+        opus_head.push(0);
+
+        let mut opus_tags = b"OpusTags".to_vec();
+        opus_tags.extend_from_slice(&vorbis_comments_payload(&[
+            ("TITLE", "Opus Audiobook"),
+            ("ARTIST", "Reader Name"),
+            ("CHAPTER001", "00:00:00.000"),
+            ("CHAPTER001NAME", "Prologue"),
+            ("CHAPTER002", "00:00:05.500"),
+            ("CHAPTER002NAME", "Chapter One"),
+        ]));
+
+        // 10.0s after pre_skip at 48kHz
+        let final_granule = 312u64 + 480_000u64;
+        let mut bytes = ogg_page(0, &opus_head, 0x02, 0);
+        bytes.extend_from_slice(&ogg_page(0, &opus_tags, 0x00, 1));
+        bytes.extend_from_slice(&ogg_page(final_granule, &[0xaa, 0xbb], 0x04, 2));
+
+        let path = temp_mp3("synthetic.opus", &bytes);
+        let meta = extract_audiobook_metadata(path.clone()).unwrap();
+        assert_eq!(meta.format.as_ref(), "opus");
+        assert_eq!(meta.title.as_deref(), Some("Opus Audiobook"));
+        assert_eq!(meta.author.as_deref(), Some("Reader Name"));
+        assert!((meta.duration_sec - 10.0).abs() < 0.01);
+        assert_eq!(meta.chapters.len(), 2);
+        assert_eq!(meta.chapters[0].title.as_ref(), "Prologue");
+        assert_eq!(meta.chapters[1].title.as_ref(), "Chapter One");
+        assert!((meta.chapters[1].start_sec - 5.5).abs() < 0.01);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn flac_reads_streaminfo_duration_and_vorbis_chapters() {
+        let mut bytes = b"fLaC".to_vec();
+        // STREAMINFO block (type 0, length 34): 44_100 Hz, 441_000 samples => 10.0s
+        let mut streaminfo = vec![0u8; 34];
+        let sample_rate: u32 = 44_100;
+        let total_samples: u64 = 441_000;
+        streaminfo[10] = (sample_rate >> 12) as u8;
+        streaminfo[11] = (sample_rate >> 4) as u8;
+        streaminfo[12] = ((sample_rate & 0x0f) << 4) as u8;
+        streaminfo[13] = ((total_samples >> 32) & 0x0f) as u8;
+        streaminfo[14..18].copy_from_slice(&((total_samples & 0xffff_ffff) as u32).to_be_bytes());
+
+        bytes.push(0x00); // type 0, not last
+        bytes.extend_from_slice(&(streaminfo.len() as u32).to_be_bytes()[1..4]);
+        bytes.extend_from_slice(&streaminfo);
+
+        let comments = vorbis_comments_payload(&[
+            ("TITLE", "FLAC Lecture"),
+            ("ALBUMARTIST", "Prof X"),
+            ("CHAPTER001", "00:00:00.000"),
+            ("CHAPTER001NAME", "Intro"),
+            ("CHAPTER002", "00:00:04.000"),
+            ("CHAPTER002NAME", "Part 2"),
+        ]);
+        bytes.push(0x84); // type 4, is_last=true
+        bytes.extend_from_slice(&(comments.len() as u32).to_be_bytes()[1..4]);
+        bytes.extend_from_slice(&comments);
+
+        let path = temp_mp3("synthetic.flac", &bytes);
+        let meta = extract_audiobook_metadata(path.clone()).unwrap();
+        assert_eq!(meta.format.as_ref(), "flac");
+        assert_eq!(meta.title.as_deref(), Some("FLAC Lecture"));
+        assert_eq!(meta.author.as_deref(), Some("Prof X"));
+        assert!((meta.duration_sec - 10.0).abs() < 0.01);
+        assert_eq!(meta.chapters.len(), 2);
+        assert_eq!(meta.chapters[0].title.as_ref(), "Intro");
+        assert_eq!(meta.chapters[1].title.as_ref(), "Part 2");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn folder_of_mp3s_orders_by_track_number_then_natural_filename() {
+        use id3::TagLike;
+        let dir = tempfile::tempdir().unwrap();
+
+        let write_tagged_mp3 = |name: &str, title: &str, track: Option<u32>| {
+            let p = dir.path().join(name);
+            let mut tag = id3::Tag::new();
+            tag.set_title(title);
+            tag.set_artist("Author Y");
+            if let Some(t) = track {
+                tag.set_track(t);
+            }
+            let mut buf = Vec::new();
+            tag.write_to(&mut buf, id3::Version::Id3v24).unwrap();
+            buf.extend_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
+            buf.resize(buf.len() + 16_000, 0); // 16 KB => ~1.0s at 128 kbps
+            std::fs::write(&p, &buf).unwrap();
+        };
+
+        write_tagged_mp3("part_10.mp3", "Second Track", Some(2));
+        write_tagged_mp3("part_2.mp3", "First Track", Some(1));
+        write_tagged_mp3("epilogue_10.mp3", "Epilogue B", None);
+        write_tagged_mp3("epilogue_2.mp3", "Epilogue A", None);
+
+        let folder =
+            extract_audiobook_folder_metadata(dir.path().to_str().unwrap().into()).unwrap();
+        assert_eq!(folder.parts.len(), 4);
+        assert_eq!(folder.parts[0].title.as_ref(), "First Track");
+        assert_eq!(folder.parts[1].title.as_ref(), "Second Track");
+        assert_eq!(folder.parts[2].title.as_ref(), "Epilogue A");
+        assert_eq!(folder.parts[3].title.as_ref(), "Epilogue B");
+        assert_eq!(folder.chapters.len(), 4);
+        assert!(folder.duration_sec > 3.0);
+        assert!(folder.chapters[1].start_sec >= folder.chapters[0].end_sec - 0.01);
     }
 }

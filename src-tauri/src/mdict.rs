@@ -774,6 +774,100 @@ fn get_mdx_dictionary(app: &AppHandle, dict_id: &str) -> Result<Arc<MdxDictionar
     Ok(dict)
 }
 
+/// Install and validate an MDict (`.mdx`) byte buffer into `app_data_dir/dictionaries/<id>/`.
+pub(crate) fn install_mdx_bytes(
+    app_data_dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<(String, String, u64), String> {
+    if bytes.is_empty() {
+        return Err("MDict file is empty".to_string());
+    }
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dictionary")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect::<String>();
+    let safe_name = if stem.is_empty() {
+        "dictionary".to_string()
+    } else {
+        stem
+    };
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let dict_dir = app_data_dir.join("dictionaries").join(&id);
+    std::fs::create_dir_all(&dict_dir).map_err(|e| {
+        format!(
+            "Failed to create dictionary directory {}: {e}",
+            dict_dir.display()
+        )
+    })?;
+
+    let mdx_file = dict_dir.join(format!("{safe_name}.mdx"));
+    if let Err(e) = std::fs::write(&mdx_file, bytes) {
+        let _ = std::fs::remove_dir_all(&dict_dir);
+        return Err(format!("Failed to write MDX file: {e}"));
+    }
+
+    let dict = match MdxDictionary::open(&mdx_file) {
+        Ok(dict) => dict,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dict_dir);
+            return Err(e);
+        }
+    };
+
+    let title = if dict.header.title.trim().is_empty() {
+        safe_name
+    } else {
+        dict.header.title.trim().to_string()
+    };
+
+    Ok((id, title, bytes.len() as u64))
+}
+
+/// Tauri Command: Import an uploaded MDict `.mdx` dictionary into app storage.
+#[tauri::command]
+pub async fn mdx_import_bytes(
+    app: AppHandle,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<serde_json::Value, String> {
+    let app_for_task = app.clone();
+    let (id, name, size_bytes) = tokio::task::spawn_blocking(move || {
+        let app_data = app_for_task
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| PathBuf::from("."));
+        install_mdx_bytes(&app_data, &filename, &bytes)
+    })
+    .await
+    .map_err(|e| format!("MDX import task failed: {e}"))??;
+
+    let manifest_key = format!("theorem-stardict:{id}:manifest");
+    let manifest = serde_json::json!({
+        "id": id,
+        "name": name,
+        "language": "en",
+        "sizeBytes": size_bytes,
+        "format": "mdx",
+    });
+    crate::database::sqlite_set_kv(
+        app,
+        manifest_key,
+        serde_json::to_string(&manifest).map_err(|e| e.to_string())?,
+    )?;
+
+    Ok(serde_json::json!({
+        "id": manifest["id"],
+        "name": manifest["name"],
+        "language": manifest["language"],
+        "sizeBytes": size_bytes,
+    }))
+}
+
 /// Tauri Command: Lookup word across installed MDX dictionaries
 #[tauri::command]
 pub async fn mdx_lookup(

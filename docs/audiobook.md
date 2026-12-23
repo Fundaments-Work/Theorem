@@ -1,20 +1,23 @@
 # Companion Audiobooks
 
 Theorem attaches **human-narrated audiobook audio directly to books** — no
-separate app, library tab, or server. A DRM-free `.m4b`, `.m4a`, or `.mp3`
-file can be linked to any book, and the reader's immersion mode upgrades from
-synthetic TTS into a full audiobook player. Audiobooks can also be
-**generated** from an open book with the neural voice
-([tts.md](tts.md)).
+separate app, library tab, or server. DRM-free `.m4b`, `.m4a`, `.mp3`, `.ogg`,
+`.oga`, `.opus`, and `.flac` files—or multi-file folders—can be linked to any
+book, and the reader's immersion mode upgrades from synthetic TTS into a full
+audiobook player. Audiobooks can also be **generated** from an open book with
+the neural voice ([tts.md](tts.md)).
 
 ## Attaching Audio
 
-### Local files (desktop & mobile)
+### Local files & folders (desktop & mobile)
 
-Book context menu (library) → **Attach Audiobook...** → pick an
-`.m4b`/`.m4a`/`.mp3` file. The Rust command `extract_audiobook_metadata`
-(`src-tauri/src/audiobook.rs`) parses duration, title, author, cover art and
-chapter markers in milliseconds:
+Book context menu (library) → **Attach Audiobook File...** → pick an
+`.m4b`/`.m4a`/`.mp3`/`.ogg`/`.oga`/`.opus`/`.flac` file, or **Attach Audiobook Folder...**
+to attach an ordered multi-file directory (`extract_audiobook_folder_metadata`). On Android,
+SAF `content://` picks are materialized into `app_data_dir()/audiobooks/` via
+`prepare_audiobook_source` so background playback continues across WebView suspension.
+The Rust command `extract_audiobook_metadata` (`src-tauri/src/audiobook.rs`) parses
+duration, title, author, cover art and chapter markers:
 
 - **M4B/M4A**: tags and artwork via `mp4ameta`; the existing QuickTime
   chapter-track walker remains preferred (`udta.chap` reference →
@@ -30,6 +33,15 @@ chapter markers in milliseconds:
   bitrate for constant bitrate (ID3v2 prefix and ID3v1 suffix excluded); the
   last chapter end is only a fallback, and the player still corrects it from
   the decoded audio.
+- **OGG/Opus/FLAC**: Pure-Rust container parsers read Ogg Opus (`OpusHead` +
+  `OpusTags`) and Ogg Vorbis durations from the final EOS `granule_pos`, FLAC
+  `STREAMINFO` duration, `VORBIS_COMMENT` tags + `CHAPTERxxx`/`CHAPTERxxxNAME`
+  cues, and `METADATA_BLOCK_PICTURE` / `PICTURE` covers.
+- **Audiobook folders**: `extract_audiobook_folder_metadata` collects supported
+  audio files inside a directory, sorts by ID3 `TRCK` (track number) followed by
+  natural numeric filename order, builds cumulative `parts[]` and `chapters[]`,
+  and falls back to folder cover images (`cover.*`, `folder.*`, `front.*`) when
+  embedded artwork is absent.
 
 The result is stored on the book as an optional `audioTrack: BookAudioTrack`
 (`filePath`, `format`, `durationSec`, `currentPositionSec`, `playbackSpeed`,
@@ -58,11 +70,13 @@ reader's TTS row for `src/features/reader/audio/AudiobookBar.tsx`:
 
 - Streaming playback from local files or remote playlists. On Linux desktop, local files use a
   native GStreamer `playbin` because WebKitGTK's GStreamer player does not load Tauri's `asset://`
-  scheme. Other platforms (and remote HTTPS URLs) use `HTMLAudioElement` through Tauri's asset
-  protocol or direct streaming. Multi-part Readium/OPDS companion tracks (`parts[]`) use
-  `PlaylistAudio` (`src/features/reader/audio/PlaylistAudio.ts`), presenting cumulative duration and
-  seeking seamlessly across chapters/parts. No whole-audiobook copy enters the webview, and
-  container duration is replaced by the decoded duration once known.
+  scheme. On Android, companion audiobooks (single-file, multi-part local folders, or remote HTTPS
+  streams) route through `NativeAudiobookAudio(..., "android_audiobook")` into the native Android
+  Media3 `PlaybackMediaService` (`ExoPlayer` foreground service with audio focus, headset-unplug
+  pause, wake lock, and lock-screen notification controls). Other platforms (and web remote HTTPS URLs)
+  use `HTMLAudioElement` or `PlaylistAudio` (`src/features/reader/audio/PlaylistAudio.ts`), presenting
+  cumulative duration and seeking seamlessly across chapters/parts. No whole-audiobook copy enters
+  the webview, and container duration is replaced by the decoded duration once known.
 
 - Scrubber over the actual duration (click, drag, or arrow keys / Home / End
   when focused), ±15s skip buttons, speed chips (0.75–2×, `aria-pressed`),
