@@ -205,9 +205,27 @@ export const AppTitlebar = memo(function AppTitlebar({
             return;
         }
 
-        // Nothing to sync with yet: go where devices are paired.
+        // Web (`read.fundaments.work`): run Cloud Sync directly if signed in & unlocked,
+        // otherwise open Settings -> Cloud Sync.
         if (!isTauriRuntime) {
-            openDeviceSyncSettings();
+            setIsQuickSyncing(true);
+            setDeviceSyncStatus("syncing", "Syncing Cloud library...");
+            try {
+                const { webFetchAccountStatus, webCloudSyncNow } = await import("../core/lib/web-cloud-sync");
+                const status = await webFetchAccountStatus();
+                if (!status.signedIn || !status.keyUnlocked) {
+                    setDeviceSyncStatus("idle");
+                    openDeviceSyncSettings();
+                    return;
+                }
+                await webCloudSyncNow();
+                setDeviceSyncStatus("synced", undefined, new Date().toISOString());
+            } catch (error: unknown) {
+                const message = error instanceof Error ? error.message : String(error);
+                setDeviceSyncStatus("error", message);
+            } finally {
+                setIsQuickSyncing(false);
+            }
             return;
         }
 
