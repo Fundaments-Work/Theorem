@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Cloud, KeyRound, Lock, RefreshCw, X } from "lucide-react";
-import { Button } from "../../../ui";
+import { Cloud, KeyRound, Lock, X } from "lucide-react";
 import { isTauri } from "../../../core/lib/env";
 import { CLOUD_PORTAL_ACCOUNT_URL } from "../../../core/lib/distribution";
 import {
@@ -21,8 +20,15 @@ export function notifyWebCloudUpdated(): void {
     }
 }
 
-export function WebCloudSyncBanner({ hasBooks }: { hasBooks: boolean }) {
+const ACTION_BTN_CLASS =
+    "inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border transition-colors whitespace-nowrap shrink-0 " +
+    "text-[color:var(--color-accent)] bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)] " +
+    "hover:bg-[color-mix(in_srgb,var(--color-accent)_18%,transparent)] " +
+    "border-[color-mix(in_srgb,var(--color-accent)_28%,transparent)] disabled:opacity-50";
+
+export function WebCloudSyncBanner() {
     const setRoute = useUIStore((s) => s.setRoute);
+    const setDeviceSyncStatus = useUIStore((s) => s.setDeviceSyncStatus);
     const [status, setStatus] = useState<WebAccountStatus | null>(null);
     const [dismissed, setDismissed] = useState(() => {
         try {
@@ -41,10 +47,13 @@ export function WebCloudSyncBanner({ hasBooks }: { hasBooks: boolean }) {
         try {
             const next = await webFetchAccountStatus();
             setStatus(next);
+            if (next.signedIn && next.keyUnlocked && next.lastCloudSyncAt) {
+                setDeviceSyncStatus("synced", undefined, next.lastCloudSyncAt);
+            }
         } catch {
             setStatus(null);
         }
-    }, []);
+    }, [setDeviceSyncStatus]);
 
     useEffect(() => {
         if (isTauri()) return;
@@ -54,102 +63,83 @@ export function WebCloudSyncBanner({ hasBooks }: { hasBooks: boolean }) {
         return () => window.removeEventListener(WEB_CLOUD_UPDATED_EVENT, onUpdate);
     }, [refresh]);
 
-    if (isTauri() || !status) return null;
+    if (isTauri() || !status || (status.signedIn && status.keyUnlocked)) return null;
 
     if (!status.signedIn) {
         if (dismissed) return null;
         const returnNext = encodeURIComponent(`${window.location.origin}/`);
         const signInUrl = `${CLOUD_PORTAL_ACCOUNT_URL}?next=${returnNext}`;
         return (
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-xs">
-                <div className="flex items-center gap-2.5 text-[color:var(--color-text-secondary)]">
-                    <Cloud className="w-4 h-4 shrink-0 text-[color:var(--color-accent)]" />
-                    <span>Sign in to Theorem Cloud to sync your library across devices.</span>
+            <aside
+                role="status"
+                aria-live="polite"
+                className="relative z-[39] w-full border-b bg-[color-mix(in_srgb,var(--color-surface-variant)_50%,var(--color-surface))] border-[var(--color-border)] border-l-[3px] border-l-[var(--color-accent)] text-[color:var(--color-text-primary)] text-xs animate-fade-in"
+            >
+                <div className="max-w-[var(--layout-content-max-width)] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <Cloud className="w-4 h-4 shrink-0 text-[color:var(--color-accent)]" />
+                        <span className="font-mono text-[10px] tracking-[0.06em] uppercase select-none shrink-0 text-[color:var(--color-accent)]">
+                            Cloud Sync
+                        </span>
+                        <span className="text-[13px] text-[color:var(--color-text-secondary)] truncate">
+                            Sign in to sync your encrypted library across devices.
+                        </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                        <button
+                            type="button"
+                            className={ACTION_BTN_CLASS}
+                            onClick={() => window.location.assign(signInUrl)}
+                        >
+                            Sign in
+                        </button>
+                        <button
+                            type="button"
+                            aria-label="Dismiss sign-in prompt"
+                            onClick={() => {
+                                try {
+                                    sessionStorage.setItem(DISMISSED_KEY, "1");
+                                } catch {
+                                    // Ignore storage errors.
+                                }
+                                setDismissed(true);
+                            }}
+                            className="p-1 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
+                        >
+                            <X className="w-3.5 h-3.5" />
+                        </button>
+                    </div>
                 </div>
-                <div className="flex items-center gap-2">
-                    <Button
-                        variant="primary"
-                        className="h-8 px-3 text-xs"
-                        onClick={() => {
-                            window.location.assign(signInUrl);
-                        }}
-                    >
-                        Sign in
-                    </Button>
-                    <button
-                        type="button"
-                        aria-label="Dismiss sign-in prompt"
-                        onClick={() => {
-                            try {
-                                sessionStorage.setItem(DISMISSED_KEY, "1");
-                            } catch {
-                                // Ignore storage errors.
-                            }
-                            setDismissed(true);
-                        }}
-                        className="p-1 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
-                    >
-                        <X className="w-3.5 h-3.5" />
-                    </button>
-                </div>
-            </div>
-        );
-    }
-
-    if (status.keyUnlocked) {
-        if (hasBooks) return null;
-        return (
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-xs">
-                <div className="flex items-center gap-2.5 text-[color:var(--color-text-secondary)]">
-                    <Cloud className="w-4 h-4 shrink-0 text-[color:var(--color-accent)]" />
-                    <span>
-                        Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || status.uid}</strong>
-                        {status.lastCloudSyncAt ? ` · Last synced ${status.lastCloudSyncAt}` : ""}
-                    </span>
-                </div>
-                <Button
-                    variant="ghost"
-                    className="h-8 px-3 text-xs"
-                    disabled={busy}
-                    onClick={async () => {
-                        setBusy(true);
-                        setError(null);
-                        try {
-                            const report = await webCloudSyncNow();
-                            notifyWebCloudUpdated();
-                            toast.success(`Synced (${report.mergedEntries} updated)`);
-                        } catch (err) {
-                            setError(err instanceof Error ? err.message : String(err));
-                        } finally {
-                            setBusy(false);
-                        }
-                    }}
-                >
-                    <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${busy ? "animate-spin" : ""}`} />
-                    {busy ? "Syncing…" : "Sync now"}
-                </Button>
-                {error && <p className="w-full text-[color:var(--color-error)]">{error}</p>}
-            </div>
+            </aside>
         );
     }
 
     if ((status.keyEpoch ?? 0) === 0) {
         return (
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-xs">
-                <div className="flex items-center gap-2.5 text-[color:var(--color-text-secondary)]">
-                    <Lock className="w-4 h-4 shrink-0 text-[color:var(--color-accent)]" />
-                    <span>
-                        Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || status.uid}</strong> — set a sync passphrase in Settings to start syncing.
-                    </span>
+            <aside
+                role="status"
+                aria-live="polite"
+                className="relative z-[39] w-full border-b bg-[color-mix(in_srgb,var(--color-surface-variant)_50%,var(--color-surface))] border-[var(--color-border)] border-l-[3px] border-l-[var(--color-accent)] text-[color:var(--color-text-primary)] text-xs animate-fade-in"
+            >
+                <div className="max-w-[var(--layout-content-max-width)] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <Lock className="w-4 h-4 shrink-0 text-[color:var(--color-accent)]" />
+                        <span className="font-mono text-[10px] tracking-[0.06em] uppercase select-none shrink-0 text-[color:var(--color-accent)]">
+                            Cloud Sync
+                        </span>
+                        <span className="text-[13px] text-[color:var(--color-text-secondary)]">
+                            Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || status.uid}</strong> — initialize your sync passphrase in Settings to start syncing.
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        className={ACTION_BTN_CLASS}
+                        onClick={() => setRoute("settings")}
+                    >
+                        Set passphrase
+                    </button>
                 </div>
-                <Button
-                    variant="primary"
-                    className="h-8 px-3 text-xs"
-                    onClick={() => setRoute("settings")}
-                >
-                    Open Settings
-                </Button>
-            </div>
+            </aside>
         );
     }
 
@@ -158,6 +148,7 @@ export function WebCloudSyncBanner({ hasBooks }: { hasBooks: boolean }) {
         if (!secret.trim()) return;
         setBusy(true);
         setError(null);
+        setDeviceSyncStatus("syncing", "Unlocking Cloud Sync...");
         try {
             if (unlockMode === "passphrase") {
                 await webCloudKeyUnlock(secret, undefined);
@@ -166,6 +157,7 @@ export function WebCloudSyncBanner({ hasBooks }: { hasBooks: boolean }) {
             }
             setSecret("");
             const report = await webCloudSyncNow();
+            setDeviceSyncStatus("synced", undefined, new Date().toISOString());
             notifyWebCloudUpdated();
             toast.success(
                 report.mergedEntries > 0
@@ -173,54 +165,63 @@ export function WebCloudSyncBanner({ hasBooks }: { hasBooks: boolean }) {
                     : "Library unlocked and up to date",
             );
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            const msg = err instanceof Error ? err.message : String(err);
+            setError(msg);
+            setDeviceSyncStatus("error", msg);
         } finally {
             setBusy(false);
         }
     };
 
     return (
-        <form
-            onSubmit={(e) => void handleUnlock(e)}
-            className="mb-4 border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 space-y-2.5 text-xs"
+        <aside
+            role="status"
+            aria-live="polite"
+            className="relative z-[39] w-full border-b bg-[color-mix(in_srgb,var(--color-surface-variant)_50%,var(--color-surface))] border-[var(--color-border)] border-l-[3px] border-l-[var(--color-accent)] text-[color:var(--color-text-primary)] text-xs animate-fade-in"
         >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[color:var(--color-text-secondary)]">
+            <form
+                onSubmit={(e) => void handleUnlock(e)}
+                className="max-w-[var(--layout-content-max-width)] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3"
+            >
+                <div className="flex items-center gap-2.5 min-w-0">
                     {unlockMode === "passphrase" ? (
                         <Lock className="w-4 h-4 shrink-0 text-[color:var(--color-accent)]" />
                     ) : (
                         <KeyRound className="w-4 h-4 shrink-0 text-[color:var(--color-accent)]" />
                     )}
-                    <span>
-                        Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || status.uid}</strong> — enter your {unlockMode === "passphrase" ? "sync passphrase" : "24-word recovery key"} to load your books.
+                    <span className="font-mono text-[10px] tracking-[0.06em] uppercase select-none shrink-0 text-[color:var(--color-accent)]">
+                        Cloud Sync
+                    </span>
+                    <span className="text-[13px] text-[color:var(--color-text-secondary)]">
+                        Signed in as <strong className="font-normal text-[color:var(--color-text-primary)]">{status.email || status.uid}</strong> — unlock to load your books.
                     </span>
                 </div>
-                <button
-                    type="button"
-                    onClick={() => {
-                        setUnlockMode((m) => (m === "passphrase" ? "recovery" : "passphrase"));
-                        setSecret("");
-                        setError(null);
-                    }}
-                    className="text-[color:var(--color-accent)] hover:underline"
-                >
-                    {unlockMode === "passphrase" ? "Use recovery key" : "Use passphrase"}
-                </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-                <input
-                    type={unlockMode === "passphrase" ? "password" : "text"}
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
-                    placeholder={unlockMode === "passphrase" ? "Sync passphrase" : "24 recovery words"}
-                    className="min-w-[14rem] flex-1 h-9 px-3 border border-[var(--color-border)] bg-[var(--color-background)] text-[color:var(--color-text-primary)] text-xs focus:outline-none focus:border-[var(--color-accent)]"
-                    disabled={busy}
-                />
-                <Button type="submit" variant="primary" className="h-9 px-4 text-xs" disabled={busy || !secret.trim()}>
-                    {busy ? "Unlocking & syncing…" : "Unlock & Sync"}
-                </Button>
-            </div>
-            {error && <p className="text-[color:var(--color-error)]" role="alert">{error}</p>}
-        </form>
+                <div className="flex flex-wrap items-center gap-2">
+                    <input
+                        type={unlockMode === "passphrase" ? "password" : "text"}
+                        value={secret}
+                        onChange={(e) => setSecret(e.target.value)}
+                        placeholder={unlockMode === "passphrase" ? "Sync passphrase" : "24 recovery words"}
+                        className="w-44 sm:w-56 h-7 px-2.5 border border-[var(--color-border)] bg-[var(--color-background)] text-[color:var(--color-text-primary)] text-xs focus:outline-none focus:border-[var(--color-accent)]"
+                        disabled={busy}
+                    />
+                    <button type="submit" className={ACTION_BTN_CLASS} disabled={busy || !secret.trim()}>
+                        {busy ? "Unlocking…" : "Unlock & Sync"}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setUnlockMode((m) => (m === "passphrase" ? "recovery" : "passphrase"));
+                            setSecret("");
+                            setError(null);
+                        }}
+                        className="text-[11px] text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)]"
+                    >
+                        {unlockMode === "passphrase" ? "Recovery key" : "Passphrase"}
+                    </button>
+                </div>
+                {error && <p className="w-full text-[color:var(--color-error)]" role="alert">{error}</p>}
+            </form>
+        </aside>
     );
 }
