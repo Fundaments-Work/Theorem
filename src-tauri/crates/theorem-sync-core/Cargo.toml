@@ -8,7 +8,7 @@ description = "Theorem sync core library — device identity, QR pairing, E2EE, 
 argon2 = "0.5"
 base64 = "0.23"
 bip39 = "3"
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 hkdf = "0.12"
 hmac = "0.12"
 serde = { version = "1", features = ["derive"] }
