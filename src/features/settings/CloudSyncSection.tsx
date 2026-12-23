@@ -51,6 +51,8 @@ function WebCloudAccountCard() {
     const [error, setError] = useState<string | null>(null);
 
     const [setupPassphrase, setSetupPassphrase] = useState("");
+    const [setupConfirm, setSetupConfirm] = useState("");
+    const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
     const [recoveryReveal, setRecoveryReveal] = useState<string | null>(null);
     const [unlockMode, setUnlockMode] = useState<"passphrase" | "recovery">("passphrase");
     const [unlockSecret, setUnlockSecret] = useState("");
@@ -89,15 +91,21 @@ function WebCloudAccountCard() {
         e.preventDefault();
         setError(null);
         setNotice(null);
+        if (setupPassphrase !== setupConfirm) {
+            setError("Passphrases do not match.");
+            return;
+        }
         setBusy("key-setup");
         try {
-            const res = await webCloudKeySetup(setupPassphrase, false);
+            const res = await webCloudKeySetup(setupPassphrase, resetConfirmOpen);
             setSetupPassphrase("");
+            setSetupConfirm("");
+            setResetConfirmOpen(false);
             setRecoveryReveal(res.recoveryWords);
             setNotice(`Encryption key initialized (epoch ${res.keyEpoch}). Save your 24 recovery words.`);
             await refresh();
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            setError(typeof err === "string" ? err : err instanceof Error ? err.message : String(err));
         } finally {
             setBusy(null);
         }
@@ -278,11 +286,31 @@ function WebCloudAccountCard() {
                                 </p>
                             )}
                         </div>
-                    ) : !keyInitialized ? (
+                    ) : !keyInitialized || resetConfirmOpen ? (
                         <form onSubmit={(e) => void handleKeySetup(e)} className="p-4 space-y-3">
-                            <div className="flex items-center gap-2 text-xs text-[color:var(--color-text-primary)]">
-                                <Lock className="w-3.5 h-3.5" />
-                                <span>Set a sync passphrase (minimum 8 characters)</span>
+                            <div className="flex items-center justify-between gap-2 text-xs text-[color:var(--color-text-primary)]">
+                                <span className="flex items-center gap-2">
+                                    <Lock className="w-3.5 h-3.5" />
+                                    <span>
+                                        {resetConfirmOpen
+                                            ? "Reset sync key (clears existing cloud-synced data)"
+                                            : "Set a sync passphrase (minimum 8 characters)"}
+                                    </span>
+                                </span>
+                                {resetConfirmOpen && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setResetConfirmOpen(false);
+                                            setSetupPassphrase("");
+                                            setSetupConfirm("");
+                                            setError(null);
+                                        }}
+                                        className="text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
+                                    >
+                                        Cancel
+                                    </button>
+                                )}
                             </div>
                             <div className="flex flex-wrap gap-2">
                                 <input
@@ -292,10 +320,23 @@ function WebCloudAccountCard() {
                                     value={setupPassphrase}
                                     onChange={(e) => setSetupPassphrase(e.target.value)}
                                     placeholder="New sync passphrase"
-                                    className="flex-1 min-w-[200px] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                    className="flex-1 min-w-[180px] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                />
+                                <input
+                                    type="password"
+                                    required
+                                    minLength={8}
+                                    value={setupConfirm}
+                                    onChange={(e) => setSetupConfirm(e.target.value)}
+                                    placeholder="Confirm passphrase"
+                                    className="flex-1 min-w-[180px] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                 />
                                 <Button type="submit" disabled={busy !== null}>
-                                    {busy === "key-setup" ? "Initializing..." : "Initialize key"}
+                                    {busy === "key-setup"
+                                        ? "Initializing..."
+                                        : resetConfirmOpen
+                                          ? "Reset key"
+                                          : "Initialize key"}
                                 </Button>
                             </div>
                         </form>
@@ -347,6 +388,18 @@ function WebCloudAccountCard() {
                                 <Button type="submit" disabled={busy !== null}>
                                     {busy === "key-unlock" ? "Unlocking..." : "Unlock & Sync"}
                                 </Button>
+                            </div>
+                            <div className="flex justify-end">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setResetConfirmOpen(true);
+                                        setError(null);
+                                    }}
+                                    className="text-[11px] text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)]"
+                                >
+                                    Forgot passphrase? Reset sync key
+                                </button>
                             </div>
                         </form>
                     )}
