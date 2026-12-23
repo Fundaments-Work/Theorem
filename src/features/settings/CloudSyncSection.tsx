@@ -26,6 +26,7 @@ import {
     webFetchAccountStatus,
     type WebAccountStatus,
 } from "../../core/lib/web-cloud-sync";
+import { notifyWebCloudUpdated } from "../library/components/WebCloudSyncBanner";
 
 function formatError(err: unknown): string {
     const kind = errorKind(err);
@@ -77,6 +78,7 @@ function WebCloudAccountCard() {
             await webCloudLogout(status?.uid);
             setLastReport(null);
             setRecoveryReveal(null);
+            notifyWebCloudUpdated();
             await refresh();
         } finally {
             setBusy(null);
@@ -117,6 +119,7 @@ function WebCloudAccountCard() {
             const report = await webCloudSyncNow();
             setLastReport(report);
             setNotice(null);
+            notifyWebCloudUpdated();
             await refresh();
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -132,6 +135,7 @@ function WebCloudAccountCard() {
         try {
             const report = await webCloudSyncNow();
             setLastReport(report);
+            notifyWebCloudUpdated();
             await refresh();
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
