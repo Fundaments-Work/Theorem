@@ -22,7 +22,7 @@ import { IconButton } from "../../ui/IconButton";
 import { Button, PageHeader, ConfirmDialog, AlertDialog } from "../../ui";
 import { getFilteredAndSortedBooks } from "./filtering";
 import { useDebounce } from "../../core/lib/useDebounce";
-import { twoTierSearchBooks, sqliteQueryBooksWindow } from "../../core/lib/sqlite-storage";
+import { twoTierSearchBooks, sqliteQueryBooksWindow, LIBRARY_SEARCH_INDEX_UPDATED_EVENT } from "../../core/lib/sqlite-storage";
 import { initTheoremCoreWasm, isWasmCoreReady } from "../../core/lib/theorem-core";
 import { exportBook, exportBooks } from "../../core/lib/book-export";
 import { EditBookModal } from "./components/modals/EditBookModal";
@@ -197,6 +197,20 @@ export function LibraryPage() {
     const [nativeSearchFailed, setNativeSearchFailed] = useState(false);
     const [resolvedSearchQuery, setResolvedSearchQuery] = useState<string | null>(null);
     const [matchHighlights, setMatchHighlights] = useState<Map<string, { titleIndices: number[]; authorIndices: number[] }>>(() => new Map());
+    const [searchIndexRevision, setSearchIndexRevision] = useState(0);
+
+    // Imports and metadata extraction write books_fts asynchronously. An
+    // already-open search must run again once that index write lands (and
+    // when books change while the query stays the same).
+    useEffect(() => {
+        const refresh = () => {
+            if (useUIStore.getState().searchQuery.trim()) {
+                setSearchIndexRevision((value) => value + 1);
+            }
+        };
+        window.addEventListener(LIBRARY_SEARCH_INDEX_UPDATED_EVENT, refresh);
+        return () => window.removeEventListener(LIBRARY_SEARCH_INDEX_UPDATED_EVENT, refresh);
+    }, []);
 
     useEffect(() => {
         if (!isTauri() || !debouncedSearchQuery.trim()) {
@@ -229,7 +243,7 @@ export function LibraryPage() {
             setResolvedSearchQuery(debouncedSearchQuery.trim());
         });
         return () => { cancelled = true; };
-    }, [debouncedSearchQuery]);
+    }, [debouncedSearchQuery, searchIndexRevision, books.length]);
 
     // Browser build, or native search failed: rank with the WebAssembly build
     // of the same Rust matcher, loaded on the first search.
