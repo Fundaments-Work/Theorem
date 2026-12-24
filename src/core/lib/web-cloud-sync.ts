@@ -411,10 +411,15 @@ async function uploadMissingWebBookBlobs(
     uid: string,
     keyEpoch: number,
     dekB64: string,
+    uploadMarkers: Record<string, string>,
 ): Promise<void> {
     const books = useLibraryStore.getState().books;
     for (const book of books) {
-        if (book.syncedWithoutFile || book.blobHash) continue;
+        if (book.syncedWithoutFile) continue;
+        // `blobHash` describes the local file, not whether this browser ever
+        // uploaded that blob. Remember completed uploads in the sync markers.
+        const markerKey = `blob:${book.id}`;
+        if (book.blobHash && uploadMarkers[markerKey] === book.blobHash) continue;
         try {
             const buf = await getBookData(book.id, book.storagePath || book.filePath);
             if (!buf || buf.byteLength === 0) continue;
@@ -465,6 +470,7 @@ async function uploadMissingWebBookBlobs(
                 if (!commitRes.ok) continue;
             }
 
+            uploadMarkers[markerKey] = shaHex;
             useLibraryStore.getState().updateBook(book.id, {
                 blobHash: shaHex,
                 fileSize: buf.byteLength,
@@ -621,7 +627,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
 
         // 2. Upload any local web book files missing from R2, then push changed metadata/annotations.
         if (attempt === 0) {
-            await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64);
+            await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64, nextMarkers);
         }
 
         const { changed, deletedKeys } = await collectChangedEntries(nextMarkers);

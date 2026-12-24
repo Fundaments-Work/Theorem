@@ -7,8 +7,9 @@ vi.mock("idb-keyval", () => ({
     set: async (key: string, value: unknown) => { idb.set(key, value); },
 }));
 vi.mock("../src/core/lib/theorem-core", () => ({ initTheoremCoreWasm: async () => true }));
+const storage = vi.hoisted(() => ({ bytes: null as ArrayBuffer | null }));
 vi.mock("../src/core/lib/storage", () => ({
-    getBookData: async () => null,
+    getBookData: async () => storage.bytes,
     saveBookData: async () => "",
 }));
 vi.mock("../src/core/wasm/theorem_core.js", () => ({
@@ -49,6 +50,19 @@ function mockFetch() {
         if (url.includes("/v1/sync/pull")) {
             return jsonResponse({ keyEpoch: 1, latestSeq: 0, deltas: [], serverTimeMs: 1 });
         }
+        if (url.endsWith("/v1/sync/blobs/prepare")) {
+            return jsonResponse({
+                alreadyExists: false,
+                reservationId: "br1",
+                uploadTarget: { key: "blob", uploadUrl: "https://r2.example/blob" },
+            });
+        }
+        if (url === "https://r2.example/blob" && init?.method === "PUT") {
+            return jsonResponse({});
+        }
+        if (url.endsWith("/v1/sync/blobs/commit")) {
+            return jsonResponse({});
+        }
         if (url.endsWith("/v1/sync/push/prepare")) {
             return jsonResponse({
                 reservationId: `r${commitCount + 1}`,
@@ -70,6 +84,7 @@ function mockFetch() {
 
 beforeEach(() => {
     idb.clear();
+    storage.bytes = null;
     fetches.length = 0;
     commitCount = 0;
     vi.stubGlobal("fetch", mockFetch());
@@ -114,6 +129,34 @@ describe("web Cloud Sync push markers", () => {
         expect(saved.keyEpoch).toBe(1);
         expect(saved.lastCloudSeq).toBe(1);
         expect(Object.keys(saved.markers)).toEqual(["anno:b1:a1"]);
+        vi.unstubAllGlobals();
+    });
+
+    it("uploads an imported book's file even though it already has a blobHash", async () => {
+        storage.bytes = new Uint8Array([1, 2, 3]).buffer;
+        const { useLibraryStore } = await import("../src/core/store");
+        useLibraryStore.setState({
+            books: [{
+                id: "b2", title: "Imported", author: "A", filePath: "browser://b.epub",
+                storagePath: "book:b2", format: "epub", fileSize: 3,
+                addedAt: new Date("2026-01-01T00:00:00Z"), progress: 0,
+                isFavorite: false, tags: [], readingTime: 0, blobHash: "a".repeat(64),
+            } as never],
+            annotations: [],
+            collections: [],
+            deletionTombstones: [],
+        });
+        const { webCloudSyncNow } = await import("../src/core/lib/web-cloud-sync");
+        await webCloudSyncNow();
+
+        expect(fetches).toContain("https://sync.fundaments.work/v1/sync/blobs/prepare");
+        expect(fetches).toContain("https://r2.example/blob");
+        expect(fetches).toContain("https://sync.fundaments.work/v1/sync/blobs/commit");
+        const saved = idb.get("theorem-web-cloud-state:u1") as {
+            markers: Record<string, string>;
+        };
+        expect(saved.markers["blob:b2"]).toMatch(/^[0-9a-f]{64}$/);
+        expect(useLibraryStore.getState().getBook("b2")?.blobHash).toBe(saved.markers["blob:b2"]);
         vi.unstubAllGlobals();
     });
 });
