@@ -97,6 +97,31 @@ describe("OpdsService in the browser (WebAssembly parser)", () => {
         expect(requests.map((r) => r.url)).toContain("http://m.gutenberg.org/ebooks/search.opds/?query=bram%20stoker");
     });
 
+    it("search results bypass the local feed cache so new catalog matches appear", async () => {
+        const searchUrl = "https://catalog.fundaments.work/opds/search?query=the%20idiot";
+        const ref = { href: "https://catalog.fundaments.work/opds/search{?query}", kind: "template" as const };
+        routes[searchUrl] = {
+            type: "application/opds+json",
+            body: JSON.stringify({ metadata: { title: "Results" }, publications: [] }),
+        };
+        const first = await OpdsService.search(ref, "the idiot");
+        expect(first.feed.entries).toHaveLength(0);
+
+        routes[searchUrl] = {
+            type: "application/opds+json",
+            body: JSON.stringify({
+                metadata: { title: "Results" },
+                publications: [{
+                    metadata: { identifier: "urn:gutenberg:2638", title: "The Idiot", author: [{ name: "Fyodor Dostoyevsky" }] },
+                    links: [{ rel: "http://opds-spec.org/acquisition/open-access", href: "https://www.gutenberg.org/ebooks/2638.epub3.images", type: "application/epub+zip" }],
+                }],
+            }),
+        };
+        const second = await OpdsService.search(ref, "the idiot");
+        expect(second.feed.entries.map((entry) => entry.title)).toContain("The Idiot");
+        expect(requests.filter((request) => request.url === searchUrl)).toHaveLength(2);
+    });
+
     it("loads an OPDS 2.0 catalog and keeps its sample, buy and borrow entries out of one-tap downloads", async () => {
         routes["https://test.opds.io/2.0/publications.json"] = { type: "application/opds+json", body: fixture("opds2-publications.json") };
         const { feed } = await OpdsService.load("https://test.opds.io/2.0/publications.json");

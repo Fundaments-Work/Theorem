@@ -140,6 +140,15 @@ function effectivePort(url: URL): string {
     return url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : "";
 }
 
+/** Origin of a search template/description URL (ignore RFC 6570 `{...}` expressions). */
+function searchOrigin(url: string): string {
+    try {
+        return new URL(url.replace(/\{[^}]*\}/g, "")).origin;
+    } catch {
+        return url;
+    }
+}
+
 function sameOrigin(originUrl: string | undefined, targetUrl: string): boolean {
     if (!originUrl) return false;
     try {
@@ -453,7 +462,7 @@ export const OpdsService = {
     ): Promise<LoadedFeed> {
         const q = query.trim();
         if (!q) throw new OpdsError("invalidUrl", "Enter something to search for.");
-        const origin = originUrl ?? ref.href;
+        const origin = originUrl ?? searchOrigin(ref.href);
         const cleanMedia = media === "audiobook" || media === "ebook" ? media : undefined;
         if (isTauri()) {
             const { invoke } = await import("@tauri-apps/api/core");
@@ -470,7 +479,7 @@ export const OpdsService = {
         }
         let template = ref.href;
         if (ref.kind === "description") {
-            const described = await loadRaw(ref.href, { auth, originUrl: origin });
+            const described = await loadRaw(ref.href, { auth, originUrl: origin, force: true });
             if (described.outcome.type !== "openSearch" || described.outcome.templates.length === 0) {
                 throw new OpdsError("unsupported", "This catalog's search description could not be read.");
             }
@@ -490,7 +499,9 @@ export const OpdsService = {
                 // Keep expanded URL intact if non-standard.
             }
         }
-        return expectFeed(await loadRaw(url, { auth, originUrl: origin }));
+        // Search results are live catalog answers; never show a week-old local
+        // IndexedDB copy when the reader submits a query.
+        return expectFeed(await loadRaw(url, { auth, originUrl: origin, force: true }));
     },
 
     /**
