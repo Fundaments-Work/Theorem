@@ -1,4 +1,4 @@
-import type { BookFormat, PdfZoomMode, ReaderSettings as ReaderSettingsState } from "../../../core/types";
+import type { BookFormat, PdfViewState, PdfZoomMode, ReaderSettings as ReaderSettingsState } from "../../../core/types";
 
 export const MOBILE_READER_MEDIA_QUERY = "(max-width: 768px)";
 export const MIN_READER_ZOOM = 50;
@@ -9,6 +9,9 @@ export const READER_PROGRESS_SAVE_DEBOUNCE_MS = 1200;
 export const DEFAULT_PDF_ZOOM = 1;
 export const DEFAULT_PDF_ZOOM_MODE: PdfZoomMode = "width-fit";
 export const PDF_ZOOM_PERSIST_PRECISION = 100;
+
+/** The PDF view of one book, as saved in its `pdfViewState`. */
+export type PersistedPdfState = PdfViewState & { bookId: string };
 
 export type PendingProgressUpdate = {
     bookId: string;
