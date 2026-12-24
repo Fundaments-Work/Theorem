@@ -173,13 +173,17 @@ narrating (`getAllSectionsForAudio` → `engines/audio-sections.ts`), and `gener
 - Output: `app_data_dir()/audiobooks/<book-id>.ogg` with chapter marks
   returned as `AudioChapter[]`; emitted via
   `audiobook-gen-progress` / `audiobook-gen-done` events (carrying the book id;
-  the reader only reacts to its own book) and cancellable per book. The
+  each run only reacts to its own book) and cancellable per book. The
   immersion bar shows a Cancel button while generating
   (`generate_audiobook_cancel`). Any failure or cancel removes the partial
   `.ogg.part` file. Book ids are restricted to `[A-Za-z0-9_-]` because they
   become file names.
 - On completion the generated file is attached as the book's `audioTrack`
   (format `opus`) and immediately playable by the companion player.
+  `src/features/reader/audio/audiobook-generation.ts` owns the event listeners
+  for the whole run, so this also happens when the reader was closed meanwhile,
+  and a reopened reader shows the running progress. Reloading the webview
+  during a run still loses the attachment.
 
 New generated files also embed `TITLE`, `ARTIST`, and Vorbis-style
 `CHAPTER001` / `CHAPTER001NAME` comments in their `OpusTags` packet. Chapter
