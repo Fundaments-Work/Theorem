@@ -10,7 +10,7 @@ import type { AudiobookAudio } from "./native-audiobook";
  * interface so transport, chapter seeks, sleep timers and MediaSession behave like a single file.
  */
 export class PlaylistAudio extends EventTarget implements AudiobookAudio {
-    preload = "metadata";
+    preload = "auto";
     duration = Number.NaN;
     error: { code: number } | null = null;
     paused = true;
@@ -23,7 +23,8 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
     private rate = 1;
     private readyDispatched = false;
     private wantsPlay = false;
-    private switching = false;
+    /** Ignore the pause event the media element emits while loading a new src. */
+    private ignoreLoadPause = false;
     private disposed = false;
 
     constructor(parts: AudioTrackPart[]) {
@@ -39,7 +40,7 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         if (acc > 0) this.duration = acc;
 
         this.element = new Audio();
-        this.element.preload = "metadata";
+        this.element.preload = "auto";
         this.element.muted = false;
         this.element.volume = 1;
         this.element.setAttribute?.("playsinline", "");
@@ -59,10 +60,15 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
     private bindEvents(): void {
         this.element.addEventListener("loadedmetadata", () => {
             if (this.disposed) return;
+            this.ignoreLoadPause = false;
             const d = this.element.duration;
             if (Number.isFinite(d) && d > 0) {
                 this.partDurations[this.partIndex] = d;
+                const previousDuration = this.duration;
                 this.recomputeOffsets();
+                if (this.duration !== previousDuration) {
+                    this.dispatchEvent(new Event("durationchange"));
+                }
             }
             if (!this.readyDispatched) {
                 this.readyDispatched = true;
@@ -94,7 +100,7 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         });
         this.element.addEventListener("pause", () => {
             if (this.disposed) return;
-            if (!this.switching) {
+            if (!this.ignoreLoadPause) {
                 this.wantsPlay = false;
                 this.paused = true;
                 this.dispatchEvent(new Event("pause"));
@@ -125,6 +131,7 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         });
         this.element.addEventListener("error", () => {
             if (this.disposed) return;
+            this.ignoreLoadPause = false;
             this.error = this.element.error ? { code: this.element.error.code } : { code: 4 };
             this.wantsPlay = false;
             this.paused = true;
@@ -150,10 +157,11 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
             this.dispatchEvent(new Event("error"));
             return;
         }
-        this.switching = true;
+        // Loading a new src resets the media element and queues a pause event.
+        // It is part of the load, not the listener pausing playback.
+        this.ignoreLoadPause = true;
         this.element.src = targetUrl;
         this.element.playbackRate = this.rate;
-        this.switching = false;
         if (offsetSec > 0) {
             const seekWhenReady = () => {
                 this.element.removeEventListener("loadedmetadata", seekWhenReady);
@@ -241,11 +249,18 @@ export class PlaylistAudio extends EventTarget implements AudiobookAudio {
         this.wantsPlay = true;
         if (this.element.volume === 0) this.element.volume = 1;
         this.dispatchEvent(new Event("waiting"));
-        await this.element.play();
+        try {
+            await this.element.play();
+        } catch (error) {
+            this.paused = true;
+            this.wantsPlay = false;
+            throw error;
+        }
     }
 
     pause(): void {
         this.wantsPlay = false;
+        this.ignoreLoadPause = false;
         this.paused = true;
         this.element.pause();
     }

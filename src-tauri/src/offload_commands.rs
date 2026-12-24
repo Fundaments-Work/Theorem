@@ -1081,10 +1081,18 @@ pub async fn android_audiobook_open(
     parts: Option<Vec<String>>,
     title: Option<String>,
     author: Option<String>,
+    start_position_sec: Option<f64>,
 ) -> Result<u32, AppError> {
     offload(move || {
-        tauri_plugin_android_tts_audio::android_audiobook_open(&app, path, parts, title, author)
-            .map_err(AppError::internal)
+        tauri_plugin_android_tts_audio::android_audiobook_open(
+            &app,
+            path,
+            parts,
+            title,
+            author,
+            start_position_sec,
+        )
+        .map_err(AppError::internal)
     })
     .await
 }

@@ -48,6 +48,7 @@ class AudiobookOpenArgs {
     var parts: List<String>? = null
     var title: String? = null
     var author: String? = null
+    var startPositionSec: Double? = null
 }
 
 @InvokeArg
@@ -472,7 +473,7 @@ class TtsAudioPlugin(private val activity: Activity) : Plugin(activity) {
                 ?: listOf(args.path)
             runOnUiThread {
                 PlaybackMediaService.runWhenReady(activity) { svc ->
-                    svc.openAudiobook(sources, args.title, args.author)
+                    svc.openAudiobook(sources, args.title, args.author, args.startPositionSec)
                 }
             }
             val result = JSObject()

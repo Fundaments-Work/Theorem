@@ -187,6 +187,38 @@ describe("AudiobookBar", () => {
         expect(session.playbackState).toBe("none");
     });
 
+    it("saves progress when the app hides or the page goes away", () => {
+        mount();
+        act(() => audio().load(600));
+        act(() => audio().tick(250));
+        act(() => {
+            Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+        });
+        expect(saved().currentPositionSec).toBe(250);
+        act(() => {
+            Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+            audio().tick(310);
+            window.dispatchEvent(new Event("pagehide"));
+        });
+        expect(saved().currentPositionSec).toBe(310);
+    });
+
+    it("reopening an attached audiobook resumes at the saved position", () => {
+        mount();
+        act(() => audio().load(600));
+        act(() => audio().tick(275));
+        act(() => root.unmount());
+        root = createRoot(host);
+        const savedPosition = saved().currentPositionSec;
+        expect(savedPosition).toBe(275);
+        FakeAudio.instances = [];
+        useLibraryStore.setState({ books: [book(track({ currentPositionSec: savedPosition }))], collections: [] });
+        act(() => root.render(<AudiobookBar bookId="b1" audioTrack={track({ currentPositionSec: savedPosition })} onClose={() => {}} />));
+        act(() => audio().load(600));
+        expect(audio().currentTime).toBe(275);
+    });
+
     it("closing before the file has loaded keeps the saved position", () => {
         mount();
         act(() => root.unmount());
@@ -233,13 +265,28 @@ describe("AudiobookBar", () => {
         mount(track({ currentPositionSec: 100, playbackSpeed: 2 }));
         act(() => audio().load(600));
         act(() => { void audio().play(); });
-        act(() => { q('button[aria-label="Sleep timer"]')?.click(); });
+        act(() => { q('button[aria-label="Audiobook settings"]')?.click(); });
         const endOfChapter = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "End of chapter")!;
         act(() => endOfChapter.click());
         act(() => audio().tick(150));
         expect(audio().paused).toBe(false);
         act(() => audio().tick(200));
         expect(audio().paused).toBe(true);
+    });
+
+    it("updates the total duration when the player reports a decoded one", () => {
+        mount(track({ durationSec: 0 }));
+        expect(q('[role="slider"]')?.getAttribute("aria-valuemax")).toBe("0");
+        act(() => {
+            audio().duration = 300;
+            audio().dispatchEvent(new Event("durationchange"));
+        });
+        expect(q('[role="slider"]')?.getAttribute("aria-valuemax")).toBe("300");
+    });
+
+    it("does not require Tauri's asset protocol for a local path outside the desktop app", () => {
+        mount();
+        expect(audio().src).toBe("/books/a.m4b");
     });
 
     it("the scrubber is keyboard operable", () => {
@@ -257,8 +304,18 @@ describe("AudiobookBar", () => {
 
     it("speed buttons report which speed is selected", () => {
         mount(track({ playbackSpeed: 1.5 }));
+        act(() => { q('button[aria-label="Audiobook settings"]')?.click(); });
         const pressed = Array.from(host.querySelectorAll('button[aria-pressed="true"]')).map((b) => b.textContent);
         expect(pressed).toEqual(["1.5×"]);
+    });
+
+    it("shows time left according to the selected playback speed", () => {
+        mount(track({ durationSec: 600, currentPositionSec: 120, playbackSpeed: 1 }));
+        expect(host.textContent).toContain("8:00 left at 1×");
+        act(() => { q('button[aria-label="Audiobook settings"]')?.click(); });
+        act(() => { q('button[aria-label="Speed 2x"]')?.click(); });
+        expect(host.textContent).toContain("4:00 left at 2×");
+        expect(host.textContent).not.toContain("8:00 left");
     });
 
     it("says when it plays instead of the book's own narration", () => {
@@ -268,12 +325,13 @@ describe("AudiobookBar", () => {
         expect(host.textContent).toContain("Playing your audiobook instead of the book's narration");
     });
 
-    it("uses a container width, not a named max-w that resolves to spacing", () => {
-        // docs/design-system.md: named max-w-* classes resolve to the spacing scale
-        // here, so max-w-2xl squeezed the player to 3.6rem.
+    it("matches the immersion reading bar shell and never uses named max-w widths", () => {
         mount();
+        const bar = q('[data-audiobook-bar=""]')!;
+        expect(bar.className).toContain("border-t");
+        expect(bar.className).toContain("bg-[var(--color-surface)]");
+        expect(bar.className).toContain("px-3");
         const classes = Array.from(host.querySelectorAll("[class]")).flatMap(el => Array.from(el.classList));
-        expect(classes).toContain("max-w-[var(--container-width-sm)]");
         expect(classes.filter(c => /^max-w-(xs|sm|md|lg|xl|\dxl)$/.test(c))).toEqual([]);
     });
 
@@ -294,6 +352,7 @@ describe("AudiobookBar", () => {
         expect(q('button[aria-label="Close player"]')).toBeNull();
         expect(q('button[aria-label="Play"]')?.hasAttribute("disabled")).toBe(false);
 
+        act(() => { q('button[aria-label="Audiobook settings"]')?.click(); });
         const muteBtn = q('button[aria-label="Mute"]')!;
         expect(muteBtn).toBeTruthy();
         act(() => muteBtn.click());

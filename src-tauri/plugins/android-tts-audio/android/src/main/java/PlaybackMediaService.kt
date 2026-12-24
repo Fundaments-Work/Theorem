@@ -27,6 +27,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import android.util.Log
 import java.io.File
 
 /**
@@ -37,6 +38,7 @@ import java.io.File
 class PlaybackMediaService : MediaSessionService() {
 
     companion object {
+        private const val TAG = "PlaybackMediaService"
         const val CHANNEL_ID = "theorem_media_playback"
         const val NOTIFICATION_ID = 4107
 
@@ -229,6 +231,9 @@ class PlaybackMediaService : MediaSessionService() {
     }
 
     fun stopTtsSession() {
+        // A stale TTS stop must not tear down an active audiobook session or
+        // its foreground notification.
+        if (queueController.kind == PlaybackKind.AUDIOBOOK) return
         queueController.clearAll()
         releaseWakeLock()
         abandonAudioFocus()
@@ -236,7 +241,7 @@ class PlaybackMediaService : MediaSessionService() {
         stopForegroundCompat(true)
     }
 
-    fun openAudiobook(sources: List<String>, title: String?, author: String?) {
+    fun openAudiobook(sources: List<String>, title: String?, author: String?, startPositionSec: Double? = null) {
         queueController.startSession(PlaybackKind.AUDIOBOOK, title, author)
         queueController.setPlaying(false)
         mediaSession?.let { session ->
@@ -256,7 +261,14 @@ class PlaybackMediaService : MediaSessionService() {
             }
             MediaItem.Builder().setUri(uri).setMediaMetadata(metadata).build()
         }
-        exoPlayer.setMediaItems(items)
+        val startMs = startPositionSec
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?.let { (it.coerceAtMost(7.0 * 24 * 3600) * 1000.0).toLong() }
+        if (startMs != null && startMs > 0L) {
+            exoPlayer.setMediaItems(items, 0, startMs)
+        } else {
+            exoPlayer.setMediaItems(items)
+        }
         exoPlayer.prepare()
         promoteToForeground()
     }
@@ -303,7 +315,9 @@ class PlaybackMediaService : MediaSessionService() {
         val durSec = if (durMs != C.TIME_UNSET && durMs > 0L) durMs / 1000.0 else 0.0
         return mapOf(
             "ready" to ready,
-            "playing" to exoPlayer.isPlaying,
+            // playWhenReady reflects the play intent while ExoPlayer is still
+            // buffering; isPlaying alone would flicker pause on startup.
+            "playing" to (exoPlayer.playWhenReady && state != Player.STATE_ENDED),
             "finished" to (state == Player.STATE_ENDED),
             "position" to posSec,
             "duration" to durSec,
@@ -312,20 +326,30 @@ class PlaybackMediaService : MediaSessionService() {
 
     private fun promoteToForeground() {
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (error: Exception) {
+            // A denied/failed foreground start must not crash the whole app.
+            Log.e(TAG, "Could not promote playback service to foreground: ${error.message}", error)
+            stopSelf()
         }
     }
 
     private fun syncNotification() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification())
+        try {
+            nm.notify(NOTIFICATION_ID, buildNotification())
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not refresh playback notification: ${error.message}")
+        }
     }
 
     private fun buildNotification(): android.app.Notification {

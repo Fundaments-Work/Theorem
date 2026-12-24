@@ -31,6 +31,40 @@ class StubAudioElement extends EventTarget {
     }
 }
 
+class PauseOnSrcAudio extends EventTarget {
+    private _src = "";
+    preload = "metadata";
+    playbackRate = 1;
+    muted = false;
+    volume = 1;
+    currentTime = 0;
+    duration = NaN;
+    paused = true;
+    error: { code: number } | null = null;
+    playCalls = 0;
+    setAttribute = vi.fn();
+    remove = vi.fn();
+    get src() { return this._src; }
+    set src(value: string) {
+        this._src = value;
+        if (!this.paused) {
+            this.paused = true;
+            this.dispatchEvent(new Event("pause"));
+        }
+    }
+    play(): Promise<void> {
+        this.playCalls += 1;
+        this.paused = false;
+        this.dispatchEvent(new Event("play"));
+        return Promise.resolve();
+    }
+    pause(): void {
+        if (this.paused) return;
+        this.paused = true;
+        this.dispatchEvent(new Event("pause"));
+    }
+}
+
 describe("Audiobook playback & sync regressions", () => {
     const origAudio = globalThis.Audio;
 
@@ -69,6 +103,49 @@ describe("Audiobook playback & sync regressions", () => {
         playlist.volume = 0.6;
         expect(playlist.volume).toBe(0.6);
         expect(el.volume).toBe(0.6);
+    });
+
+    it("PlaylistAudio ignores the load pause during a part switch and reports the new duration", async () => {
+        const orig = globalThis.Audio;
+        // @ts-expect-error test stub
+        globalThis.Audio = PauseOnSrcAudio;
+        try {
+            const playlist = new PlaylistAudio([
+                { title: "Part 1", url: "https://archive.org/download/holmes/01.mp3", durationSec: 0 },
+                { title: "Part 2", url: "https://archive.org/download/holmes/02.mp3", durationSec: 0 },
+            ]);
+            const el = playlist.element as unknown as PauseOnSrcAudio;
+            const pauseEvents = vi.fn();
+            const durationChange = vi.fn();
+            playlist.addEventListener("pause", pauseEvents);
+            playlist.addEventListener("durationchange", durationChange);
+
+            el.duration = 100;
+            el.dispatchEvent(new Event("loadedmetadata"));
+            expect(playlist.duration).toBe(100);
+
+            await playlist.play();
+            expect(el.paused).toBe(false);
+
+            // Seeking into the next part loads a new src, which resets the
+            // element and emits a pause event that must not cancel playback.
+            playlist.currentTime = 130;
+            expect(el.src).toBe("https://archive.org/download/holmes/02.mp3");
+            expect(pauseEvents).not.toHaveBeenCalled();
+            expect(playlist.paused).toBe(false);
+
+            el.duration = 120;
+            el.dispatchEvent(new Event("loadedmetadata"));
+            expect(playlist.duration).toBe(220);
+            expect(durationChange).toHaveBeenCalled();
+            expect(el.playCalls).toBeGreaterThanOrEqual(2);
+            expect(playlist.paused).toBe(false);
+
+            playlist.pause();
+            expect(pauseEvents).toHaveBeenCalledTimes(1);
+        } finally {
+            globalThis.Audio = orig;
+        }
     });
 
     it("mergeBooks keeps remote HTTPS companion audio tracks on synced ebooks", () => {

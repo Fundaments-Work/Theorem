@@ -590,10 +590,25 @@ export const OpdsService = {
         const scopedAuth = sameOrigin(opts.originUrl, acquisition.href) ? opts.auth : undefined;
         const headers = basicAuth(scopedAuth);
         if (acquisition.format === "audiobook" || acquisition.mime.toLowerCase().includes("audiobook+json")) {
-            const { response: res } = await browserFetchWithCorsFallback(acquisition.href, {
+            const { response: res, resolvedUrl } = await browserFetchWithCorsFallback(acquisition.href, {
                 headers: { Accept: "application/audiobook+json, application/json", ...headers },
             });
             if (!res.ok) throw statusError(res.status, res.headers);
+            const manifestUrl = resolvedUrl || acquisition.href;
+            let resolveHref: (href: string) => string | null;
+            try {
+                const base = new URL(manifestUrl);
+                resolveHref = (href) => {
+                    try {
+                        const resolved = new URL(href, base);
+                        return isSafeWebUrl(resolved.href) ? resolved.href : null;
+                    } catch {
+                        return null;
+                    }
+                };
+            } catch {
+                resolveHref = (href) => (isSafeWebUrl(href) ? href : null);
+            }
             const manifest = (await res.json()) as {
                 metadata?: { duration?: number };
                 readingOrder?: Array<{ href?: string; type?: string; title?: string; duration?: number }>;
@@ -604,12 +619,15 @@ export const OpdsService = {
             let cursorSec = 0;
             for (let i = 0; i < rawOrder.length; i++) {
                 const item = rawOrder[i];
-                if (!item?.href || !isSafeWebUrl(item.href)) continue;
+                if (!item?.href) continue;
+                // Readium manifests commonly use hrefs relative to the manifest URL.
+                const href = resolveHref(item.href);
+                if (!href) continue;
                 const dur = typeof item.duration === "number" && Number.isFinite(item.duration) && item.duration > 0 ? item.duration : 0;
                 const partTitle = item.title?.trim() || `Part ${parts.length + 1}`;
                 parts.push({
                     title: partTitle,
-                    url: item.href,
+                    url: href,
                     mime: item.type,
                     durationSec: dur,
                 });
