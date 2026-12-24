@@ -20,9 +20,9 @@ import {
 } from "lucide-react";
 import { IconButton } from "../../ui/IconButton";
 import { Button, PageHeader, ConfirmDialog, AlertDialog } from "../../ui";
-import { getFilteredAndSortedBooks } from "./filtering";
+import { getFilteredAndSortedBooks, isRssLibraryBook } from "./filtering";
 import { useDebounce } from "../../core/lib/useDebounce";
-import { twoTierSearchBooks, sqliteQueryBooksWindow, LIBRARY_SEARCH_INDEX_UPDATED_EVENT } from "../../core/lib/sqlite-storage";
+import { LIBRARY_SEARCH_INDEX_UPDATED_EVENT, twoTierSearchBooks, sqliteQueryBooksWindow } from "../../core/lib/sqlite-storage";
 import { initTheoremCoreWasm, isWasmCoreReady } from "../../core/lib/theorem-core";
 import { exportBook, exportBooks } from "../../core/lib/book-export";
 import { EditBookModal } from "./components/modals/EditBookModal";
@@ -303,7 +303,7 @@ export function LibraryPage() {
             const windowed: Book[] = [];
             for (const id of sqliteWindowIds) {
                 const book = getBook(id);
-                if (book && !book.tags.includes("rss")) {
+                if (book && !isRssLibraryBook(book)) {
                     windowed.push(book);
                 }
             }

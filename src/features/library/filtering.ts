@@ -11,6 +11,11 @@ export function isBookCompleted(book: Book): boolean {
     return !!book.completedAt || book.progress >= 0.99;
 }
 
+/** Legacy synthetic RSS article rows share the books table but stay out of the Library. */
+export function isRssLibraryBook(book: Pick<Book, "tags">): boolean {
+    return Array.isArray(book.tags) && book.tags.includes("rss");
+}
+
 export interface LibraryFilterOptions {
     books: Book[];
     searchQuery: string;
@@ -88,12 +93,13 @@ export function getFilteredAndSortedBooks({
         // moment rather than being ranked by a second, JavaScript matcher.
     }
 
-    let result = sourceFolderBookIds ? searchResults.filter((book) => sourceFolderBookIds.has(book.id)) : searchResults;
+    let result = searchResults.filter((book) => !isRssLibraryBook(book));
+    if (sourceFolderBookIds) {
+        result = result.filter((book) => sourceFolderBookIds.has(book.id));
+    }
 
     if (selectedShelfBookIds) {
         result = result.filter((book) => selectedShelfBookIds.has(book.id));
-    } else {
-        result = result.filter((book) => !book.tags.includes("rss"));
     }
 
     if (showFavoritesOnly) {

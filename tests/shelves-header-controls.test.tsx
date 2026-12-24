@@ -131,6 +131,44 @@ describe("Shelves Header and Controls Integration", () => {
         expect(container.textContent).toContain("1 shelf • 0 books");
     });
 
+    it("matches the Library count by excluding legacy rss rows from shelf cards and details", () => {
+        const base = {
+            author: "Author",
+            filePath: "/tmp/book.epub",
+            format: "epub" as const,
+            fileSize: 1,
+            addedAt: new Date(),
+            progress: 0,
+            readingTime: 0,
+            isFavorite: false,
+        };
+        useLibraryStore.setState({
+            books: [
+                { ...base, id: "visible", title: "Visible Book", tags: [] },
+                { ...base, id: "hidden-rss", title: "Hidden Article", tags: ["rss"] },
+            ],
+            collections: [{
+                id: "shelf-count",
+                name: "Count Check",
+                bookIds: ["visible", "hidden-rss"],
+                kind: "general",
+                createdAt: new Date(),
+            }],
+        });
+
+        const container = render(<ShelvesPage />);
+        expect(container.textContent).toContain("1 shelf • 1 book");
+        expect(container.textContent).toContain("1 book");
+        expect(container.textContent).not.toContain("Hidden Article");
+
+        const shelfCardBtn = container.querySelector("button.block.w-full");
+        act(() => {
+            shelfCardBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        });
+        expect(container.textContent).toContain("1 book");
+        expect(container.textContent).not.toContain("Hidden Article");
+    });
+
     // The back control used to be a full-width `ui-btn` with an uppercase
     // "Shelves" label, so it outweighed the shelf name. It then became a bordered
     // square `ui-btn`, which on phones read as a second box competing with the

@@ -134,12 +134,12 @@ describe("getFilteredAndSortedBooks", () => {
             expect(ids(result)).toEqual(["alpha", "beta-book", "gamma"]);
         });
 
-        it("includes rss books when filtering by a selected shelf", () => {
+        it("keeps legacy rss rows hidden on shelves too, matching the Library count", () => {
             const result = runFilter({
                 books,
                 selectedShelfBookIds: new Set(["beta-rss", "gamma"]),
             });
-            expect(ids(result)).toEqual(["beta-rss", "gamma"]);
+            expect(ids(result)).toEqual(["gamma"]);
         });
 
         it("returns an empty list when a selected shelf has no book ids", () => {
@@ -177,13 +177,13 @@ describe("getFilteredAndSortedBooks", () => {
             expect(ids(result)).toEqual(["beta-book"]);
         });
 
-        it("can search rss books when the current shelf includes them", () => {
+        it("does not surface hidden rss rows through shelf search", () => {
             const result = runFilter({
                 books,
                 searchQuery: "rss",
                 selectedShelfBookIds: new Set(["beta-rss", "gamma"]),
             });
-            expect(ids(result)).toEqual(["beta-rss"]);
+            expect(ids(result)).toEqual([]);
         });
 
         it("matches searchable tags and format labels", () => {
