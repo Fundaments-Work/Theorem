@@ -320,15 +320,19 @@ export function mergeCollections(
     const deletedCollectionIds = tombstoneIdSet(tombstones, "collection");
     const deletedBookIds = tombstoneIdSet(tombstones, "book");
 
-    const removedCollectionBookPairs = new Set<string>();
+    // A membership tombstone removes the book until the collection is saved
+    // again later (a re-add updates the collection's updatedAt).
+    const removedCollectionBookAt = new Map<string, number>();
     for (const t of tombstones) {
-        if (t.entityType === "collection_book") {
-            removedCollectionBookPairs.add(t.entityId); 
-        }
+        if (t.entityType !== "collection_book") continue;
+        const at = toEpoch(t.deletedAt);
+        removedCollectionBookAt.set(t.entityId, Math.max(removedCollectionBookAt.get(t.entityId) ?? 0, at));
     }
 
-    const isBookRemovedFromCollection = (collectionId: string, bookId: string) =>
-        removedCollectionBookPairs.has(`${collectionId}:${bookId}`);
+    const isBookRemovedFromCollection = (collectionId: string, bookId: string, collectionTs: number) => {
+        const removedAt = removedCollectionBookAt.get(`${collectionId}:${bookId}`);
+        return removedAt !== undefined && removedAt >= collectionTs;
+    };
 
     const byId = new Map<string, Collection>();
 
@@ -348,6 +352,7 @@ export function mergeCollections(
 
         const incTs = toEpoch(inc.updatedAt) || toEpoch(inc.createdAt);
         const matchTs = toEpoch(match.updatedAt) || toEpoch(match.createdAt);
+        const mergedTs = Math.max(incTs, matchTs);
         const merged: Collection = {
             ...match,
             smartRules: incTs > matchTs ? inc.smartRules : match.smartRules,
@@ -360,7 +365,7 @@ export function mergeCollections(
                     : match.description ?? inc.description,
             
             bookIds: (incTs > matchTs ? inc.smartRules : match.smartRules) ? [] : [...new Set([...match.bookIds, ...inc.bookIds])].filter(
-                (id) => !deletedBookIds.has(id) && !isBookRemovedFromCollection(match.id, id),
+                (id) => !deletedBookIds.has(id) && !isBookRemovedFromCollection(match.id, id, mergedTs),
             ),
             
             updatedAt:
@@ -370,10 +375,11 @@ export function mergeCollections(
         byId.set(match.id, merged);
     }
 
-    if (deletedBookIds.size > 0 || removedCollectionBookPairs.size > 0) {
+    if (deletedBookIds.size > 0 || removedCollectionBookAt.size > 0) {
         for (const [id, col] of byId) {
+            const colTs = toEpoch(col.updatedAt) || toEpoch(col.createdAt);
             const filtered = col.bookIds.filter((bId) =>
-                !deletedBookIds.has(bId) && !isBookRemovedFromCollection(id, bId)
+                !deletedBookIds.has(bId) && !isBookRemovedFromCollection(id, bId, colTs)
             );
             if (filtered.length !== col.bookIds.length) {
                 byId.set(id, { ...col, bookIds: filtered });

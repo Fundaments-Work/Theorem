@@ -152,6 +152,13 @@ pub fn sqlite_clear_all_storage_inner(connection: &Connection) -> rusqlite::Resu
     tx.execute("DELETE FROM book_annotations", [])?;
     tx.execute("DELETE FROM books_fts", [])?;
     tx.execute("DELETE FROM books", [])?;
+    // Feeds, vocabulary and reading history are loaded from SQLite into the
+    // stores on reload, so clearing only the books brings them back.
+    tx.execute("DELETE FROM rss_article_content", [])?;
+    tx.execute("DELETE FROM rss_articles", [])?;
+    tx.execute("DELETE FROM rss_feeds", [])?;
+    tx.execute("DELETE FROM vocabulary", [])?;
+    tx.execute("DELETE FROM reading_sessions", [])?;
     tx.execute("DELETE FROM blob_store", [])?;
     tx.execute("DELETE FROM kv_store", [])?;
     for extra in [
@@ -239,6 +246,60 @@ mod tests {
         seed_book(&conn, "b1", "Book");
         sqlite_clear_all_storage_inner(&conn).unwrap();
         assert_eq!(rows_for_book(&conn, "b1"), []);
+    }
+
+    #[test]
+    fn clear_all_storage_also_clears_rss_vocabulary_and_reading_sessions() {
+        let conn = setup_db();
+        seed_feed(&conn, "f1");
+        sqlite_save_rss_article_inner(
+            &conn,
+            &RssArticleDto {
+                id: "a1".into(),
+                feed_id: "f1".into(),
+                title: "Article".into(),
+                author: None,
+                url: "https://example.com/a1".into(),
+                summary: None,
+                content_source: None,
+                image_url: None,
+                published_at: None,
+                fetched_at: None,
+                is_read: false,
+                is_favorite: false,
+                is_saved: false,
+                progress: None,
+            },
+            Some("<p>body</p>"),
+            None,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vocabulary (id, term, normalized_term, language, meanings_json, provider_history_json, created_at)
+             VALUES ('v1', 'word', 'word', 'en', '[]', '[]', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reading_sessions (id, book_id, session_date, minutes, created_at)
+             VALUES ('s1', 'b1', '2026-12-24', 10, 1)",
+            [],
+        )
+        .unwrap();
+
+        sqlite_clear_all_storage_inner(&conn).unwrap();
+        for table in [
+            "rss_feeds",
+            "rss_articles",
+            "rss_article_content",
+            "vocabulary",
+            "reading_sessions",
+        ] {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 0, "{table} still has rows");
+        }
     }
 
     #[test]

@@ -6,6 +6,33 @@ vi.mock("../src/core/lib/env", async (importOriginal) => {
 });
 
 vi.mock("../src/core/lib/sync-orchestrator", () => ({ scheduleMutationSync: () => {} }));
+vi.mock("../src/core/services/RssService", () => ({
+    fetchAndParseFeed: async () => ({ feed: { title: "New Feed" }, articles: [] }),
+    materializeFeed: async (url: string) => {
+        const now = new Date();
+        return {
+            feed: {
+                id: "f2", title: "New Feed", url, siteUrl: "", description: "", iconUrl: "",
+                lastFetched: now, addedAt: now, unreadCount: 2,
+            },
+            articles: [
+                {
+                    id: "n1", feedId: "f2", title: "N1", author: "",
+                    url: "https://new.example/1", content: "<p>one</p>", summary: "",
+                    fullContent: "<p>full one</p>", imageUrl: "", publishedAt: now, fetchedAt: now,
+                    isRead: false, isFavorite: false, isSaved: false,
+                },
+                {
+                    id: "n2", feedId: "f2", title: "N2", author: "",
+                    url: "https://new.example/2", content: "<p>two</p>", summary: "",
+                    fullContent: "<p>full two</p>", imageUrl: "", publishedAt: now, fetchedAt: now,
+                    isRead: false, isFavorite: false, isSaved: false,
+                },
+            ],
+        };
+    },
+    convertMarkdownToHtml: async (text: string) => text,
+}));
 
 // Plain recording functions keep call logs independent of the global
 // clearMocks/restoreMocks settings.
@@ -88,6 +115,16 @@ describe("RSS SQLite writes", () => {
         expect(err).toBe(failure);
         // The in-memory change still applies.
         expect(useRssStore.getState().articles[0].isRead).toBe(true);
+    });
+
+    it("saves a newly added feed and all of its articles", async () => {
+        const feed = await useRssStore.getState().addFeed("https://new.example/rss");
+        await flush();
+        expect(feed).not.toBeNull();
+        expect(callsTo("sqliteSaveRssFeed").map((c) => (c.args[0] as { id: string }).id)).toEqual(["f2"]);
+        expect(callsTo("sqliteSaveRssArticle").map((c) => (c.args[0] as { id: string }).id)).toEqual(["n1", "n2"]);
+        expect(callsTo("sqliteSaveRssArticle")[0].args.slice(1)).toEqual(["<p>one</p>", "<p>full one</p>"]);
+        expect(errorSpy).not.toHaveBeenCalled();
     });
 
     it("reports a failed feed delete", async () => {

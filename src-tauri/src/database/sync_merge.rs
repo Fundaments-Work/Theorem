@@ -819,7 +819,7 @@ fn merge_sync_entries_rows(
                 connection.execute("DELETE FROM rss_articles WHERE id = ?1", params![id])?;
                 deleted_rss_articles.push(id.to_string());
             }
-            "rss_feed" => {
+            "rss_feed" | "feed" => {
                 connection.execute(
                     "DELETE FROM rss_article_content WHERE article_id IN (SELECT id FROM rss_articles WHERE feed_id = ?1)",
                     params![id],
@@ -1908,6 +1908,49 @@ mod tests {
         assert_eq!(local_meta["id"], "local-uuid");
         assert_eq!(local_meta["progress"], 0.6);
         assert_eq!(local_meta["syncedWithoutFile"], false);
+    }
+
+    #[test]
+    fn legacy_feed_tombstone_deletes_the_feed_and_its_articles() {
+        let conn = setup_db();
+        seed_feed(&conn, "f1");
+        sqlite_save_rss_article_inner(
+            &conn,
+            &RssArticleDto {
+                id: "a1".into(),
+                feed_id: "f1".into(),
+                title: "Article".into(),
+                author: None,
+                url: "https://example.com/a1".into(),
+                summary: None,
+                content_source: None,
+                image_url: None,
+                published_at: None,
+                fetched_at: None,
+                is_read: false,
+                is_favorite: false,
+                is_saved: false,
+                progress: None,
+            },
+            Some("<p>body</p>"),
+            None,
+        )
+        .unwrap();
+
+        // Desktop clients wrote feed tombstones with entityType "feed";
+        // per-item docs use "rss_feed". Both must delete the feed.
+        merge_one(
+            &conn,
+            "tomb:feed:f1",
+            r#"{"entityType":"feed","entityId":"f1","deletedAt":"2026-12-24T00:00:00Z"}"#,
+        );
+        assert!(sqlite_get_rss_feeds_inner(&conn).unwrap().is_empty());
+        assert!(sqlite_get_rss_articles_inner(&conn, None, None, None)
+            .unwrap()
+            .is_empty());
+        assert!(sqlite_get_rss_article_content_inner(&conn, "a1")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

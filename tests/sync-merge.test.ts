@@ -1267,6 +1267,48 @@ describe("mergeCollections with collection_book tombstones", () => {
         const result = mergeCollections(incoming, existing, tombstones);
         expect([...result[0].bookIds].sort()).toEqual(["book-b", "book-c"]);
     });
+
+    it("keeps a membership re-added to the shelf after the removal", () => {
+        const existing = [
+            makeCollection({
+                id: "col-1",
+                name: "Shelf",
+                bookIds: ["book-a"],
+                updatedAt: new Date("2026-01-03T00:00:00Z"),
+            }),
+        ];
+        const tombstones = [
+            makeTombstone({
+                entityId: "col-1:book-a",
+                entityType: "collection_book",
+                deletedAt: "2026-01-02T00:00:00Z",
+            }),
+        ];
+
+        const result = mergeCollections([], existing, tombstones);
+        expect(result[0].bookIds).toEqual(["book-a"]);
+    });
+
+    it("still removes a membership saved before the removal", () => {
+        const incoming = [
+            makeCollection({
+                id: "col-1",
+                name: "Shelf",
+                bookIds: ["book-a"],
+                updatedAt: new Date("2026-01-01T00:00:00Z"),
+            }),
+        ];
+        const tombstones = [
+            makeTombstone({
+                entityId: "col-1:book-a",
+                entityType: "collection_book",
+                deletedAt: "2026-01-02T00:00:00Z",
+            }),
+        ];
+
+        const result = mergeCollections(incoming, [], tombstones);
+        expect(result[0].bookIds).toEqual([]);
+    });
 });
 
 describe("mergeVocabulary with tombstones", () => {

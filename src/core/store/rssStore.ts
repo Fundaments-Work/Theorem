@@ -321,15 +321,13 @@ export const useRssStore = create<RssStore>()(
                         return null;
                     }
 
-                    set(state => {
-                        const existingArticleUrls = new Set(state.articles.map(a => normalizeUrl(a.url)));
-                        const uniqueArticles = articles.filter(a => !existingArticleUrls.has(normalizeUrl(a.url)));
-                        return {
-                            feeds: [...state.feeds, feed],
-                            articles: [...state.articles, ...uniqueArticles],
-                            isLoading: false,
-                        };
-                    });
+                    const existingArticleUrls = new Set(get().articles.map(a => normalizeUrl(a.url)));
+                    const uniqueArticles = articles.filter(a => !existingArticleUrls.has(normalizeUrl(a.url)));
+                    set(state => ({
+                        feeds: [...state.feeds, feed],
+                        articles: [...state.articles, ...uniqueArticles],
+                        isLoading: false,
+                    }));
 
                     if (isTauri()) {
                         void persistRss("add feed", ({ sqliteSaveRssFeed, sqliteSaveRssArticle }) => {
@@ -345,9 +343,7 @@ export const useRssStore = create<RssStore>()(
                                 errorMessage: feed.errorMessage,
                                 unreadCount: feed.unreadCount,
                             })];
-                            const existingArticleUrls = new Set(get().articles.map(a => normalizeUrl(a.url)));
-                            const unique = articles.filter(a => !existingArticleUrls.has(normalizeUrl(a.url)));
-                            for (const a of unique) {
+                            for (const a of uniqueArticles) {
                                 writes.push(sqliteSaveRssArticle(rssArticleRow(a), a.content, a.fullContent));
                             }
                             return writes;

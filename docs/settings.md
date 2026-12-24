@@ -158,7 +158,7 @@ The old "Create Backup File" wrote a JSON sync bundle with every book and dictio
 
 The "Clear All Data" button:
 1. Shows a confirmation dialog ("This will delete all your books, annotations, settings...")
-2. Calls `clearAllApplicationStorage()`, which invokes `sqlite_clear_all_storage` (deletes all SQLite rows + removes `book-cache/`) and `clear_sync_databases` (unconditionally on Tauri)
+2. Calls `clearAllApplicationStorage()`, which invokes `sqlite_clear_all_storage` (deletes all SQLite rows — books, metadata, annotations, feeds, articles, vocabulary and reading sessions — plus removes `book-cache/`) and `clear_sync_databases` (unconditionally on Tauri)
 3. Clears the persisted storage for the settings, library, vocabulary, and rss stores
 4. Reloads the app
 
