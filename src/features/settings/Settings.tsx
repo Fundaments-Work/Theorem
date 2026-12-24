@@ -1,6 +1,7 @@
 import { WeeklyReadingGoal } from "./WeeklyReadingGoal";
 import { useRef, useState, useEffect, memo, lazy, Suspense, type ChangeEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import { Button, PageHeader, Select, TextInput } from "../../ui";
 import { cn, formatFileSize } from "../../core/lib/utils";
 import { isMobile, isTauri, isTauriDesktop, isTauriMobile } from "../../core/lib/env";
@@ -195,7 +196,9 @@ const StorageTab = memo(function StorageTab({ onClearData }: { onClearData: () =
     const books = useLibraryStore((s) => s.books);
     const annotations = useLibraryStore((s) => s.annotations);
     const installedDictionaries = useVocabularyStore((s) => s.installedDictionaries);
+    const clearCachedArticles = useRssStore((s) => s.clearCachedArticles);
     const [rssStats, setRssStats] = useState<{ articleCount: number; totalSize: number }>({ articleCount: 0, totalSize: 0 });
+    const [confirmClearRss, setConfirmClearRss] = useState(false);
 
     useEffect(() => {
         getRssStorageStats().then(setRssStats);
@@ -247,7 +250,7 @@ const StorageTab = memo(function StorageTab({ onClearData }: { onClearData: () =
                         </div>
                     </div>
 
-                    <div className="flex items-center justify-between p-4 bg-[var(--color-surface-muted)]">
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-[var(--color-surface-muted)]">
                         <div className="flex items-center gap-3">
                             <Newspaper className="w-5 h-5 text-[color:var(--color-text-muted)]" />
                             <div>
@@ -257,9 +260,46 @@ const StorageTab = memo(function StorageTab({ onClearData }: { onClearData: () =
                                 </p>
                             </div>
                         </div>
-                        <span className="text-sm text-[color:var(--color-text-primary)]">
-                            {formatFileSize(rssStats.totalSize)}
-                        </span>
+                        <div className="flex items-center gap-3">
+                            <span className="text-sm text-[color:var(--color-text-primary)]">
+                                {formatFileSize(rssStats.totalSize)}
+                            </span>
+                            {rssStats.articleCount > 0 && (
+                                confirmClearRss ? (
+                                    <div className="flex items-center gap-1.5">
+                                        <Button
+                                            variant="danger"
+                                            onClick={async () => {
+                                                setConfirmClearRss(false);
+                                                setRssStats({ articleCount: 0, totalSize: 0 });
+                                                const removed = await clearCachedArticles({ includeSavedAndFavorites: true });
+                                                const refreshed = await getRssStorageStats();
+                                                setRssStats(refreshed);
+                                                toast.success(`Cleared ${removed} cached ${removed === 1 ? "article" : "articles"}`);
+                                            }}
+                                            className="min-h-9 px-2.5 text-xs"
+                                        >
+                                            Confirm
+                                        </Button>
+                                        <Button
+                                            variant="ghost"
+                                            onClick={() => setConfirmClearRss(false)}
+                                            className="min-h-9 px-2.5 text-xs"
+                                        >
+                                            Cancel
+                                        </Button>
+                                    </div>
+                                ) : (
+                                    <Button
+                                        variant="ghost"
+                                        onClick={() => setConfirmClearRss(true)}
+                                        className="min-h-9 px-2.5 text-xs"
+                                    >
+                                        Clear Cache
+                                    </Button>
+                                )
+                            )}
+                        </div>
                     </div>
 
                     <div className="flex items-center justify-between p-4 bg-[var(--color-surface-muted)]">
@@ -721,14 +761,14 @@ export const SettingsPage = memo(function SettingsPage() {
             <div className="mb-8 space-y-3">
                 {/* Phones: every tab visible at once (a sideways-scrolling row hid most of them). */}
                 <div className="sm:hidden">
-                    <div className="grid grid-cols-3 gap-1">
+                    <div className="flex flex-wrap gap-1">
                         {tabButtons.map((tab) => (
                             <button
                                 key={tab.id}
                                 aria-pressed={activeTab === tab.id}
                                 onClick={() => setActiveTab(tab.id)}
                                 className={cn(
-                                    "flex min-w-0 items-center justify-center border border-[var(--color-border)] px-2 py-2.5 font-sans text-[11px] transition-colors",
+                                    "flex min-h-10 min-w-0 flex-[1_1_28%] items-center justify-center border border-[var(--color-border)] px-2 py-2.5 font-sans text-[11px] transition-colors",
                                     activeTab === tab.id
                                         ? "ui-selected"
                                         : "bg-[var(--color-surface)] text-[color:var(--color-text-secondary)]"
@@ -1223,7 +1263,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                         })}
                                         aria-label="Export folder"
                                         placeholder="Select a folder for exported Markdown notes"
-                                        className="min-w-[20rem] sm:w-[28rem]"
+                                        className="w-full min-w-0 sm:w-[28rem]"
                                     />
                                     <Button
                                         onClick={() => {
@@ -1346,7 +1386,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                                 updateVaultSettings({ highlightsFileName: normalized });
                                             }}
                                             placeholder="Books"
-                                            className="min-w-[16rem]"
+                                            className="w-full min-w-0 sm:min-w-[16rem]"
                                         />
                                     </div>
                                     <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
@@ -1365,7 +1405,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                                 updateVaultSettings({ vocabularyFileName: trimmed });
                                             }}
                                             placeholder="Vocabulary.md"
-                                            className="min-w-[16rem]"
+                                            className="w-full min-w-0 sm:min-w-[16rem]"
                                         />
                                     </div>
                                 </div>
@@ -1495,13 +1535,14 @@ export const SettingsPage = memo(function SettingsPage() {
                                          ) : null}
                                      </div>
                                      {!updateInfo.prerelease ? (
-                                         <Button
+                                         <button
+                                             type="button"
                                              onClick={handleInstallUpdate}
                                              className={HELP_ACTION_CLASS}
                                          >
                                              <Download className="w-4 h-4" />
                                              <span>Install Update & Restart</span>
-                                         </Button>
+                                         </button>
                                      ) : null}
                                      {updateInfo.prerelease && updateInfo.url ? (
                                          <a
@@ -1520,14 +1561,15 @@ export const SettingsPage = memo(function SettingsPage() {
                                      ) : null}
                                  </div>
                              ) : (
-                                 <Button
+                                 <button
+                                     type="button"
                                      onClick={handleCheckForUpdates}
                                      disabled={updateChecking}
                                      className={HELP_ACTION_CLASS}
                                  >
                                      <RefreshCw className={updateChecking ? "w-4 h-4 animate-spin" : "w-4 h-4"} />
                                      <span>{updateChecking ? "Checking..." : "Check for Updates"}</span>
-                                 </Button>
+                                 </button>
                              ))}
                             {!isFlatpak && <a
                                 href="https://github.com/fundaments-work/theorem/releases"

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Audiobook playback & companion streams (#238)** — Keep direct attached-audiobook listening from being cancelled by the TTS-disabled guard, resolve relative Readium companion manifest links, preserve play intent and update duration across multi-part playlist switches, guard non-Tauri local paths from `convertFileSrc`, stop re-running reader audio stop wiring on every progress autosave, show the player for attached audiobooks on PDFs, and harden Android audiobook playback service foreground/session handling.
+- **Shelf counts and accidental streaks** — Hide legacy synthetic RSS rows consistently on shelf cards, shelf details and shelf counts so they match the Library (e.g. 253 instead of 257). Pause reading-time tracking when the window loses focus or after 3 minutes of inactivity, cap idle time at the cutoff, and require 1 minute of active reading for a day to count toward the streak.
+- **Audiobook resume and search refresh** — Remember attached-audiobook immersion mode per book so reopening resumes the player at the saved audio position, and save position on page hide/visibility hidden. Re-run an active Library search after imports/metadata indexing, ignore English stop words in multi-word Rust search, and bypass stale OPDS search caches in the web build so new catalog matches appear.
+- **Audiobook player matches immersion reading** — Restyle the docked audiobook bar to the immersion reading footer (single-row status, settings popover, scrubber, play/stop) and display speed-adjusted time remaining. Sync audiobook chapters with the book's text/TOC in both directions. Replace the immersion bar's Disc icon for Save narration with the recognizable BookAudio icon. Start local playback faster with preload, fast metadata polling, immediate native play, and Android resume-position handoff.
+- **Mobile Cloud Sync and Settings layouts** — Keep web sign-in and unlock actions available in the phone titlebar, constrain its unlock panel to the viewport, wrap Cloud Sync forms and recovery keys, show friendly relative sync status instead of internal counters, and prevent fixed-width Settings and Device Sync details from crowding narrow screens.
+
 ## [1.6.3] - 2026-12-23 (Pre-release)
 
 ### Features & Enhancements

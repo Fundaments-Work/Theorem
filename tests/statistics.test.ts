@@ -167,6 +167,19 @@ describe("calculateCurrentStreak", () => {
         expect(calculateCurrentStreak(act, ref)).toBe(1);
     });
 
+    it("does not count sub-minute accidental opens as reading days", () => {
+        const act: DailyReadingActivity[] = [
+            { date: "2026-11-18", minutes: 0.4, booksRead: ["b1"] },
+            { date: "2026-11-17", minutes: 20, booksRead: ["b1"] },
+        ];
+        expect(calculateCurrentStreak(act, ref)).toBe(1);
+        expect(calculateLongestStreak(act)).toBe(1);
+        expect(calculateCurrentStreak([
+            { date: "2026-11-18", minutes: 1, booksRead: ["b1"] },
+            { date: "2026-11-17", minutes: 20, booksRead: ["b1"] },
+        ], ref)).toBe(2);
+    });
+
     it("works across month and year boundaries", () => {
         const newYearRef = new Date("2027-01-03T12:00:00");
         const act: DailyReadingActivity[] = [

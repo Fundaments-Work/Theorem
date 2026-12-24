@@ -234,6 +234,7 @@ export function mergeIncomingData(
     incomingMap: Record<string, string>,
     localSettingsUpdatedAt?: string,
     deletions: DocDeletion[] = [],
+    options?: { skipNativeMerge?: boolean },
 ): Promise<MergeOutcome> {
     return withMergeLock(() => mergeIncomingDataLocked(
         // Folded when the merge runs: whether a deleted item is still here
@@ -242,12 +243,14 @@ export function mergeIncomingData(
         // Read when the merge actually runs; without it every incoming
         // settings entry, however old, would replace the local settings.
         localSettingsUpdatedAt ?? localSettingsTimestamp(),
+        options,
     ));
 }
 
 async function mergeIncomingDataLocked(
     incomingMap: Record<string, string>,
     localSettingsUpdatedAt: string,
+    options?: { skipNativeMerge?: boolean },
 ): Promise<MergeOutcome> {
     const domainsUpdated: string[] = [];
     let conflicts = 0;
@@ -320,7 +323,7 @@ async function mergeIncomingDataLocked(
 
     let nativeReport: SyncMergeResult | null = null;
     let persisted = true;
-    if (isTauri()) {
+    if (!options?.skipNativeMerge && isTauri()) {
         try {
             // The native merge only knows the tombstones it is handed. Give it
             // the local ones too, or a stale `anno:*` / `book:*` doc entry
@@ -613,7 +616,7 @@ async function mergeIncomingDataLocked(
                             ...(cover?.removed ? { coverBlobHash: undefined } : {}) };
                     }),
                 })));
-                if (isTauri()) {
+                if (!options?.skipNativeMerge && isTauri()) {
                     for (const id of updatedCovers.keys()) {
                         const book = useLibraryStore.getState().getBook(id);
                         if (book) await sqliteSaveBookMetadata(id, JSON.stringify(book));
@@ -646,7 +649,7 @@ async function mergeIncomingDataLocked(
                     const { upserts, deletes } = diffVocabularyForSqlite(current, merged);
                     if (upserts.length > 0 || deletes.length > 0 || merged.length !== current.length) {
                         applyRemote(() => useVocabularyStore.setState({ vocabularyTerms: merged }));
-                        if (isTauri()) {
+                        if (!options?.skipNativeMerge && isTauri()) {
                             // Only what changed (was: every term, one IPC each, on every merge),
                             // and removals too, so deleted terms cannot resurrect on next launch.
                             const report = (e: unknown) => console.error("[Sync] Saving a synced vocabulary change failed:", e);

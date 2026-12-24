@@ -8,19 +8,21 @@ Reading statistics are stored in `settingsStore.stats` (persisted alongside sett
 |------|---------------------|
 | Total reading time | Sum of per-session reading durations |
 | Books completed | `progress >= 0.99`, or `completedAt` set, or manual read state |
-| Current streak | Consecutive days with reading time > 0 |
-| Longest streak | Max consecutive days ever recorded |
+| Current streak | Consecutive days with at least 1 minute of active reading |
+| Longest streak | Max consecutive days with at least 1 minute of active reading |
 | Daily goal progress | Today's reading minutes vs `dailyGoal` |
 | Yearly book goal | Books completed this year (`completedAt` or `lastReadAt` for completed books) vs `yearlyBookGoal` |
 | Daily activity | Per-day reading minutes for heatmap |
 
 ## How Reading Time Is Tracked
 
-The reader tracks active reading time (not wall-clock time). The timer runs while the document is visible; it pauses when:
+The reader tracks active reading time (not wall-clock time). The timer runs while the document is visible and the window is focused; it pauses when:
 - The document becomes hidden (backgrounded)
+- The window loses focus (`blur`)
 - The OS pauses the app (Tauri `tauri://on-pause`)
+- There has been no pointer, key, wheel, touch or scroll activity for 3 minutes
 
-It resumes on `visibilitychange` / `tauri://on-resume`.
+It resumes on `visibilitychange` / `focus` / `tauri://on-resume`, or on the next input event after an idle pause. Time stops accumulating at the 3-minute idle cutoff, so a reader left open overnight does not receive the overnight minutes. A day counts toward streak only once it reaches `MIN_STREAK_MINUTES` (1 minute); shorter accidental opens still record reading time but do not extend the streak.
 
 Time is reported as `readingTime: number` (minutes) on the `Book` object and aggregated into `stats.totalReadingTime`.
 

@@ -96,6 +96,7 @@ import {
 
 export type { PDFDocumentInfo, PDFSearchState };
 
+import "./pdfjs-engine.css";
 import {
     extractPdfPageLines,
     extractPdfPageTextForTts,

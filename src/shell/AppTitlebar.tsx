@@ -294,14 +294,20 @@ export const AppTitlebar = memo(function AppTitlebar({
         setIsQuickSyncing(true);
 
         try {
-            const pairedDevices = await getPairedDevices();
+            const [pairedDevices, cloudStatus] = await Promise.all([
+                getPairedDevices(),
+                import("../core/lib/cloud-sync")
+                    .then((m) => m.cloudAuthStatus())
+                    .catch(() => ({ signedIn: false, keyUnlocked: false })),
+            ]);
+            const cloudReady = Boolean(cloudStatus.signedIn && cloudStatus.keyUnlocked);
 
-            if (pairedDevices.length === 0) {
+            if (pairedDevices.length === 0 && !cloudReady) {
                 openDeviceSyncSettings();
                 return;
             }
 
-            // Every paired device, one after another (was only the first).
+            // Every paired device + Cloud Sync if configured, one after another.
             const { syncAllPairedDevices } = await import("../core/lib/sync-orchestrator");
             await syncAllPairedDevices(pairedDevices.map((d) => d.deviceId), true);
         } catch (error: unknown) {
@@ -437,7 +443,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                     const returnNext = encodeURIComponent(`${window.location.origin}/`);
                                     window.location.assign(`${CLOUD_PORTAL_ACCOUNT_URL}?next=${returnNext}`);
                                 }}
-                                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border border-[var(--color-border)] text-[color:var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)] transition-colors"
+                                className="inline-flex min-h-9 items-center gap-1 px-2 text-[10px] sm:gap-1.5 sm:px-2.5 sm:text-xs border border-[var(--color-border)] text-[color:var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)] transition-colors"
                             >
                                 Sign in
                             </button>
@@ -452,7 +458,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                         setWebUnlockOpen((v) => !v);
                                     }
                                 }}
-                                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border border-[var(--color-border)] text-[color:var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)] transition-colors"
+                                className="inline-flex min-h-9 items-center gap-1 px-2 text-[10px] sm:gap-1.5 sm:px-2.5 sm:text-xs border border-[var(--color-border)] text-[color:var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)] transition-colors"
                             >
                                 <Lock className="w-3 h-3" />
                                 <span>{(webStatus.keyEpoch ?? 0) === 0 ? "Set passphrase" : "Unlock sync"}</span>
@@ -542,7 +548,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                         setIsQuickSyncing(false);
                                     }
                                 }}
-                                className="absolute right-0 top-full mt-2 w-72 border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-lg z-50 space-y-2.5 text-xs"
+                                className="fixed inset-x-3 top-[calc(var(--safe-area-top)_+_3.5rem)] max-h-[calc(100dvh_-_var(--safe-area-top)_-_5rem)] overflow-y-auto border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-lg z-50 space-y-2.5 text-xs sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:max-h-none sm:w-72 sm:overflow-visible"
                             >
                                 <div className="flex items-center justify-between gap-2">
                                     <span className="text-[color:var(--color-text-primary)]">Unlock Cloud Sync</span>
@@ -564,7 +570,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                     onChange={(e) => setWebSecret(e.target.value)}
                                     placeholder={webUnlockMode === "passphrase" ? "Sync passphrase" : "24 recovery words"}
                                     autoFocus
-                                    className="w-full h-8 px-2.5 border border-[var(--color-border)] bg-[var(--color-background)] text-[color:var(--color-text-primary)] text-xs focus:outline-none focus:border-[var(--color-accent)]"
+                                    className="w-full min-h-10 px-2.5 border border-[var(--color-border)] bg-[var(--color-background)] text-[color:var(--color-text-primary)] text-xs focus:outline-none focus:border-[var(--color-accent)]"
                                     disabled={isQuickSyncing}
                                 />
                                 {webUnlockError && <p className="text-[color:var(--color-error)]">{webUnlockError}</p>}
@@ -582,7 +588,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                     <button
                                         type="submit"
                                         disabled={isQuickSyncing || !webSecret.trim()}
-                                        className="px-3 py-1 text-xs border border-[var(--color-accent)] text-[color:var(--color-accent)] hover:bg-[color-mix(in_srgb,var(--color-accent)_12%,transparent)] disabled:opacity-50"
+                                        className="min-h-10 px-3 text-xs border border-[var(--color-accent)] text-[color:var(--color-accent)] hover:bg-[color-mix(in_srgb,var(--color-accent)_12%,transparent)] disabled:opacity-50"
                                     >
                                         {isQuickSyncing ? "Unlocking…" : "Unlock"}
                                     </button>

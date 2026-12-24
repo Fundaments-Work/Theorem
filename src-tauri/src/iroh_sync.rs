@@ -327,15 +327,14 @@ pub fn subscribe_doc_events<R: tauri::Runtime>(
                                 .map_err(String::as_str),
                         );
                         if let Err(e) = &event.result {
-                            log::warn!(
-                                "[iroh-sync] sync with {} {}: {e:?}",
-                                event.peer,
-                                if synced {
-                                    "finished, teardown failed"
-                                } else {
-                                    "failed"
-                                }
-                            );
+                            if synced {
+                                log::debug!(
+                                    "[iroh-sync] sync with {} finished, teardown closed early: {e:?}",
+                                    event.peer
+                                );
+                            } else {
+                                log::warn!("[iroh-sync] sync with {} failed: {e:?}", event.peer);
+                            }
                         }
                         if synced {
                             record_last_sync(&app, &event.peer).await;
@@ -400,18 +399,20 @@ pub fn subscribe_doc_events<R: tauri::Runtime>(
                 backoff_ms = 1000;
             }
             stream_deaths += 1;
-            if stream_deaths > MAX_STREAM_DEATHS {
-                log::error!(
-                    "[iroh-sync] doc event stream died {MAX_STREAM_DEATHS} times. Giving up."
+            if stream_deaths <= 3 {
+                log::warn!(
+                    "[iroh-sync] doc event stream ended ({stream_deaths}), re-subscribing in {}ms...",
+                    backoff_ms
                 );
-                break;
+            } else {
+                log::debug!(
+                    "[iroh-sync] doc event stream ended ({stream_deaths}), re-subscribing in {}ms...",
+                    backoff_ms
+                );
             }
-            log::warn!(
-                "[iroh-sync] doc event stream ended ({stream_deaths}/{MAX_STREAM_DEATHS}), re-subscribing in {}ms...",
-                backoff_ms
-            );
             tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
-            backoff_ms = std::cmp::min(backoff_ms * 2, 30_000);
+            backoff_ms = std::cmp::min(backoff_ms * 2, 60_000);
+            let _ = MAX_STREAM_DEATHS;
         }
     });
 }
@@ -663,6 +664,11 @@ pub fn start_accept_loop(
                 log::error!("[iroh-sync] Failed to load blobs store: {e}");
 
                 let _ = std::fs::remove_dir_all(&blobs_path);
+                crate::sync_commands::doc_merge::reset_delivery_cache();
+                if let Ok(store) = crate::database::DataStore::open(&data_dir) {
+                    let _ = store.with_connection(crate::database::clear_provision_hashes_inner);
+                }
+                let _ = state.app_handle.emit("sync-needs-reprovision", ());
                 return;
             }
         };
@@ -704,6 +710,11 @@ pub fn start_accept_loop(
                 log::warn!("[iroh-sync] Removing corrupted databases and retrying...");
                 let _ = std::fs::remove_dir_all(&blobs_path);
                 let _ = std::fs::remove_dir_all(&docs_path);
+                crate::sync_commands::doc_merge::reset_delivery_cache();
+                if let Ok(store) = crate::database::DataStore::open(&data_dir) {
+                    let _ = store.with_connection(crate::database::clear_provision_hashes_inner);
+                }
+                let _ = state.app_handle.emit("sync-needs-reprovision", ());
 
                 return;
             }

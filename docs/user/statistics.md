@@ -33,9 +33,9 @@ While you have a streak, a flame icon with the number of days also appears at th
 
 ## What counts as reading time
 
-Theorem counts time while a book is open and visible. It pauses when the window is hidden or the app goes to the background, and starts again when you return. Days, streaks and goals use your local time zone.
+Theorem counts time while a book is open, visible and focused, and pauses after three minutes without pointer, key, scroll or touch activity. It also pauses when the window is hidden or the app goes to the background, and starts again when you return or next interact. Days, streaks and goals use your local time zone.
 
-A book counts as completed when you reach about the end of it, or when you mark it read yourself. A streak is a run of days in a row with some reading. The heatmap covers the most recent 12 weeks.
+A book counts as completed when you reach about the end of it, or when you mark it read yourself. A streak is a run of days in a row with at least one minute of active reading; a brief accidental open still adds reading time but does not extend the streak. The heatmap covers the most recent 12 weeks.
 
 ## Set your goals
 

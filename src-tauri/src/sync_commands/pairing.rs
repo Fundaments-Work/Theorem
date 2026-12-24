@@ -30,6 +30,14 @@ pub(super) async fn generate_pairing_qr(app: tauri::AppHandle) -> Result<Pairing
     // Give the relay connection a moment, so the code carries a relay URL the
     // other device can use when a direct path fails.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ep.endpoint.online()).await;
+    // Also wait for docs_api so an incoming pairing request never sees None and
+    // records an empty sync_doc_ticket.
+    for _ in 0..100 {
+        if sync_state.transport_state.docs_api.lock().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let qr_payload = PairingQrPayload {
         version: PAIRING_VERSION,
         node_id: ep.public_key_string(),
@@ -285,7 +293,17 @@ pub(super) async fn submit_pairing_code(
                     let doc_id = doc.id().to_string();
 
                     if let Ok(host_pk) = qr_payload.node_id.parse::<iroh::PublicKey>() {
-                        let host_addr = iroh::EndpointAddr::new(host_pk);
+                        let mut host_addr = iroh::EndpointAddr::new(host_pk);
+                        if !qr_payload.relay_url.is_empty() {
+                            if let Ok(url) = qr_payload.relay_url.parse::<iroh::RelayUrl>() {
+                                host_addr = host_addr.with_relay_url(url);
+                            }
+                        }
+                        for raw in &qr_payload.lan_addrs {
+                            if let Ok(sock) = raw.parse::<std::net::SocketAddr>() {
+                                host_addr = host_addr.with_ip_addr(sock);
+                            }
+                        }
                         let _ = doc.start_sync(vec![host_addr]).await;
                     }
 

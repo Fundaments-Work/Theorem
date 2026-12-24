@@ -22,6 +22,8 @@ interface Snapshot {
 }
 
 const POLL_MS = 250;
+/** Poll faster until duration/metadata is ready so Play is not delayed by a tick. */
+const FAST_POLL_MS = 60;
 
 export type NativeAudiobookPrefix = "linux_audiobook" | "opus_audiobook" | "android_audiobook";
 
@@ -29,6 +31,8 @@ export interface NativeAudiobookOptions {
     parts?: string[];
     title?: string;
     author?: string;
+    /** Start position (seconds) when resuming; Android passes it to ExoPlayer at open. */
+    startPositionSec?: number;
 }
 
 /** Native playback handles Linux (WebKitGTK lacks asset URL audio) and Android Media3. */
@@ -49,6 +53,7 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
     };
     private position = 0;
     private positionRevision = 0;
+    private readonly startPositionSec: number;
     private rate = 1;
     private metadataReady = false;
     private ended = false;
@@ -63,6 +68,12 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
         this.readyResolve = resolve;
         this.readyReject = reject;
     });
+    private openedResolve!: () => void;
+    private openedReject!: (error: Error) => void;
+    private opened = new Promise<void>((resolve, reject) => {
+        this.openedResolve = resolve;
+        this.openedReject = reject;
+    });
 
     constructor(
         path: string,
@@ -72,21 +83,29 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
         super();
         this.path = path;
         this.commandPrefix = commandPrefix;
+        this.startPositionSec = Number.isFinite(options?.startPositionSec) && (options?.startPositionSec ?? 0) > 0
+            ? options!.startPositionSec!
+            : 0;
         if (typeof window !== "undefined") {
             window.addEventListener("pagehide", this.onPageHide);
         }
         // The player may fail before a play request is made.
         void this.ready.catch(() => undefined);
+        void this.opened.catch(() => undefined);
         const openArgs: Record<string, unknown> = { path };
-        if (options?.parts && options.parts.length > 0) openArgs.parts = options.parts;
-        if (options?.title) openArgs.title = options.title;
-        if (options?.author) openArgs.author = options.author;
+        if (commandPrefix === "android_audiobook") {
+            if (options?.parts && options.parts.length > 0) openArgs.parts = options.parts;
+            if (options?.title) openArgs.title = options.title;
+            if (options?.author) openArgs.author = options.author;
+            if (this.startPositionSec > 0) openArgs.startPositionSec = this.startPositionSec;
+        }
         void invoke<number>(`${this.commandPrefix}_open`, openArgs).then(async id => {
             if (this.disposed) {
                 await invoke(`${this.commandPrefix}_close`, { id });
                 return;
             }
             this.id = id;
+            this.openedResolve();
             this.schedulePoll(0);
         }).catch(() => this.fail());
     }
@@ -103,6 +122,7 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
         this.playbackRevision += 1;
         if (this.timer !== null) clearTimeout(this.timer);
         this.readyReject(new Error("Audiobook player closed"));
+        this.openedReject(new Error("Audiobook player closed"));
         const id = this.id;
         this.id = null;
         if (id !== null) void this.enqueue(() => invoke(`${this.commandPrefix}_close`, { id })).catch(() => undefined);
@@ -134,13 +154,23 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
     async play(): Promise<void> {
         this.wantsPlayback = true;
         const revision = ++this.playbackRevision;
-        await this.ready;
+        if (this.disposed) throw new Error("Audiobook player closed");
+        if (this.error) throw new Error("Cannot load audiobook");
+        // Android gets the resume position at open and can start immediately.
+        // Linux needs metadata before its seek, so resuming waits for ready;
+        // fresh starts do not.
+        if (this.commandPrefix === "android_audiobook" || this.startPositionSec <= 0) {
+            await this.opened;
+        } else {
+            await this.ready;
+        }
         if (this.disposed || this.id === null) throw new Error("Audiobook player closed");
+        if (this.error) throw new Error("Cannot load audiobook");
         if (!this.wantsPlayback || revision !== this.playbackRevision) return;
         const id = this.id;
         try {
             await this.enqueue(() => invoke(`${this.commandPrefix}_play`, { id }));
-            if (this.disposed || !this.wantsPlayback || revision !== this.playbackRevision) return;
+            if (this.disposed || this.error || !this.wantsPlayback || revision !== this.playbackRevision) return;
             this.ended = false;
             this.paused = false;
             this.dispatchEvent(new Event("play"));
@@ -212,7 +242,7 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
                 this.wantsPlayback = false;
                 this.dispatchEvent(new Event("ended"));
             }
-            this.schedulePoll(POLL_MS);
+            this.schedulePoll(this.metadataReady ? POLL_MS : FAST_POLL_MS);
         } catch {
             this.fail();
         }
@@ -233,6 +263,7 @@ export class NativeAudiobookAudio extends EventTarget implements AudiobookAudio 
             void this.enqueue(() => invoke(`${this.commandPrefix}_close`, { id })).catch(() => undefined);
         }
         this.readyReject(new Error("Cannot load audiobook"));
+        this.openedReject(new Error("Cannot load audiobook"));
         this.dispatchEvent(new Event("error"));
     }
 }

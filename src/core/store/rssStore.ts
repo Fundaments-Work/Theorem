@@ -275,6 +275,7 @@ interface RssStore {
     addFeed: (url: string) => Promise<RssFeed | null>;
     removeFeed: (feedId: string) => void;
     deleteArticle: (articleId: string) => void;
+    clearCachedArticles: (options?: { includeSavedAndFavorites?: boolean; feedId?: string }) => Promise<number>;
     restoreArticle: (article: RssArticle) => void;
     refreshFeed: (feedId: string) => Promise<void>;
     refreshAll: () => Promise<void>;
@@ -395,6 +396,57 @@ export const useRssStore = create<RssStore>()(
                     ],
                 }));
                 scheduleMutationSync();
+            },
+
+            clearCachedArticles: async (options) => {
+                const includeSavedAndFavorites = options?.includeSavedAndFavorites ?? false;
+                const feedId = options?.feedId;
+                const current = get().articles;
+                const toRemove = current.filter((a) => {
+                    if (feedId && a.feedId !== feedId) return false;
+                    if (!includeSavedAndFavorites && (a.isSaved || a.isFavorite)) return false;
+                    return true;
+                });
+                if (toRemove.length === 0) return 0;
+
+                const removeIds = new Set(toRemove.map((a) => a.id));
+                const now = new Date().toISOString();
+                set((state) => ({
+                    articles: state.articles.filter((a) => !removeIds.has(a.id)),
+                    currentArticle:
+                        state.currentArticle && removeIds.has(state.currentArticle.id)
+                            ? null
+                            : state.currentArticle,
+                }));
+
+                useLibraryStore.setState((state) => {
+                    const existingIds = new Set(
+                        state.deletionTombstones
+                            .filter((t) => t.entityType === "rss_article")
+                            .map((t) => t.entityId),
+                    );
+                    const added = toRemove
+                        .filter((a) => !existingIds.has(a.id))
+                        .map((a) => ({
+                            entityId: a.id,
+                            entityType: "rss_article" as const,
+                            deletedAt: now,
+                        }));
+                    return added.length > 0
+                        ? { deletionTombstones: [...state.deletionTombstones, ...added] }
+                        : state;
+                });
+                scheduleMutationSync();
+
+                if (isTauri()) {
+                    await persistRss("clear cached articles", async ({ sqliteDeleteRssArticle }) => {
+                        for (const a of toRemove) {
+                            await sqliteDeleteRssArticle(a.id);
+                        }
+                    });
+                }
+
+                return toRemove.length;
             },
 
             restoreArticle: (article: RssArticle) => {

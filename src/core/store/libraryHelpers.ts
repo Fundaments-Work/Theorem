@@ -1,7 +1,7 @@
 import { mergeSourceFolders, normalizeSourceFolders } from "../lib/source-folders";
 import { triggerVaultAutoSync } from "../lib/vault-sync";
 import { deleteBookStorage } from "../lib/storage-manager";
-import { sqliteSaveBookMetadata } from "../lib/sqlite-storage";
+import { notifyLibrarySearchIndexUpdated, sqliteSaveBookMetadata } from "../lib/sqlite-storage";
 import { isTauri } from "../lib/env";
 import { withMetadataStamp } from "../lib/book-edit-stamp";
 import type {
@@ -14,7 +14,9 @@ import type {
 
 export function persistBookToSqlite(book: Book): void {
     if (!isTauri()) return;
-    sqliteSaveBookMetadata(book.id, JSON.stringify(book)).catch((e) => console.error("[catch]", e));
+    void sqliteSaveBookMetadata(book.id, JSON.stringify(book))
+        .then(() => notifyLibrarySearchIndexUpdated())
+        .catch((e) => console.error("[catch]", e));
 }
 
 export interface CachedBookMetadata {

@@ -35,6 +35,7 @@ export interface CloudSyncReport {
     mergedEntries: number;
     pushedSeq: number | null;
     lastCloudSeq: number;
+    pulledEntries?: Record<string, string>;
 }
 
 export function cloudAuthStatus(): Promise<CloudStatus> {
@@ -85,4 +86,16 @@ export function cloudKeyUnlock(
 
 export function cloudSyncNow(): Promise<CloudSyncReport> {
     return invoke<CloudSyncReport>("cloud_sync_now");
+}
+
+export function cloudDownloadBook(bookId: string): Promise<string> {
+    return invoke<string>("cloud_download_book", { bookId });
+}
+
+export function cloudStartEventStream(): Promise<void> {
+    return invoke<void>("cloud_start_event_stream");
+}
+
+export function cloudStopEventStream(): Promise<void> {
+    return invoke<void>("cloud_stop_event_stream");
 }

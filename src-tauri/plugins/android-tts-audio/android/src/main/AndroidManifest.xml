@@ -12,7 +12,7 @@
 
     <application>
         <service
-            android:name=".PlaybackMediaService"
+            android:name="work.fundamentals.theorem.ttsaudio.PlaybackMediaService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>

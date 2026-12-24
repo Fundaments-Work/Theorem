@@ -200,6 +200,7 @@ pub fn android_audiobook_open<R: Runtime>(
     parts: Option<Vec<String>>,
     title: Option<String>,
     author: Option<String>,
+    start_position_sec: Option<f64>,
 ) -> Result<u32, String> {
     let state = get_audio_state(app)?;
     let res: serde_json::Value = state
@@ -211,6 +212,7 @@ pub fn android_audiobook_open<R: Runtime>(
                 "parts": parts,
                 "title": title,
                 "author": author,
+                "startPositionSec": start_position_sec,
             }),
         )
         .map_err(|error| error.to_string())?;
@@ -224,6 +226,7 @@ pub fn android_audiobook_open<R: Runtime>(
     _parts: Option<Vec<String>>,
     _title: Option<String>,
     _author: Option<String>,
+    _start_position_sec: Option<f64>,
 ) -> Result<u32, String> {
     Err("android_audiobook_open is only available on Android".to_string())
 }

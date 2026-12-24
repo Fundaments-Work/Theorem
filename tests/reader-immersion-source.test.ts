@@ -44,4 +44,29 @@ describe("Reader keeps the saved TTS setting for books with their own narration"
     it("shows generated speech controls only when no recorded narration plays", () => {
         expect(readerSource).toContain("immersionMode={immersionMode && !audioTrack && !mediaOverlay}");
     });
+
+    it("keeps a direct Listen action from being cancelled by the TTS-disabled guard", () => {
+        expect(readerSource).toMatch(
+            /ui\.pendingReaderListen[\s\S]*?if \(!useSettingsStore\.getState\(\)\.settings\.tts\.enabled\) \{\s*useSettingsStore\.getState\(\)\.updateTtsSettings\(\{ enabled: true \}\);\s*\}\s*setImmersionMode\(true\);/,
+        );
+    });
+
+    it("does not re-run audiobook stop wiring on every progress save", () => {
+        expect(readerSource).toMatch(/useEffect\(\(\) => \{\s*if \(immersionMode && \(hasAudioTrack \|\| mediaOverlay\)\)/);
+        expect(readerSource).toContain("}, [immersionMode, hasAudioTrack, mediaOverlay]);");
+    });
+
+    it("wires audiobook chapter changes and TOC navigation to the text location", () => {
+        expect(readerSource).toContain("mapAudiobookChaptersToToc(audioTrackChapters");
+        expect(readerSource).toContain("onChapterChange={syncReaderToAudiobookChapter}");
+        expect(readerSource).toContain("onNavigate={handleTocNavigate}");
+        expect(readerSource).toContain("audiobookTocSync.byHref.get(target)");
+    });
+
+    it("remembers audiobook mode per book so reopening resumes there", () => {
+        expect(readerSource).toContain("shouldResumeAudiobook(currentBookId)");
+        expect(readerSource).toContain("rememberAudiobookResume(currentBookId, true)");
+        expect(readerSource).toContain("rememberAudiobookResume(currentBookId, false)");
+        expect(readerSource).toContain("onClose={leaveImmersionMode}");
+    });
 });

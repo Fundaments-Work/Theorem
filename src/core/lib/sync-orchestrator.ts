@@ -1,7 +1,8 @@
-import { getPairedDevices, irohStart } from "./device-sync";
+import { getPairedDevices, irohStart, irohStop } from "./device-sync";
 import { useLibraryStore, useRssStore, useSettingsStore, useVocabularyStore } from "../store";
 import type { DeviceSyncStatus } from "../types";
 import { isTauri } from "./env";
+import { flushAllPersistence } from "./persist-storage";
 import { sqliteRegisterMaterializedBook } from "./sqlite-storage";
 import { formatSyncDomainLabel } from "./sync-domain-labels";
 import { clearProgressiveBookBatch, flushProgressiveBooksOnRoundEnd, initDocsLiveListener } from "./sync-live-events";
@@ -44,14 +45,16 @@ export {
     type SyncResult,
 } from "./sync-runtime-state";
 
-export async function ensureResponderSyncReady(): Promise<void> {
+export const CLOUD_PEER_ID = "__theorem_cloud__";
+
+export async function ensureResponderSyncReady(options?: { forceIroh?: boolean }): Promise<void> {
     if (!isTauri()) {
         return;
     }
 
     if (syncRuntime.responderReadyPromise) {
         await syncRuntime.responderReadyPromise;
-        return;
+        if (!options?.forceIroh) return;
     }
 
     syncRuntime.responderReadyPromise = (async () => {
@@ -62,6 +65,12 @@ export async function ensureResponderSyncReady(): Promise<void> {
             const rssReady = useRssStore.persist?.hasHydrated?.() ?? true;
             if (settingsReady && libraryReady && vocabReady && rssReady) break;
             await new Promise(r => setTimeout(r, 100));
+        }
+
+        const rawDevices = await getPairedDevices().catch(() => null);
+        if (!options?.forceIroh && Array.isArray(rawDevices) && rawDevices.length === 0) {
+            debug("[sync] No paired devices — skipping Iroh startup");
+            return;
         }
 
         await irohStart();
@@ -139,6 +148,14 @@ export async function runDeviceSync(
         if (running.peerDeviceId === peerDeviceId) return running.promise;
         await running.promise.catch(() => undefined);
     }
+    if (peerDeviceId === CLOUD_PEER_ID) {
+        const promise: Promise<SyncResult> = runCloudSyncRound(notifyOnComplete)
+            .finally(() => {
+                if (_currentRound?.promise === promise) _currentRound = null;
+            });
+        _currentRound = { peerDeviceId, promise };
+        return promise;
+    }
     const promise: Promise<SyncResult> = runDeviceSyncRound(peerDeviceId, onProgress, notifyOnComplete)
         .finally(() => {
             if (_currentRound?.promise === promise) _currentRound = null;
@@ -147,7 +164,72 @@ export async function runDeviceSync(
     return promise;
 }
 
-/** Syncs with every paired device, one after another (the titlebar's quick sync). */
+let _cloudSyncReadyCached = false;
+let _cloudRateLimitedUntil = 0;
+
+async function isCloudSyncReady(): Promise<boolean> {
+    if (!isTauri()) return false;
+    try {
+        const { cloudAuthStatus } = await import("./cloud-sync");
+        const status = await cloudAuthStatus();
+        const ready = Boolean(status.signedIn && status.keyUnlocked);
+        _cloudSyncReadyCached = ready;
+        return ready;
+    } catch {
+        return false;
+    }
+}
+
+export async function runCloudSync(notifyOnComplete = false): Promise<SyncResult> {
+    return runDeviceSync(CLOUD_PEER_ID, undefined, notifyOnComplete);
+}
+
+async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult> {
+    syncRuntime.isMerging = true;
+    try {
+        setStatus("syncing", "Syncing with Theorem Cloud...");
+        await flushAllPersistence().catch(() => undefined);
+        const { cloudSyncNow } = await import("./cloud-sync");
+        const report = await cloudSyncNow();
+        _cloudRateLimitedUntil = 0;
+        const pulledEntries = report.pulledEntries ?? {};
+        const pulledKeys = Object.keys(pulledEntries);
+        if (pulledKeys.length > 0) {
+            await mergeIncomingData(pulledEntries, undefined, [], { skipNativeMerge: true });
+            const tombEntities = pulledKeys
+                .filter((k) => k.startsWith("tomb:"))
+                .map((k) => {
+                    const rest = k.slice("tomb:".length);
+                    const idx = rest.indexOf(":");
+                    return idx > 0
+                        ? { entityType: rest.slice(0, idx), entityId: rest.slice(idx + 1) }
+                        : null;
+                })
+                .filter((x): x is { entityType: string; entityId: string } => x !== null);
+            if (tombEntities.length > 0 && syncRuntime.initialProvisionDone) {
+                void import("@tauri-apps/api/core")
+                    .then(({ invoke }) => invoke("docs_purge_entities", { entities: tombEntities }).catch(() => undefined))
+                    .catch(() => undefined);
+            }
+        }
+        setStatus("synced", report.mergedEntries > 0 ? "Cloud changes applied" : "Cloud synced");
+        if (notifyOnComplete && report.mergedEntries > 0) {
+            void notifySync("Cloud Sync complete", `Applied ${report.mergedEntries} updates.`);
+        }
+        return { success: true, domainsUpdated: report.mergedEntries > 0 ? ["cloud"] : [] };
+    } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg.toLowerCase().includes("rate") || msg.includes("429")) {
+            _cloudRateLimitedUntil = Date.now() + 5 * 60_000;
+        }
+        setStatus("error", msg);
+        return { success: false, domainsUpdated: [], error: msg };
+    } finally {
+        syncRuntime.isMerging = false;
+    }
+}
+
+/** Syncs with every paired device (and Cloud Sync if unlocked), one after another. */
 export async function syncAllPairedDevices(
     deviceIds?: string[],
     notifyOnComplete = false,
@@ -156,6 +238,9 @@ export async function syncAllPairedDevices(
     const results: SyncResult[] = [];
     for (const id of ids) {
         results.push(await runDeviceSync(id, undefined, notifyOnComplete));
+    }
+    if (await isCloudSyncReady()) {
+        results.push(await runCloudSync(notifyOnComplete));
     }
     return results;
 }
@@ -205,6 +290,9 @@ async function runDeviceSyncRound(
         let activityUnlisten: (() => void) | null = null;
         let timeoutId: ReturnType<typeof setTimeout> | null = null;
         let waitStartedAt = 0;
+        let lastActivityAt = 0;
+        let probeAttempts = 0;
+        const PROBE_BACKOFF_MS = [PEER_SYNC_WAIT_MS, PEER_SYNC_WAIT_MS, 60_000, 120_000];
         const waitForPeer = () => {
             if (timeoutId) clearTimeout(timeoutId);
             const left = waitStartedAt + PEER_SYNC_MAX_WAIT_MS - Date.now();
@@ -212,13 +300,19 @@ async function runDeviceSyncRound(
                 settle();
                 return;
             }
-            timeoutId = setTimeout(() => void waitOver(), Math.min(PEER_SYNC_WAIT_MS, left));
+            const interval = PROBE_BACKOFF_MS[Math.min(probeAttempts, PROBE_BACKOFF_MS.length - 1)];
+            timeoutId = setTimeout(() => void waitOver(), Math.min(interval, left));
         };
         // No sync-finished yet. The side sending a large library sees no
         // entries arrive, so ask the peer: while it answers, the exchange is
         // still going; when it does not, it is offline.
         const waitOver = async () => {
             if (settled) return;
+            if (Date.now() - lastActivityAt < PEER_SYNC_WAIT_MS) {
+                waitForPeer();
+                return;
+            }
+            probeAttempts++;
             let reachable = false;
             try {
                 const { invoke } = await import("@tauri-apps/api/core");
@@ -251,6 +345,8 @@ async function runDeviceSyncRound(
             activityUnlisten = await evListen<{ peer?: string }>("docs-sync-activity", (event) => {
                 // Entries are still arriving from this peer: keep waiting.
                 if (settled || !timeoutId || !peerNodeId || event.payload?.peer !== peerNodeId) return;
+                lastActivityAt = Date.now();
+                probeAttempts = 0;
                 waitForPeer();
             });
             contentReadyUnlisten = await evListen("docs-pending-content-ready", () => {
@@ -461,12 +557,6 @@ export async function downloadBookOnDemand(bookId: string): Promise<boolean> {
             if (!peerIds.includes(d.deviceId)) peerIds.push(d.deviceId);
         }
 
-        if (peerIds.length === 0) {
-            console.warn(`[file-xfer] No paired devices found to download ${bookId}`);
-            finalStatus = ["idle", "Book download failed — no paired devices"];
-            return false;
-        }
-
         for (const peerId of peerIds) {
             if (cancelToken !== syncRuntime.cancelGeneration) {
                 finalStatus = ["idle", "Sync cancelled"];
@@ -497,6 +587,25 @@ export async function downloadBookOnDemand(bookId: string): Promise<boolean> {
                     return false;
                 }
             }
+        }
+        if (cancelToken === syncRuntime.cancelGeneration && (await isCloudSyncReady())) {
+            try {
+                const { cloudDownloadBook } = await import("./cloud-sync");
+                const destPath = await cloudDownloadBook(bookId);
+                useLibraryStore.getState().updateBook(bookId, {
+                    syncedWithoutFile: false,
+                    filePath: destPath,
+                    storagePath: destPath,
+                });
+                finalStatus = ["synced", "Book downloaded from Cloud"];
+                return true;
+            } catch (e) {
+                debug(`[cloud-sync] cloud download failed for ${bookId}: ${e}`);
+            }
+        }
+        if (peerIds.length === 0) {
+            console.warn(`[file-xfer] No paired devices or cloud blob found to download ${bookId}`);
+            finalStatus = ["idle", "Book download failed — no paired devices"];
         }
         return false;
     } catch (e) {
@@ -556,34 +665,50 @@ const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
 const STARTUP_SYNC_DELAY_MS = 5000;
 const MUTATION_SYNC_DEBOUNCE_MS = 2000;
 const READING_SYNC_THROTTLE_MS = 30_000;
+const CLOUD_READING_MIN_INTERVAL_MS = 5 * 60_000;
 
 let _autoSyncTimer: ReturnType<typeof setInterval> | null = null;
 let _mutationSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let _autoSyncCleanups: Array<() => void> = [];
 let _isAutoSyncing = false;
+let _lastCloudSyncAt = 0;
+let _lastMutationKind: "edit" | "reading" = "edit";
 
 async function autoSyncRound(force = false): Promise<void> {
     if (!isTauri() || _isAutoSyncing) return;
     if (!force && !syncRuntime.dataDirty) return;
 
     const { settings } = useSettingsStore.getState();
-    if (!settings.deviceSync?.autoSyncEnabled) return;
-
     const devices = await getPairedDevices().catch(() => []);
-    const hasSingleDeviceTarget = false;
-    if (devices.length === 0 && !hasSingleDeviceTarget) return;
+    const cloudReady = await isCloudSyncReady();
+    if (!settings.deviceSync?.autoSyncEnabled && !cloudReady) return;
+    if (devices.length === 0 && !cloudReady) return;
 
     _isAutoSyncing = true;
     try {
-        let anyPeerSynced = false;
-        for (const device of devices) {
-            const result = await runDeviceSync(device.deviceId);
-            if (result.success) {
-                anyPeerSynced = true;
+        let anySynced = false;
+        if (settings.deviceSync?.autoSyncEnabled) {
+            for (const device of devices) {
+                const result = await runDeviceSync(device.deviceId);
+                if (result.success) {
+                    anySynced = true;
+                }
             }
         }
-        if (devices.length > 0) {
-            syncRuntime.dataDirty = !anyPeerSynced;
+        const skipCloudForReading =
+            !force &&
+            _lastMutationKind === "reading" &&
+            Date.now() - _lastCloudSyncAt < CLOUD_READING_MIN_INTERVAL_MS;
+        const skipCloudForRateLimit = !force && Date.now() < _cloudRateLimitedUntil;
+        if (cloudReady && !skipCloudForReading && !skipCloudForRateLimit) {
+            const cloudResult = await runCloudSync();
+            if (cloudResult.success) {
+                _lastCloudSyncAt = Date.now();
+                anySynced = true;
+            }
+        }
+        if (devices.length > 0 || (cloudReady && !skipCloudForReading)) {
+            syncRuntime.dataDirty = !anySynced;
         }
     } catch {
 
@@ -608,7 +733,7 @@ let _lastResumeSyncAt = 0;
 export function syncAfterResume(now = Date.now()): boolean {
     if (!isTauri() || _isAutoSyncing) return false;
     const { settings } = useSettingsStore.getState();
-    if (!settings.deviceSync?.autoSyncEnabled) return false;
+    if (!settings.deviceSync?.autoSyncEnabled && !_cloudSyncReadyCached) return false;
     if (now - Math.max(_lastAutoSyncRoundAt, _lastResumeSyncAt) < RESUME_SYNC_STALE_MS) return false;
     _lastResumeSyncAt = now;
     void autoSyncRound(true);
@@ -632,8 +757,9 @@ export function __setLastAutoSyncRoundAtForTests(at: number): void {
  * arriving while a reading round is pending pulls it forward.
  */
 export function scheduleMutationSync(kind: "edit" | "reading" = "edit"): void {
+    _lastMutationKind = kind;
     const { settings } = useSettingsStore.getState();
-    if (!settings.deviceSync?.autoSyncEnabled) return;
+    if (!settings.deviceSync?.autoSyncEnabled && !_cloudSyncReadyCached) return;
 
     syncRuntime.dataDirty = true;
 
@@ -683,7 +809,19 @@ export async function startAutoSync(): Promise<() => void> {
     });
 
     const onVisibilityChange = () => {
-        if (document.visibilityState === "visible") syncAfterResume();
+        if (document.visibilityState === "visible") {
+            syncAfterResume();
+            void isCloudSyncReady().then((ready) => {
+                if (ready) {
+                    return import("./cloud-sync").then((m) => m.cloudStartEventStream()).catch(() => undefined);
+                }
+            });
+        } else if (document.visibilityState === "hidden") {
+            void import("./cloud-sync").then((m) => m.cloudStopEventStream()).catch(() => undefined);
+            if (syncRuntime.dataDirty) {
+                void autoSyncRound(true);
+            }
+        }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     cleanups.push(() => document.removeEventListener("visibilitychange", onVisibilityChange));
@@ -694,7 +832,19 @@ export async function startAutoSync(): Promise<() => void> {
         try {
             const { listen } = await import("@tauri-apps/api/event");
             cleanups.push(await listen("tauri://resumed", () => {
-                syncAfterResume();
+                void (async () => {
+                    if (syncRuntime.initialProvisionDone) {
+                        await import("@tauri-apps/api/core")
+                            .then(({ invoke }) => invoke("iroh_network_change").catch(() => undefined))
+                            .catch(() => undefined);
+                    }
+                    syncAfterResume();
+                    if (await isCloudSyncReady()) {
+                        await import("./cloud-sync")
+                            .then((m) => m.cloudStartEventStream())
+                            .catch(() => undefined);
+                    }
+                })();
             }));
         } catch (e) {
             console.error("[sync] Resume listener could not be set up:", e);
@@ -799,8 +949,28 @@ export async function startAutoSync(): Promise<() => void> {
             // Names, protocols or the device set changed: older devices may
             // have gone (or come), which decides whether whole lists are written.
             cleanups.push(await listen("paired-devices-changed", () => {
-                void getPairedDevices().then(noteSyncProtocols).catch(() => {});
+                void getPairedDevices()
+                    .then((devices) => {
+                        noteSyncProtocols(devices);
+                        if (devices.length > 0) {
+                            void ensureResponderSyncReady();
+                        } else {
+                            void irohStop().catch(() => undefined);
+                        }
+                    })
+                    .catch(() => {});
             }));
+
+            cleanups.push(await listen<{ seq?: number }>("cloud-sync-seq-advanced", () => {
+                void runCloudSync();
+            }));
+            if (document.visibilityState === "visible") {
+                void isCloudSyncReady().then((ready) => {
+                    if (ready) {
+                        return import("./cloud-sync").then((m) => m.cloudStartEventStream()).catch(() => undefined);
+                    }
+                });
+            }
         } catch (e) {
             console.error("[sync] Sync listeners could not be set up:", e);
         }
@@ -824,4 +994,7 @@ export function stopAutoSync(): void {
         _mutationSyncTimer = null;
     }
     syncRuntime.dataDirty = false;
+    if (isTauri()) {
+        void import("./cloud-sync").then((m) => m.cloudStopEventStream()).catch(() => undefined);
+    }
 }

@@ -88,7 +88,7 @@ The virtualizer calculates rows based on container width (column count) and esti
 
 Two-tier search:
 1. **FTS5 + SIMD Fuzzy Ranking** (`two_tier_search_books` in Rust, or `theorem-core` WASM `wasm_fuzzy_rank` in web): SQLite `FTS5` prunes disk candidates in ~1 ms, then `nucleo-matcher` scores and yields character match highlights.
-2. **Filter & Sort** (`filtering.ts`): Filters and sorts loaded books by status, favorites, unshelved state, folder, title, author, date added, or last read, backed by store caches invalidated on `books` changes.
+2. **Filter & Sort** (`filtering.ts`): Filters and sorts loaded books by status, favorites, unshelved state, folder, title, author, date added, or last read, backed by store caches invalidated on `books` changes. Legacy synthetic RSS article rows (`tags` includes `"rss"`) are excluded everywhere, including shelf cards, shelf detail lists, shelf counts and the SQLite window, so shelf totals match the Library. An active search reruns when a book is added or metadata is persisted (`LIBRARY_SEARCH_INDEX_UPDATED_EVENT`) so a newly imported or renamed book appears without retyping the query; common English stop words in a multi-word query are ignored by the Rust matcher so "the idiot" also finds "Idiot".
 
 ## Format Support
 

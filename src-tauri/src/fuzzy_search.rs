@@ -97,10 +97,61 @@ fn is_meaningful_match(haystack: &[char], indices: &[u32], needle_len: usize) ->
         .all(|(k, &i)| (k > 0 && indices[k - 1] + 1 == i) || word_start(i))
 }
 
-/// One atom per query word; case-insensitive, accent-insensitive fuzzy.
+fn is_stop_word(word: &str) -> bool {
+    matches!(
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_ascii_lowercase()
+            .as_str(),
+        "a" | "an"
+            | "and"
+            | "the"
+            | "of"
+            | "in"
+            | "on"
+            | "at"
+            | "to"
+            | "for"
+            | "from"
+            | "by"
+            | "with"
+            | "or"
+            | "nor"
+            | "but"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "as"
+            | "it"
+            | "its"
+            | "this"
+            | "that"
+            | "these"
+            | "those"
+    )
+}
+
+/// Query words with common English stop words dropped when at least one
+/// substantive word remains, so "the idiot" also finds a book titled "Idiot".
+fn query_words(query: &str) -> Vec<&str> {
+    let all: Vec<&str> = query.split_whitespace().collect();
+    let significant: Vec<&str> = all
+        .iter()
+        .copied()
+        .filter(|word| !is_stop_word(word))
+        .collect();
+    if significant.is_empty() {
+        all
+    } else {
+        significant
+    }
+}
+
+/// One atom per substantive query word; case-insensitive, accent-insensitive fuzzy.
 fn query_atoms(query: &str) -> Vec<(Atom, usize)> {
-    query
-        .split_whitespace()
+    query_words(query)
+        .into_iter()
         .map(|word| {
             (
                 Atom::new(
@@ -282,7 +333,7 @@ pub async fn two_tier_search_books(
         // Tier 1: FTS5 Candidate Retrieval from SQLite Disk
         let candidates = crate::database::with_connection(&app, |conn| {
             type FtsCandidate = (Box<str>, Box<str>, Option<Box<str>>);
-            let terms: Vec<&str> = trimmed.split_whitespace().collect();
+            let terms = query_words(trimmed);
             let mut candidates: Vec<FtsCandidate> = Vec::new();
 
             // Construct prefix-matched FTS5 query terms
@@ -472,6 +523,21 @@ mod tests {
         let ids: Vec<&str> = typo.iter().map(|r| &*r.id).collect();
         assert!(ids.contains(&"3") && ids.contains(&"4"), "{ids:?}");
         assert!(!ids.contains(&"1") && !ids.contains(&"2"), "{ids:?}");
+    }
+
+    #[test]
+    fn stop_words_in_a_query_do_not_block_a_match() {
+        let candidates = vec![
+            book("1", "The Idiot", "Fyodor Dostoevsky"),
+            book("2", "Idiot", "Fyodor Dostoevsky"),
+            book("3", "Emma", "Jane Austen"),
+        ];
+        let ranked = rank_candidates(&candidates, "the idiot", 10);
+        let ids: Vec<&str> = ranked.iter().map(|r| &*r.id).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&"1") && ids.contains(&"2"));
+        // A query made only of stop words is still searched literally.
+        assert_eq!(rank_candidates(&candidates, "the", 10).len(), 1);
     }
 
     #[test]

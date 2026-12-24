@@ -537,6 +537,7 @@ export function FeedsPage() {
     const addFeed = useRssStore((s) => s.addFeed);
     const removeFeed = useRssStore((s) => s.removeFeed);
     const deleteArticle = useRssStore((s) => s.deleteArticle);
+    const clearCachedArticles = useRssStore((s) => s.clearCachedArticles);
     const restoreArticle = useRssStore((s) => s.restoreArticle);
     const toggleArticleRead = useRssStore((s) => s.toggleArticleRead);
     const toggleArticleFavorite = useRssStore((s) => s.toggleArticleFavorite);
@@ -574,6 +575,7 @@ export function FeedsPage() {
     const [duplicatesByPrimary, setDuplicatesByPrimary] = useState<Map<string, RssArticle[]>>(() => new Map());
     const [hiddenDuplicateIds, setHiddenDuplicateIds] = useState<Set<string>>(() => new Set());
     const [signalFeedbackTick, setSignalFeedbackTick] = useState(0);
+    const [confirmClearArticles, setConfirmClearArticles] = useState(false);
 
     const handleDeleteArticleWithUndo = useCallback((article: RssArticle) => {
         if (!article.isRead && !article.isFavorite && !article.isSaved) {
@@ -1043,6 +1045,45 @@ export function FeedsPage() {
                         >
                             {sortMode === "signal" ? "Signal" : "Recent"}
                         </Button>
+                        {displayedArticles.length > 0 && (
+                            confirmClearArticles ? (
+                                <div className="flex items-center gap-1">
+                                    <Button
+                                        variant="danger"
+                                        onClick={async () => {
+                                            setConfirmClearArticles(false);
+                                            const removed = await clearCachedArticles({
+                                                feedId: selectedFeed?.id,
+                                                includeSavedAndFavorites: false,
+                                            });
+                                            if (removed > 0) {
+                                                toast.success(`Cleared ${removed} cached ${removed === 1 ? "article" : "articles"}`);
+                                            } else {
+                                                toast.info("Only saved or favorite articles remain");
+                                            }
+                                        }}
+                                        className="h-8 min-h-0 px-2.5 text-xs"
+                                    >
+                                        Clear
+                                    </Button>
+                                    <Button
+                                        variant="ghost"
+                                        onClick={() => setConfirmClearArticles(false)}
+                                        className="h-8 min-h-0 px-2 text-xs"
+                                    >
+                                        Cancel
+                                    </Button>
+                                </div>
+                            ) : (
+                                <IconButton
+                                    onClick={() => setConfirmClearArticles(true)}
+                                    className="h-9 w-9 min-h-0 min-w-0 shrink-0 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-error)] transition-colors touch-manipulation cursor-pointer"
+                                    title={selectedFeed ? `Clear cached articles in ${selectedFeed.title}` : "Clear cached articles (keeps saved & favorites)"}
+                                    label="Clear cached articles"
+                                    icon={<Trash2 className="w-4 h-4" />}
+                                />
+                            )
+                        )}
                         <IconButton
                             onClick={handleRefreshHeader}
                             disabled={isRefreshingCurrent || isLoading}

@@ -328,14 +328,15 @@ describe("B9 & M14: NativeAudiobookAudio session cleanup and AudiobookBar guards
             );
         });
 
+        act(() => {
+            (host.querySelector('button[aria-label="Audiobook settings"]') as HTMLButtonElement).click();
+        });
         const backBtn = host.querySelector('button[aria-label="Back 15 seconds"]') as HTMLButtonElement;
         const fwdBtn = host.querySelector('button[aria-label="Forward 15 seconds"]') as HTMLButtonElement;
         expect(backBtn.disabled).toBe(true);
         expect(fwdBtn.disabled).toBe(true);
 
         // Sleep timer set for book 1 should not carry over when switching to book 2 (when keyed by bookId)
-        const sleepBtn = host.querySelector('button[aria-label="Sleep timer"]') as HTMLButtonElement;
-        act(() => sleepBtn.click());
         const chip15 = [...host.querySelectorAll("button")].find((b) => b.textContent === "15 min") as HTMLButtonElement;
         act(() => chip15.click());
 
@@ -351,7 +352,7 @@ describe("B9 & M14: NativeAudiobookAudio session cleanup and AudiobookBar guards
             );
         });
         act(() => {
-            (host.querySelector('button[aria-label="Sleep timer"]') as HTMLButtonElement).click();
+            (host.querySelector('button[aria-label="Audiobook settings"]') as HTMLButtonElement).click();
         });
         // Book 2 has fresh sleep menu ("Off" is only rendered when a sleep timer is active)
         const offChip = [...host.querySelectorAll("button")].find((b) => b.textContent === "Off");
@@ -360,6 +361,33 @@ describe("B9 & M14: NativeAudiobookAudio session cleanup and AudiobookBar guards
 });
 
 describe("N2: ReaderNavbar TTS 2x chip & MediaOverlayBar speed persistence", () => {
+    it("uses a recognizable audiobook icon for Save narration in ReaderNavbar", () => {
+        const onGenerateAudiobook = vi.fn();
+        act(() => {
+            root.render(
+                <ReaderNavbar
+                    location={null}
+                    toc={[]}
+                    sectionFractions={[]}
+                    onSeek={() => {}}
+                    onToggleToc={() => {}}
+                    immersionMode
+                    neuralReady
+                    ttsVoice="F1"
+                    ttsSpeed={1}
+                    onTtsSpeedChange={() => {}}
+                    onGenerateAudiobook={onGenerateAudiobook}
+                />,
+            );
+        });
+        const saveBtn = host.querySelector('button[aria-label="Save narration as audiobook"]') as HTMLButtonElement;
+        expect(saveBtn).toBeTruthy();
+        expect(saveBtn.title).toContain("Save narration as an audiobook");
+        expect(saveBtn.querySelector(".lucide-book-audio")).toBeTruthy();
+        act(() => saveBtn.click());
+        expect(onGenerateAudiobook).toHaveBeenCalledOnce();
+    });
+
     it("includes 2x speed option in ReaderNavbar TTS speed menu", () => {
         act(() => {
             root.render(

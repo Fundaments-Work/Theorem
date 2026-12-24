@@ -21,11 +21,12 @@ pub struct SqliteTombstone {
     pub raw_json: String,
 }
 
-pub fn load_provision_hashes_inner(
+fn load_provision_hashes_from_table(
     connection: &Connection,
+    table: &str,
 ) -> rusqlite::Result<HashMap<String, String>> {
-    let mut stmt =
-        connection.prepare("SELECT entity_key, content_hash FROM sync_provision_state")?;
+    let sql = format!("SELECT entity_key, content_hash FROM {table}");
+    let mut stmt = connection.prepare(&sql)?;
     let rows = stmt.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -37,22 +38,24 @@ pub fn load_provision_hashes_inner(
     Ok(map)
 }
 
-pub fn save_provision_hashes_inner(
+fn save_provision_hashes_to_table(
     connection: &Connection,
+    table: &str,
     updates: &[(String, String)],
 ) -> rusqlite::Result<()> {
     if updates.is_empty() {
         return Ok(());
     }
+    let sql = format!(
+        "INSERT INTO {table} (entity_key, content_hash, updated_at)
+         VALUES (?1, ?2, unixepoch())
+         ON CONFLICT(entity_key) DO UPDATE SET
+             content_hash = excluded.content_hash,
+             updated_at = unixepoch()"
+    );
     let tx = connection.unchecked_transaction()?;
     {
-        let mut stmt = tx.prepare(
-            "INSERT INTO sync_provision_state (entity_key, content_hash, updated_at)
-             VALUES (?1, ?2, unixepoch())
-             ON CONFLICT(entity_key) DO UPDATE SET
-                 content_hash = excluded.content_hash,
-                 updated_at = unixepoch()",
-        )?;
+        let mut stmt = tx.prepare(&sql)?;
         for (key, marker) in updates {
             let hash = sync_engine::content_fingerprint(marker);
             stmt.execute(params![key, hash])?;
@@ -61,8 +64,39 @@ pub fn save_provision_hashes_inner(
     tx.commit()
 }
 
+pub fn load_provision_hashes_inner(
+    connection: &Connection,
+) -> rusqlite::Result<HashMap<String, String>> {
+    load_provision_hashes_from_table(connection, "sync_provision_state")
+}
+
+pub fn save_provision_hashes_inner(
+    connection: &Connection,
+    updates: &[(String, String)],
+) -> rusqlite::Result<()> {
+    save_provision_hashes_to_table(connection, "sync_provision_state", updates)
+}
+
 pub fn clear_provision_hashes_inner(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute("DELETE FROM sync_provision_state", [])?;
+    Ok(())
+}
+
+pub fn load_cloud_provision_hashes_inner(
+    connection: &Connection,
+) -> rusqlite::Result<HashMap<String, String>> {
+    load_provision_hashes_from_table(connection, "cloud_provision_state")
+}
+
+pub fn save_cloud_provision_hashes_inner(
+    connection: &Connection,
+    updates: &[(String, String)],
+) -> rusqlite::Result<()> {
+    save_provision_hashes_to_table(connection, "cloud_provision_state", updates)
+}
+
+pub fn clear_cloud_provision_hashes_inner(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute("DELETE FROM cloud_provision_state", [])?;
     Ok(())
 }
 

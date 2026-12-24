@@ -40,6 +40,7 @@ test("an attached MP3 plays, seeks and resumes in the reader", async () => {
     await app.find({ role: "button", name: "Pause" }, { timeout: 10000 });
     const position = { role: "slider", name: "Playback position" };
     await app.waitFor(async () => Number(await app.session.execute("return arguments[0].getAttribute('aria-valuenow')", await app.find(position))) >= 1, { what: "audiobook playback to advance" });
+    await app.click({ role: "button", name: "Audiobook settings" });
     await app.click({ role: "button", name: "Speed 1.25x" });
     await app.click({ role: "button", name: "Forward 15 seconds" });
     await app.waitFor(async () => Number(await app.session.execute("return arguments[0].getAttribute('aria-valuenow')", await app.find(position))) >= 14, { what: "audiobook to seek forward" });

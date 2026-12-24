@@ -49,6 +49,51 @@ describe("native audiobook transport", () => {
         expect(loaded).not.toHaveBeenCalled();
     });
 
+    it("passes resume position to Android at open and sends play before metadata arrives", async () => {
+        let snapshotReady = false;
+        native.invoke.mockImplementation((command: string) => {
+            if (command === "android_audiobook_open") return Promise.resolve(7);
+            if (command === "android_audiobook_snapshot") {
+                return Promise.resolve({
+                    ...ready,
+                    ready: snapshotReady,
+                    playing: snapshotReady,
+                    position: 42,
+                });
+            }
+            return Promise.resolve();
+        });
+        const audio = new NativeAudiobookAudio("/books/a.m4b", "android_audiobook", {
+            parts: ["/books/a.m4b"],
+            title: "Book",
+            author: "Author",
+            startPositionSec: 42,
+        });
+        const loaded = vi.fn();
+        audio.addEventListener("loadedmetadata", loaded);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(native.invoke).toHaveBeenCalledWith("android_audiobook_open", {
+            path: "/books/a.m4b",
+            parts: ["/books/a.m4b"],
+            title: "Book",
+            author: "Author",
+            startPositionSec: 42,
+        });
+
+        const playing = audio.play();
+        await playing;
+        await Promise.resolve();
+        expect(native.invoke).toHaveBeenCalledWith("android_audiobook_play", { id: 7 });
+        expect(loaded).not.toHaveBeenCalled();
+
+        snapshotReady = true;
+        await vi.advanceTimersByTimeAsync(60);
+        await Promise.resolve();
+        expect(loaded).toHaveBeenCalledOnce();
+        expect(audio.duration).toBe(120);
+        audio.src = "";
+    });
+
     it("does not resume when pause arrives while play is in flight", async () => {
         let finish!: () => void;
         native.invoke.mockImplementation((command: string) => {

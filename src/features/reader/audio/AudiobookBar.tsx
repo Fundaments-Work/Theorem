@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { List, ListMusic, Moon, Pause, Play, Rewind, FastForward, Volume2, VolumeX, X } from "lucide-react";
+import { List, Headphones, Pause, Play, Rewind, FastForward, Volume2, VolumeX, SlidersHorizontal, Square } from "lucide-react";
 import { cn } from "../../../core/lib/utils";
 import { isSafeImageUrl } from "../../../core/lib/url-safety";
 import { isAndroid, isTauri, isWebKitGTK } from "../../../core/lib/env";
@@ -10,6 +10,7 @@ import type { BookAudioTrack } from "../../../core/types";
 import type { AudioChapter } from "../../../core/types";
 import { NativeAudiobookAudio, type AudiobookAudio } from "./native-audiobook";
 import { PlaylistAudio } from "./PlaylistAudio";
+import { findAudioChapterIndex } from "../lib/audiobook-sync";
 
 const SKIP_SECONDS = 15;
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
@@ -39,7 +40,8 @@ function describeMediaError(audio: AudiobookAudio): string {
 }
 
 function formatTime(totalSec: number): string {
-    const s = Math.max(0, Math.floor(totalSec));
+    const safe = Number.isFinite(totalSec) && totalSec > 0 ? totalSec : 0;
+    const s = Math.floor(safe);
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
     const sec = s % 60;
@@ -63,6 +65,8 @@ interface AudiobookBarProps {
     /** The book also has its own synced narration, which the audiobook takes priority over. */
     replacesBookNarration?: boolean;
     onPlayingChange?: (playing: boolean) => void;
+    /** Fired when playback crosses into a different chapter (including resume/seek). */
+    onChapterChange?: (chapter: AudioChapter | null) => void;
     onClose?: () => void;
 }
 
@@ -84,6 +88,7 @@ export function AudiobookBar({
     seekRef,
     replacesBookNarration = false,
     onPlayingChange,
+    onChapterChange,
     onClose,
 }: AudiobookBarProps) {
     const bookCover = useLibraryStore(s => s.getBook(bookId)?.coverPath);
@@ -100,20 +105,31 @@ export function AudiobookBar({
         };
     }, [playing, onPlayingChange]);
     const [ready, setReady] = useState(false);
-    const [currentTime, setCurrentTime] = useState(audioTrack.currentPositionSec);
-    const [duration, setDuration] = useState(audioTrack.durationSec);
-    const [speed, setSpeed] = useState(audioTrack.playbackSpeed || 1);
+    const initialPosition = Number.isFinite(audioTrack.currentPositionSec) && audioTrack.currentPositionSec > 0
+        ? audioTrack.currentPositionSec
+        : 0;
+    const initialDuration = Number.isFinite(audioTrack.durationSec) && audioTrack.durationSec > 0
+        ? audioTrack.durationSec
+        : 0;
+    const initialSpeed = Number.isFinite(audioTrack.playbackSpeed) && audioTrack.playbackSpeed > 0
+        ? audioTrack.playbackSpeed
+        : 1;
+    const [currentTime, setCurrentTime] = useState(initialPosition);
+    const [duration, setDuration] = useState(initialDuration);
+    const [speed, setSpeed] = useState(initialSpeed);
     const [chapterMenuOpen, setChapterMenuOpen] = useState(false);
-    const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+    const [settingsOpen, setSettingsOpen] = useState(false);
     const [sleepDeadline, setSleepDeadline] = useState<number | null>(null);
     /** Pause when playback reaches this position (end-of-chapter sleep), independent of speed. */
     const sleepAtPositionRef = useRef<number | null>(null);
     const [sleepAtChapterEnd, setSleepAtChapterEnd] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const lastSaveRef = useRef(0);
-    const resumeRef = useRef(audioTrack.currentPositionSec);
+    const lastReportedChapterRef = useRef<string | null>(null);
+    const resumeRef = useRef(initialPosition);
     const trackRef = useRef(audioTrack);
     trackRef.current = audioTrack;
+    const chapters = audioTrack.chapters ?? [];
 
     const saveProgress = useCallback((positionSec: number, playbackSpeed: number) => {
         useLibraryStore.getState().updateAudiobookProgress(bookId, {
@@ -132,30 +148,34 @@ export function AudiobookBar({
         () => (parts ? parts.map((p) => `${p.url}|${p.durationSec ?? 0}`).join("\n") : ""),
         [parts],
     );
-    const hasChapters = audioTrack.chapters.length > 0;
+    const hasChapters = chapters.length > 0;
     useEffect(() => {
         const currentParts = partsRef.current;
         const isRemoteUrl = /^(?:https?|blob):/i.test(filePath);
         const isBlobUrl = /^blob:/i.test(filePath);
         const useAndroidNative = !isBlobUrl && isTauri() && isAndroid();
         const useNativeOpus = !isRemoteUrl && isTauri() && !isWebKitGTK() && !useAndroidNative && (audioTrack.format === "opus" || /\.og[ga]$/i.test(filePath)) && !browserCanPlayOggOpus();
+        const savedPosition = Number.isFinite(trackRef.current.currentPositionSec) && trackRef.current.currentPositionSec > 0
+            ? trackRef.current.currentPositionSec
+            : 0;
         const audio: AudiobookAudio = useAndroidNative
             ? new NativeAudiobookAudio(filePath, "android_audiobook", {
                 parts: currentParts && currentParts.length > 0 ? currentParts.map((p) => p.url) : undefined,
                 title: bookTitle,
                 author: bookAuthor,
+                startPositionSec: savedPosition || undefined,
             })
             : currentParts && currentParts.length > 1
                 ? new PlaylistAudio(currentParts)
                 : isRemoteUrl
                     ? new Audio(filePath)
                     : isWebKitGTK()
-                        ? new NativeAudiobookAudio(filePath, "linux_audiobook")
+                        ? new NativeAudiobookAudio(filePath, "linux_audiobook", { startPositionSec: savedPosition || undefined })
                         : useNativeOpus
-                            ? new NativeAudiobookAudio(filePath, "opus_audiobook")
-                            : new Audio(convertFileSrc(filePath));
-        audio.preload = "metadata";
-        audio.playbackRate = trackRef.current.playbackSpeed || 1;
+                            ? new NativeAudiobookAudio(filePath, "opus_audiobook", { startPositionSec: savedPosition || undefined })
+                            : new Audio(isTauri() ? convertFileSrc(filePath) : filePath);
+        audio.preload = "auto";
+        audio.playbackRate = (Number.isFinite(trackRef.current.playbackSpeed) && trackRef.current.playbackSpeed > 0 ? trackRef.current.playbackSpeed : 1);
         if ("muted" in audio) (audio as HTMLAudioElement).muted = false;
         if ("volume" in audio) (audio as HTMLAudioElement).volume = 1;
         if ("setAttribute" in audio && typeof (audio as HTMLAudioElement).setAttribute === "function") {
@@ -166,7 +186,7 @@ export function AudiobookBar({
         if (typeof Node !== "undefined" && domEl instanceof Node && mediaHostRef.current) {
             mediaHostRef.current.appendChild(domEl);
         }
-        resumeRef.current = trackRef.current.currentPositionSec;
+        resumeRef.current = savedPosition;
         // Until the file has loaded, currentTime is 0 and says nothing about where the
         // listener was: closing early must not overwrite the saved position with it.
         let loaded = false;
@@ -174,6 +194,10 @@ export function AudiobookBar({
         setBuffering(false);
         setError(null);
         setPlaying(false);
+        setMuted(false);
+        setSettingsOpen(false);
+        setChapterMenuOpen(false);
+        lastReportedChapterRef.current = null;
 
         const onLoadedMetadata = () => {
             loaded = true;
@@ -185,14 +209,20 @@ export function AudiobookBar({
             // recording starts over rather than playing its last second.
             let start = resumeRef.current;
             if (known && start >= audio.duration - RESTART_WITHIN_SECONDS) start = 0;
-            if (start > 0 && known) {
-                audio.currentTime = Math.min(start, Math.max(0, audio.duration - 1));
-                setCurrentTime(audio.currentTime);
-            } else {
-                setCurrentTime(0);
+            const targetStart = start > 0 && known
+                ? Math.min(start, Math.max(0, audio.duration - 1))
+                : 0;
+            if (known && Math.abs(audio.currentTime - targetStart) > 0.5) {
+                audio.currentTime = targetStart;
             }
+            setCurrentTime(known ? audio.currentTime : 0);
             setReady(true);
             updateMediaPosition(audio);
+        };
+        const onDurationChange = () => {
+            if (Number.isFinite(audio.duration) && audio.duration > 0) {
+                setDuration(audio.duration);
+            }
         };
         const onPlay = () => {
             setPlaying(true);
@@ -241,6 +271,7 @@ export function AudiobookBar({
             }
         };
         audio.addEventListener("loadedmetadata", onLoadedMetadata);
+        audio.addEventListener("durationchange", onDurationChange);
         audio.addEventListener("play", onPlay);
         audio.addEventListener("playing", onPlaying);
         audio.addEventListener("waiting", onWaiting);
@@ -252,12 +283,23 @@ export function AudiobookBar({
         const onPositionChange = () => updateMediaPosition(audio);
         audio.addEventListener("seeked", onPositionChange);
         audio.addEventListener("ratechange", onPositionChange);
+        const saveCurrentProgress = () => {
+            if (loaded) saveProgress(audio.currentTime, audio.playbackRate);
+        };
+        const onVisibility = () => {
+            if (document.visibilityState === "hidden") saveCurrentProgress();
+        };
+        window.addEventListener("pagehide", saveCurrentProgress);
+        document.addEventListener("visibilitychange", onVisibility);
 
         return () => {
+            window.removeEventListener("pagehide", saveCurrentProgress);
+            document.removeEventListener("visibilitychange", onVisibility);
             audio.removeEventListener("pause", onPause);
             audio.pause();
             if (loaded) saveProgress(audio.currentTime, audio.playbackRate);
             audio.removeEventListener("loadedmetadata", onLoadedMetadata);
+            audio.removeEventListener("durationchange", onDurationChange);
             audio.removeEventListener("play", onPlay);
             audio.removeEventListener("playing", onPlaying);
             audio.removeEventListener("waiting", onWaiting);
@@ -385,9 +427,9 @@ export function AudiobookBar({
 
     const reanchorSleepAtChapterEnd = useCallback((pos: number, maxDuration: number) => {
         if (!sleepAtChapterEnd) return;
-        const next = audioTrack.chapters.find((c) => c.startSec > pos);
+        const next = chapters.find((c) => c.startSec > pos);
         sleepAtPositionRef.current = next ? next.startSec : maxDuration;
-    }, [sleepAtChapterEnd, audioTrack.chapters]);
+    }, [sleepAtChapterEnd, chapters]);
 
     const skip = useCallback((seconds: number) => {
         const audio = audioRef.current;
@@ -440,17 +482,27 @@ export function AudiobookBar({
         saveProgress(audioRef.current?.currentTime ?? 0, next);
     }, [saveProgress]);
 
-    const currentChapter = useMemo<AudioChapter | null>(() => {
-        if (audioTrack.chapters.length === 0) return null;
-        return (
-            audioTrack.chapters.find(
-                (ch) => currentTime >= ch.startSec && currentTime < ch.endSec,
-            ) ?? audioTrack.chapters[0]
-        );
-    }, [audioTrack.chapters, currentTime]);
+    const currentChapterIndex = useMemo(
+        () => findAudioChapterIndex(chapters, currentTime),
+        [chapters, currentTime],
+    );
+    const currentChapter = currentChapterIndex >= 0 ? chapters[currentChapterIndex] : null;
+    const currentChapterId = currentChapter?.id ?? null;
+    const chapterSyncRef = useRef({ chapter: currentChapter, onChapterChange });
+    chapterSyncRef.current = { chapter: currentChapter, onChapterChange };
+    useEffect(() => {
+        if (lastReportedChapterRef.current === currentChapterId) return;
+        lastReportedChapterRef.current = currentChapterId;
+        chapterSyncRef.current.onChapterChange?.(chapterSyncRef.current.chapter);
+    }, [currentChapterId]);
 
     const durationSafe = duration > 0 ? duration : 1;
     const progressPct = Math.min(100, (currentTime / durationSafe) * 100);
+    const effectiveSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1;
+    const remainingAdjusted = Number.isFinite(duration) && duration > 0
+        ? Math.max(0, (duration - currentTime) / effectiveSpeed)
+        : 0;
+    const showRemaining = Number.isFinite(duration) && duration > 0;
 
     const close = useCallback(() => {
         const audio = audioRef.current;
@@ -462,250 +514,274 @@ export function AudiobookBar({
         <div
             data-audiobook-bar=""
             className={cn(
+                "flex flex-col gap-0.5 px-3 py-1 sm:px-4",
+                "border-t border-[var(--color-border)] bg-[var(--color-surface)]",
                 docked
-                    ? "fixed bottom-0 left-0 right-0 z-[var(--z-reader-bar)] border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 sm:px-4 transition-transform duration-150 ease-out"
-                    : "absolute left-0 right-0 z-[calc(var(--z-reader-bar)-1)] transition-transform duration-300",
+                    ? "fixed bottom-0 left-0 right-0 z-[var(--z-reader-bar)]"
+                    : "absolute left-0 right-0 z-[calc(var(--z-reader-bar)-1)]",
+                "transition-transform duration-150 ease-out",
                 visible ? "translate-y-0" : docked ? "translate-y-full pointer-events-none" : "translate-y-[150%] pointer-events-none",
             )}
             style={
                 docked
-                    ? { paddingBottom: "max(0.35rem, var(--safe-area-bottom))" }
+                    ? { paddingBottom: "max(0.25rem, var(--safe-area-bottom))" }
                     : { bottom: "calc(var(--reader-navbar-height, 3.5rem) + var(--safe-area-bottom))" }
             }
         >
             <div ref={mediaHostRef} className="sr-only" aria-hidden="true" />
-            <div className={cn("mx-auto max-w-[var(--container-width-sm)]", !docked && "px-3")}>
-                <div className={cn(
-                    !docked && "border border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur-xl px-3 pt-2 pb-2 shadow-[0_8px_32px_rgba(0,0,0,0.18)]",
-                )}>
-                    {replacesBookNarration && (
-                        <p className="mb-1 text-[10px] text-[color:var(--color-text-muted)] truncate">
-                            Playing your audiobook instead of the book's narration
-                        </p>
+            {/* Slim full-width position scrubber, matching the reader's progress styling. */}
+            <div
+                className="absolute inset-x-0 top-0 z-10 h-2 -translate-y-1/2 cursor-pointer touch-none select-none"
+                role="slider"
+                tabIndex={0}
+                aria-label="Playback position"
+                aria-valuemin={0}
+                aria-valuemax={Math.floor(duration)}
+                aria-valuenow={Math.floor(currentTime)}
+                aria-valuetext={`${formatTime(currentTime)} of ${formatTime(duration)}`}
+                onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    seekFromPointer(e);
+                }}
+                onPointerMove={(e) => { if (e.buttons & 1) seekFromPointer(e); }}
+                onKeyDown={(e) => {
+                    if (e.key === "ArrowLeft" || e.key === "ArrowDown") skip(-KEYBOARD_SEEK_SECONDS);
+                    else if (e.key === "ArrowRight" || e.key === "ArrowUp") skip(KEYBOARD_SEEK_SECONDS);
+                    else if (e.key === "Home") seek(0);
+                    else if (e.key === "End") seek(duration);
+                    else return;
+                    e.preventDefault();
+                }}
+            >
+                <div className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 overflow-hidden bg-[var(--color-surface-variant)]">
+                    <div
+                        className="h-full bg-[var(--color-accent)]"
+                        style={{ width: `${progressPct}%` }}
+                    />
+                </div>
+                <div
+                    className="pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 border border-[var(--color-surface)] bg-[var(--color-accent)]"
+                    style={{ left: `${progressPct}%` }}
+                />
+            </div>
+            {replacesBookNarration && (
+                <p className="truncate text-[10px] text-[color:var(--color-text-muted)]">
+                    Playing your audiobook instead of the book's narration
+                </p>
+            )}
+            <div className="flex items-center gap-1.5">
+                {onToggleToc && (
+                    <button
+                        onClick={onToggleToc}
+                        className="flex items-center justify-center p-1 -ml-1 text-[color:var(--color-text-secondary)] transition-colors h-7 w-7 hover:text-[color:var(--color-accent)]"
+                        aria-label="Table of Contents"
+                    >
+                        <List size={16} />
+                    </button>
+                )}
+                <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                    <Headphones className={cn(
+                        "w-3.5 h-3.5 shrink-0 transition-colors",
+                        buffering || playing ? "text-[color:var(--color-accent)]" : "text-[color:var(--color-text-muted)]",
+                    )} />
+                    {buffering && (
+                        <Spinner size="sm" tone="accent" label="Buffering audio" className="shrink-0" />
                     )}
-                    {/* Row 1: chapter / sound indicator / time / actions */}
-                    <div className="flex items-center gap-2 min-w-0">
-                        {onToggleToc && (
-                            <button
-                                onClick={onToggleToc}
-                                className="flex items-center justify-center p-1 -ml-1 text-[color:var(--color-text-secondary)] transition-colors h-7 w-7 hover:text-[color:var(--color-accent)] shrink-0"
-                                aria-label="Table of Contents"
-                            >
-                                <List size={16} />
-                            </button>
-                        )}
-                        {buffering ? (
-                            <Spinner size="sm" tone="accent" label="Buffering audio" className="shrink-0" />
-                        ) : playing && !muted ? (
-                            <div className="flex items-end gap-[2px] h-3.5 shrink-0" aria-hidden="true" data-audio-visualizer="">
-                                {[0, 1, 2].map((i) => (
-                                    <div
-                                        key={i}
-                                        className="w-[2.5px] bg-[var(--color-accent)]"
-                                        style={{
-                                            animation: `tts-bar-bounce 0.6s ease-in-out ${i * 0.12}s infinite alternate`,
-                                            height: `${50 + i * 25}%`,
-                                        }}
-                                    />
-                                ))}
-                            </div>
-                        ) : (
-                            <ListMusic className="w-3.5 h-3.5 text-[color:var(--color-accent)] shrink-0" />
-                        )}
-                        <button
-                            onClick={() => setChapterMenuOpen(v => !v)}
-                            disabled={audioTrack.chapters.length === 0}
-                            className="min-w-0 flex-1 text-left"
-                            title={audioTrack.chapters.length > 0 ? "Jump to chapter" : undefined}
-                        >
-                            <span className="block text-[11px] text-[color:var(--color-text-primary)] truncate">
-                                {error ? <span role="alert" className="text-[color:var(--color-error)] whitespace-normal">{error}</span> : buffering ? `Loading ${currentChapter ? currentChapter.title : "audio"}…` : currentChapter ? currentChapter.title : "Audiobook"}
-                            </span>
-                        </button>
-                        <span className="text-[10px] font-mono text-[color:var(--color-text-muted)] shrink-0">
-                            {formatTime(currentTime)} / {formatTime(duration)}
-                        </span>
-                        <button
-                            onClick={toggleMute}
-                            className="flex items-center justify-center w-7 h-7 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)] transition-colors shrink-0"
-                            title={muted ? "Unmute" : "Mute"}
-                            aria-label={muted ? "Unmute" : "Mute"}
-                        >
-                            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                        </button>
-                        <div className="relative shrink-0">
-                            <button
-                                onClick={() => setSleepMenuOpen(v => !v)}
-                                className={cn(
-                                    "flex items-center justify-center w-7 h-7 transition-colors",
-                                    sleepDeadline !== null || sleepAtChapterEnd
-                                        ? "ui-selected"
-                                        : "text-[color:var(--color-text-secondary)] hover:bg-[var(--color-overlay-subtle)]",
-                                )}
-                                title="Sleep timer"
-                                aria-label="Sleep timer"
-                            >
-                                <Moon className="w-3.5 h-3.5" />
-                            </button>
-                            {sleepMenuOpen && (
+                    {!buffering && playing && !muted && (
+                        <div className="flex items-end gap-[2px] h-3.5 shrink-0" aria-hidden="true" data-audio-visualizer="">
+                            {[0, 1, 2].map((i) => (
+                                <div
+                                    key={i}
+                                    className="w-[2.5px] bg-[var(--color-accent)]"
+                                    style={{
+                                        animation: `tts-bar-bounce 0.6s ease-in-out ${i * 0.12}s infinite alternate`,
+                                        height: `${50 + i * 25}%`,
+                                    }}
+                                />
+                            ))}
+                        </div>
+                    )}
+                    <button
+                        onClick={() => setChapterMenuOpen(v => !v)}
+                        disabled={chapters.length === 0}
+                        className="min-w-0 flex-1 text-left"
+                        title={chapters.length > 0 ? "Jump to chapter" : undefined}
+                    >
+                        <span className="block truncate text-[10px] sm:text-xs text-[color:var(--color-text-muted)]">
+                            {error ? (
+                                <span role="alert" className="text-[color:var(--color-error)] whitespace-normal">{error}</span>
+                            ) : buffering ? (
+                                `Loading ${currentChapter ? currentChapter.title : "audio"}…`
+                            ) : (
                                 <>
-                                    <div className="fixed inset-0 z-[var(--z-reader-menu-backdrop)]" onClick={() => setSleepMenuOpen(false)} />
-                                    <div className="absolute bottom-9 right-0 z-[var(--z-reader-menu)] w-32 border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.18)]">
-                                        {(sleepDeadline !== null || sleepAtChapterEnd) && (
+                                    {currentChapter ? currentChapter.title : "Audiobook"}
+                                    {showRemaining && (
+                                        <span className="ml-1.5 opacity-80">
+                                            · {formatTime(remainingAdjusted)} left at {effectiveSpeed}×
+                                        </span>
+                                    )}
+                                </>
+                            )}
+                        </span>
+                    </button>
+                    <div className="flex items-center gap-1 ml-auto shrink-0">
+                        <div className="relative">
+                            <button
+                                onClick={() => setSettingsOpen(v => !v)}
+                                className={cn(
+                                    "flex items-center justify-center w-7 h-7 transition-colors active:scale-90",
+                                    settingsOpen || sleepDeadline !== null || sleepAtChapterEnd
+                                        ? "ui-selected"
+                                        : "bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)] hover:bg-[var(--color-overlay-subtle)]",
+                                )}
+                                title="Playback settings"
+                                aria-label="Audiobook settings"
+                            >
+                                <SlidersHorizontal className="w-3 h-3" />
+                            </button>
+                            {settingsOpen && (
+                                <>
+                                    <div className="fixed inset-0 z-[var(--z-reader-menu-backdrop)]" onClick={() => setSettingsOpen(false)} />
+                                    <div className="absolute bottom-9 right-0 z-[var(--z-reader-menu)] w-64 border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-[0_8px_32px_rgba(0,0,0,0.18)]">
+                                        <div className="text-[10px] text-[var(--color-text-muted)] mb-1.5">Speed</div>
+                                        <div className="grid grid-cols-5 gap-1">
+                                            {SPEEDS.map((s) => (
+                                                <button
+                                                    key={s}
+                                                    onClick={() => changeSpeed(s)}
+                                                    aria-pressed={speed === s}
+                                                    aria-label={`Speed ${s}x`}
+                                                    className={cn(
+                                                        "h-7 text-[10px] transition-colors",
+                                                        speed === s
+                                                            ? "ui-selected"
+                                                            : "bg-[var(--color-surface-muted)] text-[color:var(--color-text-secondary)] hover:bg-[var(--color-overlay-subtle)]",
+                                                    )}
+                                                >
+                                                    {s}×
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <div className="text-[10px] text-[var(--color-text-muted)] mt-2.5 mb-1.5">Skip</div>
+                                        <div className="flex gap-1">
+                                            <button
+                                                onClick={() => { skip(-SKIP_SECONDS); setSettingsOpen(false); }}
+                                                disabled={!ready || error !== null}
+                                                className="flex h-7 flex-1 items-center justify-center gap-1 bg-[var(--color-surface-muted)] text-[10px] text-[color:var(--color-text-secondary)] transition-colors hover:bg-[var(--color-overlay-subtle)] hover:text-[color:var(--color-accent)] active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"
+                                                title={`Back ${SKIP_SECONDS}s`}
+                                                aria-label={`Back ${SKIP_SECONDS} seconds`}
+                                            >
+                                                <Rewind className="w-3 h-3" /> {SKIP_SECONDS}s
+                                            </button>
+                                            <button
+                                                onClick={() => { skip(SKIP_SECONDS); setSettingsOpen(false); }}
+                                                disabled={!ready || error !== null}
+                                                className="flex h-7 flex-1 items-center justify-center gap-1 bg-[var(--color-surface-muted)] text-[10px] text-[color:var(--color-text-secondary)] transition-colors hover:bg-[var(--color-overlay-subtle)] hover:text-[color:var(--color-accent)] active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"
+                                                title={`Forward ${SKIP_SECONDS}s`}
+                                                aria-label={`Forward ${SKIP_SECONDS} seconds`}
+                                            >
+                                                {SKIP_SECONDS}s <FastForward className="w-3 h-3" />
+                                            </button>
+                                        </div>
+                                        <div className="text-[10px] text-[var(--color-text-muted)] mt-2.5 mb-1.5">Sleep timer</div>
+                                        <div className="flex flex-wrap gap-1">
+                                            {(sleepDeadline !== null || sleepAtChapterEnd) && (
+                                                <button
+                                                    onClick={() => {
+                                                        setSleepDeadline(null);
+                                                        sleepAtPositionRef.current = null;
+                                                        setSleepAtChapterEnd(false);
+                                                        setSettingsOpen(false);
+                                                    }}
+                                                    className="h-7 px-2 text-[10px] transition-colors ui-selected"
+                                                >
+                                                    Off
+                                                </button>
+                                            )}
+                                            {SLEEP_MINUTES.map((min) => (
+                                                <button
+                                                    key={min}
+                                                    onClick={() => {
+                                                        sleepAtPositionRef.current = null;
+                                                        setSleepAtChapterEnd(false);
+                                                        setSleepDeadline(Date.now() + min * 60_000);
+                                                        setSettingsOpen(false);
+                                                    }}
+                                                    className="h-7 px-2 text-[10px] bg-[var(--color-surface-muted)] text-[color:var(--color-text-secondary)] transition-colors hover:bg-[var(--color-overlay-subtle)]"
+                                                >
+                                                    {min} min
+                                                </button>
+                                            ))}
                                             <button
                                                 onClick={() => {
+                                                    const next = chapters.find((c) => c.startSec > currentTime);
+                                                    sleepAtPositionRef.current = next ? next.startSec : duration;
+                                                    setSleepAtChapterEnd(true);
                                                     setSleepDeadline(null);
-                                                    sleepAtPositionRef.current = null;
-                                                    setSleepAtChapterEnd(false);
-                                                    setSleepMenuOpen(false);
+                                                    setSettingsOpen(false);
                                                 }}
-                                                className="w-full px-2 py-1.5 text-left text-[11px] text-[color:var(--color-text-primary)] hover:bg-[var(--color-overlay-subtle)]"
+                                                disabled={!ready || !(duration > 0) || chapters.length === 0}
+                                                className="h-7 px-2 text-[10px] bg-[var(--color-surface-muted)] text-[color:var(--color-text-secondary)] transition-colors hover:bg-[var(--color-overlay-subtle)] disabled:opacity-40"
                                             >
-                                                Off
+                                                End of chapter
                                             </button>
-                                        )}
-                                        {SLEEP_MINUTES.map((min) => (
-                                            <button
-                                                key={min}
-                                                onClick={() => {
-                                                    sleepAtPositionRef.current = null;
-                                                    setSleepAtChapterEnd(false);
-                                                    setSleepDeadline(Date.now() + min * 60_000);
-                                                    setSleepMenuOpen(false);
-                                                }}
-                                                className="w-full px-2 py-1.5 text-left text-[11px] text-[color:var(--color-text-primary)] hover:bg-[var(--color-overlay-subtle)]"
-                                            >
-                                                {min} min
-                                            </button>
-                                        ))}
+                                        </div>
+                                        <div className="text-[10px] text-[var(--color-text-muted)] mt-2.5 mb-1.5">Audio</div>
                                         <button
-                                            onClick={() => {
-                                                // Stop at the chapter boundary itself, so playback speed
-                                                // and pauses can't make a clock-based timer miss it.
-                                                const next = audioTrack.chapters.find((c) => c.startSec > currentTime);
-                                                sleepAtPositionRef.current = next ? next.startSec : duration;
-                                                setSleepAtChapterEnd(true);
-                                                setSleepDeadline(null);
-                                                setSleepMenuOpen(false);
-                                            }}
-                                            disabled={!ready || !(duration > 0) || audioTrack.chapters.length === 0}
-                                            className="w-full px-2 py-1.5 text-left text-[11px] text-[color:var(--color-text-primary)] hover:bg-[var(--color-overlay-subtle)] disabled:opacity-40"
+                                            onClick={toggleMute}
+                                            className="flex h-7 w-full items-center justify-center gap-1.5 bg-[var(--color-surface-muted)] text-[10px] text-[color:var(--color-text-secondary)] transition-colors hover:bg-[var(--color-overlay-subtle)] hover:text-[color:var(--color-accent)] active:scale-90"
+                                            title={muted ? "Unmute" : "Mute"}
+                                            aria-label={muted ? "Unmute" : "Mute"}
                                         >
-                                            End of chapter
+                                            {muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                                            {muted ? "Unmute" : "Mute"}
                                         </button>
                                     </div>
                                 </>
                             )}
                         </div>
-                        {onClose && (
+                        {playing ? (
+                            <>
+                                <button
+                                    onClick={togglePlay}
+                                    className="flex items-center justify-center w-7 h-7 text-[var(--color-text-primary)] active:scale-90 transition-colors hover:text-[color:var(--color-accent)]"
+                                    aria-label="Pause"
+                                    title="Pause"
+                                >
+                                    <Pause className="w-3 h-3 fill-current" />
+                                </button>
+                                {onClose && (
+                                    <button
+                                        onClick={close}
+                                        className="flex items-center justify-center w-7 h-7 text-[var(--color-text-secondary)] hover:text-[color:var(--color-error)] active:scale-90 transition-colors"
+                                        title="Close player"
+                                        aria-label="Close player"
+                                    >
+                                        <Square className="w-3 h-3 fill-current" />
+                                    </button>
+                                )}
+                            </>
+                        ) : (
                             <button
-                                onClick={close}
-                                className="flex items-center justify-center w-7 h-7 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-error)] transition-colors shrink-0"
-                                title="Close player"
-                                aria-label="Close player"
+                                onClick={togglePlay}
+                                disabled={error !== null}
+                                className="flex items-center justify-center w-7 h-7 bg-[var(--color-accent)] text-[var(--color-accent-contrast)] hover:bg-[var(--color-accent-hover)] active:scale-90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                                aria-label="Play"
+                                title="Play"
                             >
-                                <X className="w-3.5 h-3.5" />
+                                <Play className="w-3 h-3 fill-current" />
                             </button>
                         )}
-                    </div>
-
-                    {/* Row 2: scrubber */}
-                    <div
-                        className="relative mt-1.5 h-3 cursor-pointer touch-none"
-                        role="slider"
-                        tabIndex={0}
-                        aria-label="Playback position"
-                        aria-valuemin={0}
-                        aria-valuemax={Math.floor(duration)}
-                        aria-valuenow={Math.floor(currentTime)}
-                        aria-valuetext={`${formatTime(currentTime)} of ${formatTime(duration)}`}
-                        onPointerDown={(e) => {
-                            e.currentTarget.setPointerCapture?.(e.pointerId);
-                            seekFromPointer(e);
-                        }}
-                        onPointerMove={(e) => { if (e.buttons & 1) seekFromPointer(e); }}
-                        onKeyDown={(e) => {
-                            if (e.key === "ArrowLeft" || e.key === "ArrowDown") skip(-KEYBOARD_SEEK_SECONDS);
-                            else if (e.key === "ArrowRight" || e.key === "ArrowUp") skip(KEYBOARD_SEEK_SECONDS);
-                            else if (e.key === "Home") seek(0);
-                            else if (e.key === "End") seek(duration);
-                            else return;
-                            e.preventDefault();
-                        }}
-                    >
-                        <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1 bg-[var(--color-surface-muted)]" />
-                        <div
-                            className="absolute left-0 top-1/2 -translate-y-1/2 h-1 bg-[var(--color-accent)]"
-                            style={{ width: `${progressPct}%` }}
-                        />
-                        <div
-                            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-[var(--color-accent)]"
-                            style={{ left: `${progressPct}%` }}
-                        />
-                    </div>
-
-                    {/* Row 3: transport + speed */}
-                    <div className="mt-1 flex items-center justify-center gap-2">
-                        <button
-                            onClick={() => skip(-SKIP_SECONDS)}
-                            disabled={!ready || error !== null}
-                            className="flex items-center justify-center w-8 h-8 text-[color:var(--color-text-secondary)] transition-colors hover:text-[color:var(--color-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
-                            title={`Back ${SKIP_SECONDS}s`}
-                            aria-label={`Back ${SKIP_SECONDS} seconds`}
-                        >
-                            <Rewind className="w-4 h-4" />
-                        </button>
-                        <button
-                            onClick={togglePlay}
-                            disabled={error !== null}
-                            className={cn(
-                                "flex items-center justify-center w-10 h-10 transition-colors",
-                                "bg-[var(--color-accent)] text-[color:var(--color-accent-contrast)]",
-                                "hover:bg-[var(--color-accent-hover)] active:scale-90",
-                                "disabled:opacity-40 disabled:cursor-not-allowed",
-                            )}
-                            title={playing ? "Pause" : "Play"}
-                            aria-label={playing ? "Pause" : "Play"}
-                        >
-                            {playing ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current" />}
-                        </button>
-                        <button
-                            onClick={() => skip(SKIP_SECONDS)}
-                            disabled={!ready || error !== null}
-                            className="flex items-center justify-center w-8 h-8 text-[color:var(--color-text-secondary)] transition-colors hover:text-[color:var(--color-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
-                            title={`Forward ${SKIP_SECONDS}s`}
-                            aria-label={`Forward ${SKIP_SECONDS} seconds`}
-                        >
-                            <FastForward className="w-4 h-4" />
-                        </button>
-                        <div className="flex items-center gap-0.5 ml-1">
-                            {SPEEDS.map((s) => (
-                                <button
-                                    key={s}
-                                    onClick={() => changeSpeed(s)}
-                                    aria-pressed={speed === s}
-                                    aria-label={`Speed ${s}x`}
-                                    className={cn(
-                                        "px-1.5 py-0.5 text-[10px] transition-colors",
-                                        speed === s
-                                            ? "ui-selected"
-                                            : "text-[color:var(--color-text-secondary)] hover:bg-[var(--color-overlay-subtle)]",
-                                    )}
-                                >
-                                    {s}×
-                                </button>
-                            ))}
-                        </div>
                     </div>
                 </div>
             </div>
 
             {/* Chapter menu */}
-            {chapterMenuOpen && audioTrack.chapters.length > 0 && (
+            {chapterMenuOpen && chapters.length > 0 && (
                 <>
                     <div className="fixed inset-0 z-[var(--z-reader-menu-backdrop)]" onClick={() => setChapterMenuOpen(false)} />
                     <div className="absolute right-3 bottom-[calc(100%+8px)] z-[var(--z-reader-menu)] w-72 max-h-72 overflow-y-auto border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.18)]">
-                        {audioTrack.chapters.map((ch) => {
+                        {chapters.map((ch) => {
                             const active = currentChapter?.id === ch.id;
                             return (
                                 <button
@@ -728,7 +804,6 @@ export function AudiobookBar({
                     </div>
                 </>
             )}
-
         </div>
     );
 }

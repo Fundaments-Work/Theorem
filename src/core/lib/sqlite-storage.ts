@@ -188,14 +188,25 @@ export async function sqliteSearchBooks(query: string, limit: number = 20): Prom
     return invoke('sqlite_search_books', { query, limit }) as Promise<SqliteBookSearchResult[]>;
 }
 
+/** Fired once an FTS metadata write is visible, so an active Library search can refresh. */
+export const LIBRARY_SEARCH_INDEX_UPDATED_EVENT = "theorem:search-index-updated";
+
+export function notifyLibrarySearchIndexUpdated(): void {
+    if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event(LIBRARY_SEARCH_INDEX_UPDATED_EVENT));
+    }
+}
+
 export async function sqliteIndexBookFts(bookId: string, title: string, author: string): Promise<void> {
     const invoke = await getInvoke();
     await invoke('sqlite_index_book_fts', { bookId, title, author });
+    notifyLibrarySearchIndexUpdated();
 }
 
 export async function sqliteIndexBooksFtsBatch(entries: Array<[string, string, string]>): Promise<void> {
     const invoke = await getInvoke();
     await invoke('sqlite_index_books_fts_batch', { entries });
+    notifyLibrarySearchIndexUpdated();
 }
 
 export async function sqliteSaveBookMetadata(bookId: string, metadataJson: string): Promise<void> {

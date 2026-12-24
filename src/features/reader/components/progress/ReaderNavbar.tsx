@@ -1,6 +1,6 @@
 
 import { useCallback, useEffect, useMemo, useState, useRef, memo } from "react";
-import { List, Play, Pause, Square, Headphones, Download, SlidersHorizontal, Disc3, X } from "lucide-react";
+import { List, Play, Pause, Square, Headphones, Download, SlidersHorizontal, BookAudio, X } from "lucide-react";
 import { cn } from "../../../../core/lib/utils";
 import { isAndroid } from "../../../../core/lib/env";
 import { Spinner } from "../../../../ui";
@@ -365,9 +365,9 @@ export const ReaderNavbar = memo(function ReaderNavbar({
                                     onClick={onGenerateAudiobook}
                                     className="flex items-center justify-center w-7 h-7 text-[var(--color-text-secondary)] active:scale-90 transition-colors hover:text-[color:var(--color-accent)]"
                                     title="Save narration as an audiobook (Ogg Opus)"
-                                    aria-label="Generate audiobook"
+                                    aria-label="Save narration as audiobook"
                                 >
-                                    <Disc3 className="w-3 h-3" />
+                                    <BookAudio className="w-3 h-3" />
                                 </button>
                             )}
                             {showNeuralInstall && onOpenNeuralSettings && (

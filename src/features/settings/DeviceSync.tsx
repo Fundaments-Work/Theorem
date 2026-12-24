@@ -169,7 +169,6 @@ const PRESENCE_CHECK_MS = 20_000;
 
 export function DeviceSyncSection() {
     const [identity, setIdentity] = useState<DeviceIdentityInfo | null>(null);
-    const [nodeInfo, setNodeInfo] = useState<{ nodeId: string } | null>(null);
     const [qrData, setQrData] = useState<PairingQrData | null>(null);
     const [pairedDevices, setPairedDevices] = useState<PairedDevice[]>([]);
     const [pairingCode, setPairingCode] = useState("");
@@ -230,8 +229,6 @@ export function DeviceSyncSection() {
                 await ensureResponderSyncReady();
                 if (!cancelled) {
                     setIsIrohRunning(true);
-                    const identity = await getDeviceIdentity();
-                    setNodeInfo({ nodeId: identity.publicKeyHex });
                 }
             } catch (e) {
                 if (!cancelled) {
@@ -355,7 +352,7 @@ export function DeviceSyncSection() {
                 }),
                 listen<{ device_id: string; device_name: string }>("pairing-completed", (event) => {
                     setDeviceSyncStatus("synced", "Device paired!");
-                    setSuccessMessage(`Paired with ${event.payload.device_name || event.payload.device_id}`);
+                    setSuccessMessage(`Paired with ${event.payload.device_name || "device"}`);
                     void getPairedDevices().then(setPairedDevices).catch(() => {});
                 }),
             ];
@@ -412,7 +409,7 @@ export function DeviceSyncSection() {
                 });
                 setPairingCode("");
                 setSuccessMessage(
-                    `Paired with ${device.deviceName || device.deviceId}`,
+                    `Paired with ${device.deviceName || "device"}`,
                 );
                 setDeviceSyncStatus("synced", "Device paired!");
             } catch (e: any) {
@@ -656,9 +653,6 @@ export function DeviceSyncSection() {
                                         )}
                                     />
                                 )}
-                                <p className="text-[11px] text-[color:var(--color-text-muted)] font-mono truncate">
-                                    {identity.deviceId}
-                                </p>
                             </div>
                             <button
                                 onClick={() => (nameDraft === null ? setNameDraft(identity.deviceName || "") : void handleSaveName())}
@@ -680,11 +674,6 @@ export function DeviceSyncSection() {
                                 {isIrohRunning ? (
                                     <>
                                         Receiver active
-                                        {nodeInfo?.nodeId && (
-                                            <span className="ml-1.5 font-mono text-[10px] text-[color:var(--color-accent)]">
-                                                {nodeInfo.nodeId.slice(0, 12)}...
-                                            </span>
-                                        )}
                                     </>
                                 ) : pairedDevices.length > 0 ? (
                                     "Receiver starting..."
@@ -882,7 +871,7 @@ export function DeviceSyncSection() {
                                             <p className="flex items-center gap-2 text-sm text-[color:var(--color-text-primary)]">
                                                 <span className="truncate">
                                                     {device.deviceName ||
-                                                        device.deviceId}
+                                                        "Paired device"}
                                                 </span>
                                                 {peerOnline[device.irohNodeId] !== undefined && (
                                                     <span
@@ -902,15 +891,6 @@ export function DeviceSyncSection() {
                                                 {device.lastSyncAt
                                                     ? `Synced ${new Date(device.lastSyncAt).toLocaleDateString()} ${new Date(device.lastSyncAt).toLocaleTimeString()}`
                                                     : "Never synced"}
-                                                {device.lastIp &&
-                                                    device.lastPort > 0 && (
-                                                        <>
-                                                            {" "}
-                                                            &middot;{" "}
-                                                            {device.lastIp}:
-                                                            {device.lastPort}
-                                                        </>
-                                                    )}
                                             </p>
                                         </div>
                                     </div>

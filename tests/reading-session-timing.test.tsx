@@ -51,4 +51,26 @@ describe("recording visible reading intervals", () => {
         act(() => vi.advanceTimersByTime(30_000));
         expect(useSettingsStore.getState().stats.totalReadingTime).toBe(1);
     });
+    it("pauses while the window is unfocused and resumes on focus", () => {
+        mount();
+        act(() => vi.advanceTimersByTime(30_000));
+        act(() => window.dispatchEvent(new Event("blur")));
+        expect(useSettingsStore.getState().stats.totalReadingTime).toBe(0.5);
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(useSettingsStore.getState().stats.totalReadingTime).toBe(0.5);
+        act(() => window.dispatchEvent(new Event("focus")));
+        act(() => vi.advanceTimersByTime(30_000));
+        act(() => root!.unmount()); root = undefined;
+        expect(useSettingsStore.getState().stats.totalReadingTime).toBe(1);
+    });
+    it("stops crediting time after three idle minutes until activity resumes", () => {
+        mount();
+        act(() => vi.advanceTimersByTime(180_000));
+        expect(useSettingsStore.getState().stats.totalReadingTime).toBe(3);
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(useSettingsStore.getState().stats.totalReadingTime).toBe(3);
+        act(() => document.dispatchEvent(new Event("pointerdown")));
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(useSettingsStore.getState().stats.totalReadingTime).toBe(4);
+    });
 });

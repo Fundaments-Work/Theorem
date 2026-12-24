@@ -160,6 +160,7 @@ pub fn sqlite_clear_all_storage_inner(connection: &Connection) -> rusqlite::Resu
         "DELETE FROM cloud_blob_state",
         "DELETE FROM sync_conflicts",
         "DELETE FROM sync_provision_state",
+        "DELETE FROM cloud_provision_state",
     ] {
         let _ = tx.execute(extra, []);
     }

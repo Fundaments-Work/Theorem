@@ -193,6 +193,34 @@ describe("standalone audiobook catalog & proxy support", () => {
         expect(useLibraryStore.getState().books).toHaveLength(1);
     });
 
+    it("resolves relative companion audiobook manifest hrefs against the manifest URL", async () => {
+        const fetchMock = vi.fn().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    metadata: { duration: 600 },
+                    readingOrder: [
+                        { href: "tracks/01.mp3", type: "audio/mpeg", title: "One", duration: 300 },
+                        { href: "../audio/02.mp3", type: "audio/mpeg", title: "Two", duration: 300 },
+                    ],
+                }),
+                {
+                    status: 200,
+                    headers: { "content-type": "application/audiobook+json" },
+                },
+            ),
+        );
+        vi.stubGlobal("fetch", fetchMock);
+
+        const acquired = librivoxAcq();
+        const track = await OpdsService.fetchAudiobookTrack(acquired, { originUrl: acquired.href });
+        expect(track.parts?.map((part) => part.url)).toEqual([
+            "https://catalog.fundaments.work/opds/tracks/01.mp3",
+            "https://catalog.fundaments.work/audio/02.mp3",
+        ]);
+        expect(track.filePath).toBe("https://catalog.fundaments.work/opds/tracks/01.mp3");
+        expect(track.chapters).toHaveLength(2);
+    });
+
     it("passes media scope parameter to catalog search templates", async () => {
         const fetchMock = vi.fn().mockImplementation(async () =>
             new Response(

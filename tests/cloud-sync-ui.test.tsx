@@ -95,11 +95,13 @@ describe("CloudSyncSection", () => {
                 return {
                     signedIn: true,
                     uid: "u_alice",
-                    email: "alice@example.com",
+                    email: null,
                     keyEpoch: 1,
                     keyUnlocked: true,
                     lastCloudSeq: 4,
-                    lastCloudSyncAt: "2026-12-06T12:00:00Z",
+                    lastCloudSyncAt: new Date(Date.now() - 5 * 60_000)
+                        .toISOString()
+                        .replace(/Z$/, "710606Z"),
                     apiOrigin: "https://api.theorem.fundaments.work",
                 };
             }
@@ -117,8 +119,12 @@ describe("CloudSyncSection", () => {
         render(<CloudSyncSection />);
         await flush();
 
-        expect(document.body.textContent).toContain("alice@example.com");
-        expect(document.body.textContent).toContain("Key unlocked (epoch 1)");
+        expect(document.body.textContent).toContain("Signed in");
+        expect(document.body.textContent).not.toContain("u_alice");
+        expect(document.body.textContent).toContain("Sync active");
+        expect(document.body.textContent).toContain("Last synced 5m ago");
+        expect(document.body.textContent).not.toContain("epoch");
+        expect(document.body.textContent).not.toContain("seq");
 
         const syncBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
             b.textContent?.includes("Sync Now"),
@@ -129,6 +135,45 @@ describe("CloudSyncSection", () => {
         await flush();
 
         expect(h.invoke).toHaveBeenCalledWith("cloud_sync_now");
-        expect(document.body.textContent).toContain("pulled=1 merged=3 pushedSeq=5 cloudSeq=5");
+        expect(document.body.textContent).toContain("Cloud sync complete.");
+        expect(document.body.textContent).not.toContain("pulled=");
+        expect(document.body.textContent).not.toContain("pushedSeq");
+    });
+
+    it("keeps locked sync controls usable at narrow widths", async () => {
+        h.invoke.mockImplementation(async (cmd: string) => {
+            if (cmd === "cloud_auth_status") {
+                return {
+                    signedIn: true,
+                    uid: "u_alice",
+                    email: null,
+                    keyEpoch: 1,
+                    keyUnlocked: false,
+                    lastCloudSeq: 0,
+                    lastCloudSyncAt: null,
+                    apiOrigin: "https://api.theorem.fundaments.work",
+                };
+            }
+            return null;
+        });
+
+        render(<CloudSyncSection />);
+        await flush();
+
+        const passphraseToggle = Array.from(document.body.querySelectorAll("button")).find((button) =>
+            button.textContent?.includes("Passphrase"),
+        );
+        const recoveryToggle = Array.from(document.body.querySelectorAll("button")).find((button) =>
+            button.textContent?.includes("24 words"),
+        );
+        const passphraseInput = document.querySelector<HTMLInputElement>(
+            'input[aria-label="Sync passphrase"]',
+        );
+
+        expect(passphraseToggle?.className).toContain("min-h-10");
+        expect(recoveryToggle?.className).toContain("min-h-10");
+        expect(passphraseInput?.className).toContain("w-full");
+        expect(passphraseInput?.className).toContain("min-w-0");
+        expect(document.body.textContent).not.toContain("u_alice");
     });
 });

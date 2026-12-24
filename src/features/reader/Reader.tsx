@@ -27,6 +27,7 @@ import {
 } from "../../core/store";
 import type {
     Annotation,
+    AudioChapter,
     Book,
     DocLocation,
     DocMetadata,
@@ -66,6 +67,8 @@ import { MediaOverlayBar } from "./audio/MediaOverlayBar";
 import { SpeedReader } from "./components/SpeedReader";
 import { resumeDecision } from "./lib/resume-progress";
 import { immersionSource, immersionUsesTts } from "./lib/immersion-source";
+import { mapAudiobookChaptersToToc } from "./lib/audiobook-sync";
+import { rememberAudiobookResume, shouldResumeAudiobook } from "./lib/audiobook-resume";
 import {
     clampReaderZoomByFlow,
     DEFAULT_PDF_ZOOM,
@@ -226,7 +229,11 @@ const BookReaderPage = memo(function BookReaderPage() {
     useEffect(() => { immersionModeRef.current = immersionMode; }, [immersionMode]);
 
     useEffect(() => {
-        if (!immersionMode) return;
+        if (!immersionMode) {
+            immersionPlayer.stop();
+            setTtsState("idle");
+            return;
+        }
         const data = readerRef.current?.getVisibleTextForTts?.();
         if (data?.text) setTtsData(data);
     }, [immersionMode]);
@@ -278,6 +285,7 @@ const BookReaderPage = memo(function BookReaderPage() {
         [currentBook?.filePath, currentBook?.format],
     );
     const audioTrack = currentBook?.audioTrack?.filePath ? currentBook.audioTrack : undefined;
+    const hasAudioTrack = Boolean(audioTrack);
     // A book's own synced narration replaces generated speech. An audiobook the
     // user attached on purpose still wins over it.
     const [isBookReady, setIsBookReady] = useState(false);
@@ -285,52 +293,82 @@ const BookReaderPage = memo(function BookReaderPage() {
         () => (isBookReady ? readerRef.current?.getMediaOverlay?.() ?? null : null),
         [currentBookId, isBookReady],
     );
-    const bookImmersionSource = immersionSource({ hasAudiobook: !!audioTrack, hasMediaOverlay: !!bookMediaOverlay });
+    const bookImmersionSource = immersionSource({ hasAudiobook: hasAudioTrack, hasMediaOverlay: !!bookMediaOverlay });
     const mediaOverlay = immersionMode && bookImmersionSource === "book-narration" ? bookMediaOverlay : null;
+    const leaveImmersionMode = useCallback(() => {
+        if (currentBookId && bookImmersionSource === "audiobook") {
+            rememberAudiobookResume(currentBookId, false);
+        }
+        setImmersionMode(false);
+    }, [currentBookId, bookImmersionSource]);
     // Exit immersion mode if TTS is disabled while generated speech is the source.
     useEffect(() => {
         if (!ttsEnabled && immersionMode && immersionUsesTts(bookImmersionSource)) {
-            setImmersionMode(false);
+            leaveImmersionMode();
             immersionPlayer.stop();
         }
-    }, [ttsEnabled, immersionMode, bookImmersionSource]);
+    }, [ttsEnabled, immersionMode, bookImmersionSource, leaveImmersionMode]);
     // Pause platform/neural narration while a human-narrated player is active.
+    // Keyed on whether an audiobook exists, not the audioTrack object: playback
+    // progress autosaves replace that object every few seconds.
     useEffect(() => {
-        if (immersionMode && (audioTrack || mediaOverlay)) {
+        if (immersionMode && (hasAudioTrack || mediaOverlay)) {
             immersionPlayer.stop();
         }
-    }, [immersionMode, audioTrack, mediaOverlay]);
+    }, [immersionMode, hasAudioTrack, mediaOverlay]);
 
     const isPdfFormat = currentBook?.format === 'pdf';
     const isAudiobookFormat = currentBook?.format === 'audiobook';
     const audiobookSeekRef = useRef<((sec: number) => void) | null>(null);
     const hasAudiobookBar = Boolean((immersionMode || isAudiobookFormat) && currentBook && audioTrack);
+    const audioTrackChapters = audioTrack?.chapters;
     const effectiveToc = useMemo<TocItem[]>(() => {
-        if (isAudiobookFormat && audioTrack && audioTrack.chapters.length > 0 && toc.length === 0) {
-            return audioTrack.chapters.map((ch) => ({
+        if (isAudiobookFormat && audioTrackChapters && audioTrackChapters.length > 0 && toc.length === 0) {
+            return audioTrackChapters.map((ch) => ({
                 label: ch.title,
                 href: `#audio-sec-${Math.floor(ch.startSec)}`,
             }));
         }
         return toc;
-    }, [isAudiobookFormat, audioTrack, toc]);
+    }, [isAudiobookFormat, audioTrackChapters, toc]);
+    const audiobookTocSync = useMemo(
+        () => mapAudiobookChaptersToToc(audioTrackChapters ?? [], toc),
+        [audioTrackChapters, toc],
+    );
 
     useEffect(() => {
         if (!isAudiobookFormat) return;
         setIsBookReady(true);
-        if (audioTrack) {
+        if (hasAudioTrack) {
             setImmersionMode(true);
         }
-    }, [isAudiobookFormat, audioTrack]);
+    }, [isAudiobookFormat, hasAudioTrack]);
 
     useEffect(() => {
-        if (!currentBookId || !audioTrack) return;
+        if (!currentBookId || !hasAudioTrack) return;
         const ui = useUIStore.getState();
         if (ui.pendingReaderListen) {
             ui.setPendingReaderListen(false);
+            // "Listen to Audiobook" must not be cancelled by the TTS-disabled
+            // guard above; the immersion toggle turns TTS on for audiobooks too.
+            if (!useSettingsStore.getState().settings.tts.enabled) {
+                useSettingsStore.getState().updateTtsSettings({ enabled: true });
+            }
+            rememberAudiobookResume(currentBookId, true);
             setImmersionMode(true);
         }
-    }, [currentBookId, audioTrack]);
+    }, [currentBookId, hasAudioTrack]);
+
+    // Reopen an attached audiobook in immersion mode when that is how the
+    // listener left the book, at the saved audio position.
+    useEffect(() => {
+        if (!currentBookId || isAudiobookFormat || !hasAudioTrack) return;
+        if (!shouldResumeAudiobook(currentBookId)) return;
+        if (!useSettingsStore.getState().settings.tts.enabled) {
+            useSettingsStore.getState().updateTtsSettings({ enabled: true });
+        }
+        setImmersionMode(true);
+    }, [currentBookId, isAudiobookFormat, hasAudioTrack]);
 
     const effectiveReaderSettings = useMemo<ReaderSettingsState>(() => {
         if (isPdfFormat) {
@@ -1167,7 +1205,27 @@ const BookReaderPage = memo(function BookReaderPage() {
             await readerRef.current.goTo(target);
         }
         setActivePanel(null);
-    }, [isPdfFormat]);
+    }, [isAudiobookFormat, isPdfFormat]);
+
+    /** Audiobook chapter changes move the text to the mapped TOC head. */
+    const syncReaderToAudiobookChapter = useCallback((chapter: AudioChapter | null) => {
+        if (!chapter || isAudiobookFormat) return;
+        const target = audiobookTocSync.byChapterId.get(chapter.id);
+        if (!target?.href) return;
+        if (location?.tocItem?.href === target.href) return;
+        void goTo(target.href);
+    }, [audiobookTocSync, goTo, isAudiobookFormat, location?.tocItem?.href]);
+
+    /** Choosing a TOC chapter also seeks an active audiobook to that chapter. */
+    const handleTocNavigate = useCallback((target: string) => {
+        if (!isAudiobookFormat) {
+            const chapter = audiobookTocSync.byHref.get(target);
+            if (chapter && Number.isFinite(chapter.startSec)) {
+                audiobookSeekRef.current?.(Math.max(0, chapter.startSec) + 0.05);
+            }
+        }
+        void goTo(target);
+    }, [audiobookTocSync, goTo, isAudiobookFormat]);
 
     const goToAnnotation = useCallback(async (annotation: Annotation) => {
         if (isPdfFormat) {
@@ -1992,7 +2050,11 @@ const BookReaderPage = memo(function BookReaderPage() {
                         if (!ttsEnabled && immersionUsesTts(bookImmersionSource)) {
                             updateTtsSettings({ enabled: true });
                         }
-                        setImmersionMode(v => !v);
+                        const next = !immersionMode;
+                        if (bookImmersionSource === "audiobook") {
+                            rememberAudiobookResume(currentBookId, next);
+                        }
+                        setImmersionMode(next);
                     } : undefined}
                     speedReadMode={speedReadMode}
                     onToggleSpeedRead={(!isPdfFormat && !isAudiobookFormat && settings.speedReadEnabled) ? () => {
@@ -2143,7 +2205,18 @@ const BookReaderPage = memo(function BookReaderPage() {
                     />
                     {immersionMode && !audioTrack && !mediaOverlay && (
                         <ReaderNavbar
-                            location={null}
+                            location={
+                                pdfTotalPages > 0
+                                    ? {
+                                        cfi: `pdf:${pdfCurrentPage}`,
+                                        percentage: pdfCurrentPage / pdfTotalPages,
+                                        pageInfo: {
+                                            currentPage: pdfCurrentPage,
+                                            totalPages: pdfTotalPages,
+                                        },
+                                    }
+                                    : null
+                            }
                             toc={effectiveToc}
                             sectionFractions={sectionFractions}
                             onSeek={(fraction) => {
@@ -2168,6 +2241,23 @@ const BookReaderPage = memo(function BookReaderPage() {
                                 "fixed bottom-0 left-0 right-0 z-[var(--z-reader-bar)] transition-transform duration-150 ease-out",
                                 shouldShowReaderChrome ? "translate-y-0" : "translate-y-full pointer-events-none",
                             )}
+                        />
+                    )}
+                    {hasAudiobookBar && currentBook && audioTrack && (
+                        <AudiobookBar
+                            key={currentBook.id}
+                            bookId={currentBook.id}
+                            bookTitle={currentBook.title}
+                            bookAuthor={currentBook.author}
+                            audioTrack={audioTrack}
+                            docked
+                            onToggleToc={() => togglePanel('toc')}
+                            seekRef={audiobookSeekRef}
+                            visible={shouldShowReaderChrome}
+                            replacesBookNarration={!!bookMediaOverlay}
+                            onPlayingChange={setIsExternalNarrationPlaying}
+                            onChapterChange={syncReaderToAudiobookChapter}
+                            onClose={leaveImmersionMode}
                         />
                     )}
                 </>
@@ -2206,7 +2296,8 @@ const BookReaderPage = memo(function BookReaderPage() {
                             visible={isAudiobookFormat ? true : shouldShowReaderChrome}
                             replacesBookNarration={!!bookMediaOverlay}
                             onPlayingChange={setIsExternalNarrationPlaying}
-                            onClose={isAudiobookFormat ? undefined : () => setImmersionMode(false)}
+                            onChapterChange={syncReaderToAudiobookChapter}
+                            onClose={isAudiobookFormat ? undefined : leaveImmersionMode}
                         />
                     ) : (
                         <ReaderNavbar
@@ -2260,7 +2351,7 @@ const BookReaderPage = memo(function BookReaderPage() {
                 toc={effectiveToc}
                 visible={activePanel === 'toc'}
                 onClose={() => setActivePanel(null)}
-                onNavigate={goTo}
+                onNavigate={handleTocNavigate}
                 currentHref={isPdfFormat ? activePdfTocHref : location?.tocItem?.href}
                 isPdf={isPdfFormat}
                 pdfHasOutline={pdfHasOutline}

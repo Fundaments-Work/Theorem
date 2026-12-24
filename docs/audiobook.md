@@ -62,6 +62,11 @@ can be added via **Add Ebook + Audiobook** or linked to an already-imported book
 Audiobook** (`OpdsService.fetchAudiobookTrack`). Theorem resolves the manifest `readingOrder` into
 streaming `parts[]` (`AudioTrackPart`) on `BookAudioTrack` without downloading multi-hundred-megabyte
 archives upfront, so companion audiobooks work across desktop, Android, and `read.fundaments.work`.
+Relative `readingOrder` links resolve against the manifest URL before URL-safety checks.
+
+Opening a book through **Listen to Audiobook** or a book whose format is `audiobook` turns TTS on
+when needed so the direct Play action is not cancelled by the TTS-disabled guard; attached audiobooks
+on PDFs show the same bottom player in immersion mode as EPUBs.
 
 ## The Player
 
@@ -76,17 +81,41 @@ reader's TTS row for `src/features/reader/audio/AudiobookBar.tsx`:
   pause, wake lock, and lock-screen notification controls). Other platforms (and web remote HTTPS URLs)
   use `HTMLAudioElement` or `PlaylistAudio` (`src/features/reader/audio/PlaylistAudio.ts`), presenting
   cumulative duration and seeking seamlessly across chapters/parts. No whole-audiobook copy enters
-  the webview, and container duration is replaced by the decoded duration once known.
+  the webview, and container duration is replaced by the decoded duration once known (later parts emit
+  `durationchange` so the control bar updates). A part switch ignores the media element's load-time
+  `pause` event and preserves play intent, so seeking or advancing across parts keeps playing. Outside
+  Tauri, a local path is not sent through `convertFileSrc`; only the desktop/mobile webview uses the
+  asset protocol. Position autosaves replace `audioTrack`, so reader effects key on whether a track is
+  attached instead of restarting audio wiring on every save. Playback starts promptly: HTML audio and
+  playlists preload with `preload="auto"`, native polling runs at 60ms until metadata is ready, Linux
+  starts without waiting for metadata when there is no resume position, and Android receives the
+  resume position at `open` so Play can be sent before `STATE_READY`.
 
-- Scrubber over the actual duration (click, drag, or arrow keys / Home / End
-  when focused), ±15s skip buttons, speed chips (0.75–2×, `aria-pressed`),
-  chapter menu with jump-to-chapter, sleep timer (15/30/45 min, or end of
-  chapter). End-of-chapter stops at the chapter boundary position, so playback
-  speed cannot make it overshoot; the minute timers are wall-clock.
-- Position auto-save throttled to 5s plus pause, end and unmount, persisted
-  into `audioTrack.currentPositionSec` (synced). Nothing is saved before the
-  file has loaded, so closing the player early cannot reset the position to 0.
-  A recording left within 3s of the end starts over on the next open.
+- The docked player is the same single-row footer shell as the immersion reading bar
+  (`ReaderNavbar`): TOC, status icon/visualizer, chapter title plus speed-adjusted time left
+  (`remaining / speed`, e.g. `4:00 left at 2×`), and playback controls. The slim top-edge scrubber
+  matches the reader progress track (click, drag, or arrow keys / Home / End when focused). A
+  `SlidersHorizontal` popover mirrors the immersion voice/speed menu and holds speed chips
+  (0.75–2×, `aria-pressed`), ±15s skip, sleep timer (15/30/45 min, end of chapter, or clear), and
+  mute. End-of-chapter stops at the chapter boundary position, so playback speed cannot make it
+  overshoot; the minute timers are wall-clock.
+- Audio chapters sync to the text at chapter boundaries: chapters match the book TOC by normalized
+  title/number (including Roman numerals and zero padding), then by reading order when both lists
+  have the same length. Advancing/seeking audio moves the reader to that TOC entry; choosing a TOC
+  entry seeks an active audiobook to the mapped chapter. When matches are absent it leaves the text
+  alone rather than guessing.
+- In the immersion reading bar, Save narration uses the recognizable `BookAudio` icon
+  (`aria-label="Save narration as audiobook"`).
+- Position auto-save throttled to 5s plus pause, end, unmount, page hide and
+  visibility hidden, persisted into `audioTrack.currentPositionSec` (synced).
+  Nothing is saved before the file has loaded, so closing the player early
+  cannot reset the position to 0. A recording left within 3s of the end starts
+  over on the next open.
+- Device-local audiobook mode memory (`theorem-audiobook-resume`,
+  `lib/audiobook-resume.ts`): entering immersion on an attached audiobook
+  remembers that book; reopening it later returns directly to the audiobook
+  player at the saved position. Turning immersion off or closing the player
+  clears the preference, so normal reading stays the default when chosen.
 - A file that cannot be played (moved, missing on this device, or a format the
   platform webview cannot decode) shows a message in the bar and disables Play
   rather than leaving a dead button.
@@ -99,7 +128,9 @@ reader's TTS row for `src/features/reader/audio/AudiobookBar.tsx`:
   and closing the player clears its metadata, position and handlers. These web
   controls do not add Android's separate foreground playback service.
 - Platform/neural TTS narration is stopped automatically while the audiobook
-  player is active.
+  player is active. On Android, a TTS stop leaves an active audiobook session
+  and its foreground notification alone, and a failed foreground promotion
+  stops the service instead of crashing the app.
 
 On Linux, `linux_audiobook.rs` converts a canonical local path to a file URI
 and keeps one GStreamer pipeline per open player. The native `playbin` reads

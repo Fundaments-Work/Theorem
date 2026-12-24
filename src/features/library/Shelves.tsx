@@ -16,7 +16,7 @@ import { Button, ConfirmDialog, PageHeader } from "../../ui";
 import { MemoizedBookCard } from "./components/BookCard";
 import { BookInfoModal, AddToShelfModal, RenameBookModal } from "./components/modals/LibraryBookModals";
 import { LIBRARY_LIST_ROW_HEIGHT } from "./row-height";
-import { getFilteredAndSortedBooks } from "./filtering";
+import { getFilteredAndSortedBooks, isRssLibraryBook } from "./filtering";
 import { useDebounce } from "../../core/lib/useDebounce";
 import { twoTierSearchBooks } from "../../core/lib/sqlite-storage";
 import { isTauri } from "../../core/lib/env";
@@ -1215,13 +1215,16 @@ export function ShelvesPage() {
     }, [generalCollections, debouncedSearchQuery, rankedShelves]);
 
     const getActualBookCount = (bookIds: string[]) => {
-        return bookIds.filter((id) => bookLookup.has(id)).length;
+        return bookIds.filter((id) => {
+            const book = bookLookup.get(id);
+            return book !== undefined && !isRssLibraryBook(book);
+        }).length;
     };
 
     const getShelfBooks = (bookIds: string[]): Book[] => {
         return bookIds
             .map((id) => bookLookup.get(id))
-            .filter((book): book is Book => book !== undefined);
+            .filter((book): book is Book => book !== undefined && !isRssLibraryBook(book));
     };
 
     const handleCreateShelf = () => {
