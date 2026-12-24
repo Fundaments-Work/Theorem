@@ -477,10 +477,16 @@ export function AudiobookBar({
 
     const changeSpeed = useCallback((next: number) => {
         setSpeed(next);
-        if (audioRef.current) audioRef.current.playbackRate = next;
-        if (audioRef.current) updateMediaPosition(audioRef.current);
-        saveProgress(audioRef.current?.currentTime ?? 0, next);
-    }, [saveProgress]);
+        const audio = audioRef.current;
+        if (audio) {
+            audio.playbackRate = next;
+            updateMediaPosition(audio);
+        }
+        // Before metadata loads `currentTime` is 0 and says nothing about the
+        // saved position; keep it while recording the new speed.
+        const position = ready && audio ? audio.currentTime : (trackRef.current.currentPositionSec ?? 0);
+        saveProgress(position, next);
+    }, [ready, saveProgress]);
 
     const currentChapterIndex = useMemo(
         () => findAudioChapterIndex(chapters, currentTime),
@@ -506,9 +512,12 @@ export function AudiobookBar({
 
     const close = useCallback(() => {
         const audio = audioRef.current;
-        if (audio) saveProgress(audio.currentTime, audio.playbackRate);
+        if (audio) {
+            const position = ready ? audio.currentTime : (trackRef.current.currentPositionSec ?? 0);
+            saveProgress(position, audio.playbackRate);
+        }
         onClose?.();
-    }, [onClose, saveProgress]);
+    }, [onClose, ready, saveProgress]);
 
     return (
         <div

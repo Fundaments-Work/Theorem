@@ -318,6 +318,17 @@ describe("AudiobookBar", () => {
         expect(host.textContent).not.toContain("8:00 left");
     });
 
+    it("keeps the saved position when the speed changes before the file loads", () => {
+        mount(track({ currentPositionSec: 120, playbackSpeed: 1 }));
+        act(() => { q('button[aria-label="Audiobook settings"]')?.click(); });
+        act(() => { q('button[aria-label="Speed 2x"]')?.click(); });
+        expect(saved().currentPositionSec).toBe(120);
+        expect(saved().playbackSpeed).toBe(2);
+        act(() => audio().load(600));
+        expect(audio().currentTime).toBe(120);
+        expect(audio().playbackRate).toBe(2);
+    });
+
     it("says when it plays instead of the book's own narration", () => {
         mount();
         expect(host.textContent).not.toContain("instead of the book's narration");

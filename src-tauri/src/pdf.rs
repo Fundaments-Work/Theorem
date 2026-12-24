@@ -880,7 +880,7 @@ fn find_closing_paren(s: &str) -> Option<usize> {
     let mut depth = 1;
     let mut escaped = false;
 
-    for (i, c) in s.chars().enumerate() {
+    for (i, c) in s.char_indices() {
         if escaped {
             escaped = false;
             continue;
@@ -980,6 +980,15 @@ mod tests {
     use flate2::write::ZlibEncoder;
     use flate2::Compression;
     use std::io::Write;
+
+    #[test]
+    fn pdf_string_extraction_handles_non_ascii_before_the_closing_paren() {
+        assert_eq!(
+            extract_pdf_string("<< /Title (Café naïve) >>", "/Title").as_deref(),
+            Some("Café naïve")
+        );
+        assert_eq!(find_closing_paren("日本語)rest"), Some("日本語".len()));
+    }
 
     #[test]
     fn xref_stream_with_png_predictor_and_objstm_resolves_exact_page_count() {
