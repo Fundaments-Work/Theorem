@@ -578,7 +578,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
                             mergedBatch[tombKey] = JSON.stringify({
                                 entityType: entityKey.slice(0, sep),
                                 entityId: entityKey.slice(sep + 1),
-                                deletedAt: envelope.sentAtMs || Date.now(),
+                                deletedAt: new Date(Math.min(envelope.sentAtMs || Date.now(), Date.now())).toISOString(),
                             });
                         }
                     }

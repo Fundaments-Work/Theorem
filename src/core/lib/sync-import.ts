@@ -2,6 +2,7 @@ import { normalizeShelfHierarchy } from "./shelf-hierarchy";
 import { BOOK_EDITABLE_FIELDS } from "./book-edit-stamp";
 import { calculateCurrentStreak, calculateLongestStreak } from "./statistics";
 import { isSafeImageUrl, isSafeWebUrl } from "./url-safety";
+import { normalizeTombstone } from "./tombstone-format";
 
 import type {
     Book,
@@ -44,11 +45,12 @@ export function mergeTombstones(
     const key = (t: DeletionTombstone) => `${t.entityType}::${t.entityId}`;
     const byKey = new Map<string, DeletionTombstone>();
 
-    for (const t of existing) {
+    for (const t of existing.map(normalizeTombstone)) {
         byKey.set(key(t), t);
     }
 
-    for (const t of incoming) {
+    // Live entries come here unvalidated.
+    for (const t of incoming.map(normalizeTombstone)) {
         const k = key(t);
         const prev = byKey.get(k);
         if (!prev || toEpoch(t.deletedAt) < toEpoch(prev.deletedAt)) {
