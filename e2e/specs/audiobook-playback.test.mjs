@@ -19,8 +19,10 @@ async function attachAudiobook(bookTitle, file) {
     await app.session.pointer([{ type: "move", ...point }, { type: "down", button: 2 }, { type: "up", button: 2 }]);
     await app.click({ role: "menuitem", name: "More…" });
     app.queueDialog("open", file);
-    await app.click({ role: "menuitem", name: "Attach Audiobook..." });
+    await app.click({ role: "menuitem", name: "Attach Audiobook File..." });
     await app.waitForText("Audiobook attached");
+    // Let the bottom-right confirmation toast clear so it cannot cover the player controls.
+    await app.waitGone({ text: /Audiobook attached/ });
 }
 
 before(async () => {
@@ -44,12 +46,13 @@ test("an attached MP3 plays, seeks and resumes in the reader", async () => {
     await app.click({ role: "button", name: "Speed 1.25x" });
     await app.click({ role: "button", name: "Forward 15 seconds" });
     await app.waitFor(async () => Number(await app.session.execute("return arguments[0].getAttribute('aria-valuenow')", await app.find(position))) >= 14, { what: "audiobook to seek forward" });
+    await app.waitGone({ role: "button", name: "Speed 1.25x" });
     await app.click({ role: "button", name: "Pause" });
     await app.find({ role: "button", name: "Play" });
     await backToLibrary(app);
     await openBook(app, title);
     await app.revealReaderChrome();
-    await app.click({ role: "button", name: "Immersion Reading" });
+    await app.find({ role: "button", name: "Exit Immersion Reading" });
     await app.waitFor(async () => Number(await app.session.execute("return arguments[0].getAttribute('aria-valuenow')", await app.find(position))) >= 14, { what: "saved audiobook position" });
     await backToLibrary(app);
 });
