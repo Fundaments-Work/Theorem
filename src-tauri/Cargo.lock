@@ -8200,7 +8200,7 @@ dependencies = [
 
 [[package]]
 name = "theorem"
-version = "1.6.3"
+version = "1.6.4"
 dependencies = [
  "audiopus",
  "audiopus_sys",
@@ -8287,7 +8287,7 @@ dependencies = [
 
 [[package]]
 name = "theorem-core"
-version = "1.6.3"
+version = "1.6.4"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -8304,7 +8304,7 @@ dependencies = [
 
 [[package]]
 name = "theorem-sync-core"
-version = "1.6.3"
+version = "1.6.4"
 dependencies = [
  "argon2",
  "base64 0.23.1",

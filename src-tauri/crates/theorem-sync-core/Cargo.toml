@@ -1,6 +1,6 @@
 [package]
 name = "theorem-sync-core"
-version = "1.6.3"
+version = "1.6.4"
 edition = "2021"
 description = "Theorem sync core library — device identity, QR pairing, E2EE, and sync protocol types"
 

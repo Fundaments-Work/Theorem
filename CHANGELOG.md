@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-24 (Pre-release)
+
 ### Fixed
 
 - **Audiobook playback & companion streams (#238)** — Keep direct attached-audiobook listening from being cancelled by the TTS-disabled guard, resolve relative Readium companion manifest links, preserve play intent and update duration across multi-part playlist switches, guard non-Tauri local paths from `convertFileSrc`, stop re-running reader audio stop wiring on every progress autosave, show the player for attached audiobooks on PDFs, and harden Android audiobook playback service foreground/session handling.
