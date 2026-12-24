@@ -1811,7 +1811,7 @@ pub async fn cloud_start_event_stream(app: tauri::AppHandle) -> Result<(), AppEr
                     break;
                 }
                 Err(_) => {
-                    let jitter = u64::try_from(now_ms().unsigned_abs() % 500).unwrap_or(0);
+                    let jitter = now_ms().unsigned_abs() % 500;
                     tokio::select! {
                         _ = rx.changed() => break,
                         _ = tokio::time::sleep(Duration::from_millis(backoff_ms + jitter)) => {}
@@ -1882,7 +1882,7 @@ pub async fn cloud_start_event_stream(app: tauri::AppHandle) -> Result<(), AppEr
             if *rx.borrow() {
                 break;
             }
-            let jitter = u64::try_from(now_ms().unsigned_abs() % 500).unwrap_or(0);
+            let jitter = now_ms().unsigned_abs() % 500;
             tokio::select! {
                 _ = rx.changed() => break,
                 _ = tokio::time::sleep(Duration::from_millis(backoff_ms + jitter)) => {}
