@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Readable update notes (#239)** — The update card in Settings → Help lists a few short, formatted notes instead of the raw Markdown of the whole release with its download table.
+- **Signing in to an existing Cloud Sync account (#240)** — Desktop and Android ask the server whether the account already has a sync key, so signing in offers to unlock it with the existing passphrase or backup words (or to reset it) instead of setting up a new key and failing with "already initialized". Signing in again no longer forgets the key epoch, a passphrase with leading or trailing spaces unlocks, Cloud Sync errors show their friendly text, and after a reset on another device the apps and the browser reader sync everything again.
+- **Sync progress and cancel (#241)** — Cloud and Device Sync show the current step and real counts. Cancel stops the round at once, including the devices queued after it. A device that answers but never syncs, or an unreachable cloud, ends with an error instead of syncing forever. Changes downloaded by "Sync Now" in the Cloud Sync settings appear right away, also when the upload after them fails.
 - **Android CI and CodeQL builds** — Route Gradle's Maven Central repositories through Google's official mirror with repository retries in CodeQL and release Android builds, avoiding intermittent Maven Central HTTP 429 failures on shared GitHub runners.
 
 ## [1.6.4] - 2026-12-24 (Pre-release)

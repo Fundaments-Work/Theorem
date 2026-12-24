@@ -26,17 +26,24 @@ use crate::database::{
     sqlite_get_book_metadata_inner, sqlite_merge_sync_entries_with_dir,
     sqlite_register_materialized_book_inner, sqlite_save_book_metadata_inner, DataStore,
 };
-use crate::error::{AppError, ErrorKind};
+use crate::error::{AppError, ErrorKind, StructuredAppError};
 
 pub const DEFAULT_CLOUD_API_ORIGIN: &str = "https://sync.fundaments.work";
 pub const DEFAULT_CLOUD_PORTAL_ORIGIN: &str = "https://cloud.fundaments.work";
 const EXTERNAL_OBJECT_THRESHOLD_BYTES: usize = 16 * 1024;
 const CLOUD_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const OBJECT_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+/// Settings waits for this answer before it offers to set up or unlock sync.
+const ACCOUNT_PROFILE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Book uploads that may fail in a row on the network before the round gives
+/// up on the rest: each can take `OBJECT_TRANSFER_TIMEOUT` to fail.
+const MAX_CONSECUTIVE_BLOB_NETWORK_FAILURES: usize = 2;
 const MAX_DELTA_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SEQ_CONFLICT_RETRIES: usize = 2;
 
 static CLOUD_SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Wakes the rounds running now; with none running, a cancel has no effect.
+static CLOUD_SYNC_CANCEL: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static CLOUD_AUTH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static CLOUD_EVENT_STREAM_CANCEL: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>> =
     std::sync::Mutex::new(None);
@@ -74,7 +81,7 @@ pub struct CloudStatus {
     pub api_origin: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSyncReport {
     pub pulled_deltas: usize,
@@ -85,11 +92,58 @@ pub struct CloudSyncReport {
     pub pulled_entries: HashMap<String, String>,
 }
 
+/// How a round started by the app ended. Entries it pulled are already in
+/// SQLite and will not be pulled again, so they reach the webview even when the
+/// round was cancelled or failed afterwards.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncOutcome {
+    #[serde(flatten)]
+    pub report: CloudSyncReport,
+    pub cancelled: bool,
+    pub failure: Option<StructuredAppError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudSyncPhase {
+    Connecting,
+    Pulling,
+    UploadingBooks,
+    Pushing,
+}
+
+/// Payload of `cloud-sync-progress`. `total` is 0 when a phase has no count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncProgress {
+    pub phase: CloudSyncPhase,
+    pub done: usize,
+    pub total: usize,
+}
+
+type ProgressSink<'a> = &'a (dyn Fn(CloudSyncProgress) + Send + Sync);
+
+fn report_phase(progress: ProgressSink<'_>, phase: CloudSyncPhase) {
+    progress(CloudSyncProgress {
+        phase,
+        done: 0,
+        total: 0,
+    });
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeySetupResult {
     pub key_epoch: u32,
     pub recovery_words: String,
+}
+
+/// The part of `GET /v1/me` this client reads.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountProfile {
+    key_epoch: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,7 +310,16 @@ fn map_http_error(status: reqwest::StatusCode, body: &[u8]) -> AppError {
         (400 | 428, _) => ErrorKind::InvalidInput,
         _ => ErrorKind::Network,
     };
-    AppError::new(kind, format!("{title} (HTTP {})", status.as_u16()))
+    let message = match code {
+        "key_epoch_mismatch" => {
+            "Your sync key changed on another device. Unlock it again to keep syncing.".to_string()
+        }
+        "seq_conflict" => {
+            "Another device was syncing at the same time. Try again in a moment.".to_string()
+        }
+        _ => format!("{title} (HTTP {})", status.as_u16()),
+    };
+    AppError::new(kind, message)
 }
 
 fn store_cloud_state(
@@ -289,6 +352,27 @@ fn store_cloud_state(
         ],
     )?;
     Ok(())
+}
+
+/// Forgets what this device recorded about the cloud's contents.
+fn forget_cloud_contents(conn: &Connection) -> rusqlite::Result<()> {
+    clear_cloud_provision_hashes_inner(conn)?;
+    conn.execute("DELETE FROM cloud_deleted_markers", [])?;
+    conn.execute("DELETE FROM cloud_blob_state", [])?;
+    Ok(())
+}
+
+/// Records a key epoch that another device set. Resetting the key clears the
+/// cloud backup, so this device starts again from the first delta and offers
+/// everything it has.
+fn adopt_key_epoch(
+    conn: &Connection,
+    uid: &str,
+    api_origin: &str,
+    key_epoch: u32,
+) -> rusqlite::Result<()> {
+    forget_cloud_contents(conn)?;
+    store_cloud_state(conn, uid, None, api_origin, key_epoch, 0, None)
 }
 
 type CloudStateRow = (String, Option<String>, String, u32, u64, Option<String>);
@@ -389,9 +473,9 @@ async fn poll_device_login_with_client(
         .map_err(|e| AppError::network(format!("invalid device token response: {e}")))?;
 
     // Guard against silently switching accounts across an existing local cloud root.
-    let existing_uid = store.with_connection(load_cloud_state)?.map(|s| s.0);
-    if let Some(prev) = existing_uid {
-        if prev != tok.uid {
+    let existing = store.with_connection(load_cloud_state)?;
+    if let Some((prev, ..)) = &existing {
+        if *prev != tok.uid {
             return Err(AppError::new(
                 ErrorKind::Conflict,
                 "signed into a different Theorem account; sign out or clear cloud state before switching accounts",
@@ -407,8 +491,19 @@ async fn poll_device_login_with_client(
         expires_at_ms: now_ms() + i64::try_from(tok.expires_in * 1000).unwrap_or(3_600_000),
     };
     cloud_keystore::save_credentials(data_dir, &creds)?;
-    store
-        .with_connection(|conn| store_cloud_state(conn, &tok.uid, None, api_origin, 0, 0, None))?;
+    // Signing in again to the same account keeps its key epoch and position.
+    let (key_epoch, last_cloud_seq) = existing.map_or((0, 0), |s| (s.3, s.4));
+    store.with_connection(|conn| {
+        store_cloud_state(
+            conn,
+            &tok.uid,
+            None,
+            api_origin,
+            key_epoch,
+            last_cloud_seq,
+            None,
+        )
+    })?;
     Ok(Some(creds))
 }
 
@@ -452,6 +547,85 @@ async fn ensure_valid_creds_with_client(
     };
     cloud_keystore::save_credentials(data_dir, &updated)?;
     Ok(updated)
+}
+
+/// The key epoch the server has for this account; 0 when sync was never set up.
+async fn fetch_server_key_epoch(
+    api_origin: &str,
+    creds: &CloudCredentials,
+    client: &reqwest::Client,
+) -> Result<u32, AppError> {
+    let resp = client
+        .get(format!("{api_origin}/v1/me"))
+        .bearer_auth(&creds.access_token)
+        .timeout(ACCOUNT_PROFILE_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| AppError::network(format!("fetch account failed: {e}")))?;
+    let status = resp.status();
+    let bytes = crate::http::read_response_bytes_bounded(resp, 64 * 1024)
+        .await
+        .map_err(AppError::network)?;
+    if !status.is_success() {
+        return Err(map_http_error(status, &bytes));
+    }
+    let profile: AccountProfile = serde_json::from_slice(&bytes)
+        .map_err(|e| AppError::network(format!("invalid account response: {e}")))?;
+    Ok(profile.key_epoch.unwrap_or(0))
+}
+
+/// Brings the recorded key epoch in line with the server's, so an account set
+/// up on another device is offered as locked and not as new.
+fn apply_server_key_epoch(
+    data_dir: &Path,
+    store: &DataStore,
+    api_origin: &str,
+    uid: &str,
+    server_epoch: u32,
+) -> Result<(), AppError> {
+    let local_epoch = store.with_connection(load_cloud_state)?.map_or(0, |s| s.3);
+    if server_epoch == local_epoch {
+        return Ok(());
+    }
+    if cloud_keystore::load_dek(data_dir)?.is_some() {
+        // The held key is only outdated when the server moved past its epoch.
+        // Epoch 0 next to a key was left by sign-ins before 1.6.5; the next
+        // round records the right one.
+        if local_epoch == 0 || server_epoch < local_epoch {
+            return Ok(());
+        }
+        cloud_keystore::clear_dek(data_dir);
+    }
+    store.with_connection(|conn| adopt_key_epoch(conn, uid, api_origin, server_epoch))
+}
+
+/// [`cloud_status_in`] after asking the server for the key epoch. Offline, or
+/// while a round runs (which checks the epoch itself), it is the local status.
+pub async fn refreshed_cloud_status_in(
+    data_dir: &Path,
+    store: &DataStore,
+    api_origin: &str,
+) -> Result<CloudStatus, AppError> {
+    let local = cloud_status_in(data_dir, store)?;
+    if !local.signed_in {
+        return Ok(local);
+    }
+    let client = crate::http::client().map_err(AppError::network)?;
+    let fetched = async {
+        let creds = ensure_valid_creds_with_client(data_dir, api_origin, client).await?;
+        let epoch = fetch_server_key_epoch(api_origin, &creds, client).await?;
+        Ok::<_, AppError>((creds.uid, epoch))
+    }
+    .await;
+    match fetched {
+        Ok((uid, server_epoch)) => {
+            if let Ok(_guard) = CLOUD_SYNC_LOCK.try_lock() {
+                apply_server_key_epoch(data_dir, store, api_origin, &uid, server_epoch)?;
+            }
+        }
+        Err(e) => log::debug!("[cloud-sync] account status is local only: {e}"),
+    }
+    cloud_status_in(data_dir, store)
 }
 
 pub fn cloud_status_in(data_dir: &Path, store: &DataStore) -> Result<CloudStatus, AppError> {
@@ -500,10 +674,7 @@ pub fn logout_in(data_dir: &Path, store: &DataStore) -> Result<(), AppError> {
     cloud_keystore::clear_all_secrets(data_dir);
     store.with_connection(|conn| {
         conn.execute("DELETE FROM cloud_sync_state", [])?;
-        clear_cloud_provision_hashes_inner(conn)?;
-        conn.execute("DELETE FROM cloud_deleted_markers", [])?;
-        conn.execute("DELETE FROM cloud_blob_state", [])?;
-        Ok(())
+        forget_cloud_contents(conn)
     })
 }
 
@@ -575,29 +746,11 @@ async fn setup_sync_key_with_client(
         ));
     }
     let creds = ensure_valid_creds_with_client(data_dir, api_origin, client).await?;
-    let mut current_epoch = store
-        .with_connection(load_cloud_state)?
-        .map(|s| s.3)
-        .unwrap_or(0);
-    if reset_existing && current_epoch == 0 {
-        if let Ok(me_resp) = client
-            .get(format!("{api_origin}/v1/me"))
-            .bearer_auth(&creds.access_token)
-            .timeout(CLOUD_REQUEST_TIMEOUT)
-            .send()
-            .await
-        {
-            if me_resp.status().is_success() {
-                if let Ok(me) = me_resp.json::<serde_json::Value>().await {
-                    if let Some(server_epoch) = me.get("keyEpoch").and_then(|v| v.as_u64()) {
-                        current_epoch = server_epoch as u32;
-                    }
-                }
-            }
-        }
-    }
     let target_epoch = if reset_existing {
-        current_epoch.saturating_add(1).max(1)
+        // The epoch recorded here may be older than another device's reset.
+        fetch_server_key_epoch(api_origin, &creds, client)
+            .await?
+            .saturating_add(1)
     } else {
         1
     };
@@ -649,6 +802,17 @@ async fn setup_sync_key_with_client(
     let bytes = crate::http::read_response_bytes_bounded(resp, 64 * 1024)
         .await
         .map_err(AppError::network)?;
+    if !reset_existing && status == reqwest::StatusCode::CONFLICT {
+        // Set up on another device since this one last looked.
+        match fetch_server_key_epoch(api_origin, &creds, client).await {
+            Ok(epoch) => apply_server_key_epoch(data_dir, store, api_origin, &creds.uid, epoch)?,
+            Err(e) => log::warn!("[cloud-sync] could not read the existing key epoch: {e}"),
+        }
+        return Err(AppError::new(
+            ErrorKind::Conflict,
+            "Sync is already set up for this account. Unlock it with your passphrase or 24 backup words, or reset the cloud backup.",
+        ));
+    }
     if !status.is_success() {
         return Err(map_http_error(status, &bytes));
     }
@@ -658,9 +822,7 @@ async fn setup_sync_key_with_client(
     cloud_keystore::save_dek(data_dir, &dek)?;
     store.with_connection(|conn| {
         if reset_existing {
-            clear_cloud_provision_hashes_inner(conn)?;
-            conn.execute("DELETE FROM cloud_deleted_markers", [])?;
-            conn.execute("DELETE FROM cloud_blob_state", [])?;
+            forget_cloud_contents(conn)?;
         }
         store_cloud_state(
             conn,
@@ -697,15 +859,11 @@ pub async fn unlock_sync_key_in(
     .await
 }
 
-async fn unlock_sync_key_with_client(
-    data_dir: &Path,
-    store: &DataStore,
+async fn fetch_sync_key_envelope(
     api_origin: &str,
-    passphrase: Option<&str>,
-    recovery_words: Option<&str>,
+    creds: &CloudCredentials,
     client: &reqwest::Client,
-) -> Result<u32, AppError> {
-    let creds = ensure_valid_creds_with_client(data_dir, api_origin, client).await?;
+) -> Result<SyncKeyEnvelope, AppError> {
     let resp = client
         .get(format!("{api_origin}/v1/sync/key"))
         .bearer_auth(&creds.access_token)
@@ -720,8 +878,29 @@ async fn unlock_sync_key_with_client(
     if !status.is_success() {
         return Err(map_http_error(status, &bytes));
     }
-    let env: SyncKeyEnvelope = serde_json::from_slice(&bytes)
-        .map_err(|e| AppError::network(format!("invalid sync key envelope: {e}")))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| AppError::network(format!("invalid sync key envelope: {e}")))
+}
+
+/// Whether `dek` is the account's current sync key.
+fn key_opens_envelope(dek: &[u8; 32], uid: &str, env: &SyncKeyEnvelope) -> Result<bool, AppError> {
+    let subkeys = cloud_crypto::derive_subkeys(dek)
+        .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+    let tag = cloud_crypto::compute_key_check_tag(&subkeys.key_check_key, uid, env.key_epoch)
+        .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+    Ok(tag == env.key_check_tag_hex)
+}
+
+async fn unlock_sync_key_with_client(
+    data_dir: &Path,
+    store: &DataStore,
+    api_origin: &str,
+    passphrase: Option<&str>,
+    recovery_words: Option<&str>,
+    client: &reqwest::Client,
+) -> Result<u32, AppError> {
+    let creds = ensure_valid_creds_with_client(data_dir, api_origin, client).await?;
+    let env = fetch_sync_key_envelope(api_origin, &creds, client).await?;
 
     let dek: Zeroizing<[u8; 32]> = if let Some(words) = recovery_words {
         cloud_crypto::recovery_words_to_dek(words)
@@ -741,12 +920,7 @@ async fn unlock_sync_key_with_client(
         ));
     };
 
-    let subkeys = cloud_crypto::derive_subkeys(&dek)
-        .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-    let computed_tag =
-        cloud_crypto::compute_key_check_tag(&subkeys.key_check_key, &creds.uid, env.key_epoch)
-            .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-    if computed_tag != env.key_check_tag_hex {
+    if !key_opens_envelope(&dek, &creds.uid, &env)? {
         return Err(AppError::new(
             ErrorKind::Crypto,
             "sync key verification tag mismatch (wrong key or passphrase)",
@@ -755,7 +929,10 @@ async fn unlock_sync_key_with_client(
 
     cloud_keystore::save_dek(data_dir, &dek)?;
     store.with_connection(|conn| {
-        let last_seq = load_cloud_state(conn)?.map(|s| s.4).unwrap_or(0);
+        let (epoch, last_seq) = load_cloud_state(conn)?.map_or((0, 0), |s| (s.3, s.4));
+        if epoch != env.key_epoch {
+            return adopt_key_epoch(conn, &creds.uid, api_origin, env.key_epoch);
+        }
         store_cloud_state(
             conn,
             &creds.uid,
@@ -808,6 +985,64 @@ async fn run_cloud_sync_round_with_clients(
     api_client: &reqwest::Client,
     r2_client: &reqwest::Client,
 ) -> Result<CloudSyncReport, AppError> {
+    let mut report = CloudSyncReport::default();
+    cloud_sync_round(
+        data_dir,
+        store,
+        api_origin,
+        api_client,
+        r2_client,
+        &|_| {},
+        &mut report,
+    )
+    .await?;
+    Ok(report)
+}
+
+/// Runs a round until it ends or `cancel` is notified. A cancelled round stops
+/// at its next network wait: each SQLite step has either happened or not.
+async fn run_cancellable_round(
+    data_dir: &Path,
+    store: &DataStore,
+    api_origin: &str,
+    api_client: &reqwest::Client,
+    r2_client: &reqwest::Client,
+    progress: ProgressSink<'_>,
+    cancel: &tokio::sync::Notify,
+) -> Result<CloudSyncOutcome, AppError> {
+    let mut report = CloudSyncReport::default();
+    let ended = tokio::select! {
+        biased;
+        () = cancel.notified() => None,
+        res = cloud_sync_round(
+            data_dir, store, api_origin, api_client, r2_client, progress, &mut report,
+        ) => Some(res),
+    };
+    let cancelled = ended.is_none();
+    let failure = match ended {
+        Some(Err(e)) if report.pulled_entries.is_empty() => return Err(e),
+        Some(Err(e)) => Some(e.into()),
+        Some(Ok(())) | None => None,
+    };
+    Ok(CloudSyncOutcome {
+        report,
+        cancelled,
+        failure,
+    })
+}
+
+/// One round: pull and merge, upload missing book files, push local changes.
+/// `report` is filled in as it goes, so it is right wherever the round stops.
+async fn cloud_sync_round(
+    data_dir: &Path,
+    store: &DataStore,
+    api_origin: &str,
+    api_client: &reqwest::Client,
+    r2_client: &reqwest::Client,
+    progress: ProgressSink<'_>,
+    report: &mut CloudSyncReport,
+) -> Result<(), AppError> {
+    report_phase(progress, CloudSyncPhase::Connecting);
     let _sync_guard = CLOUD_SYNC_LOCK.lock().await;
     let creds = ensure_valid_creds_with_client(data_dir, api_origin, api_client).await?;
     let dek = cloud_keystore::load_dek(data_dir)?.ok_or_else(|| {
@@ -825,10 +1060,7 @@ async fn run_cloud_sync_round_with_clients(
         _ => (0, 0),
     };
 
-    let mut total_pulled_deltas = 0usize;
-    let mut total_merged_entries = 0usize;
-    let mut all_pulled_entries: HashMap<String, String> = HashMap::new();
-    let mut pushed_seq = None;
+    report.last_cloud_seq = last_cloud_seq;
 
     for attempt in 0..=MAX_SEQ_CONFLICT_RETRIES {
         // 1. Paginate unseen deltas since `last_cloud_seq`.
@@ -860,18 +1092,20 @@ async fn run_cloud_sync_round_with_clients(
             key_epoch = pull.key_epoch.max(1);
             latest_server_seq = pull.latest_seq;
 
-            if local_key_epoch > 0 && pull.key_epoch > local_key_epoch {
+            // Without a recorded epoch (sign-ins before 1.6.5 lost it) only the
+            // server's envelope tells whether the held key is still the current one.
+            let key_outdated = if local_key_epoch > 0 {
+                pull.key_epoch > local_key_epoch
+            } else {
+                pull.key_epoch > 0 && {
+                    let env = fetch_sync_key_envelope(api_origin, &creds, api_client).await?;
+                    !key_opens_envelope(&dek, &creds.uid, &env)?
+                }
+            };
+            if key_outdated {
                 cloud_keystore::clear_dek(data_dir);
                 let _ = store.with_connection(|conn| {
-                    store_cloud_state(
-                        conn,
-                        &creds.uid,
-                        None,
-                        api_origin,
-                        pull.key_epoch,
-                        pull.latest_seq,
-                        None,
-                    )
+                    adopt_key_epoch(conn, &creds.uid, api_origin, pull.key_epoch)
                 });
                 return Err(AppError::new(
                     ErrorKind::Conflict,
@@ -880,7 +1114,13 @@ async fn run_cloud_sync_round_with_clients(
             }
             local_key_epoch = key_epoch;
 
+            let expected_deltas = report.pulled_deltas + pull.deltas.len();
             for delta in &pull.deltas {
+                progress(CloudSyncProgress {
+                    phase: CloudSyncPhase::Pulling,
+                    done: report.pulled_deltas + 1,
+                    total: expected_deltas,
+                });
                 let dl_resp = r2_client
                     .get(&delta.download_url)
                     .timeout(OBJECT_TRANSFER_TIMEOUT)
@@ -975,7 +1215,7 @@ async fn run_cloud_sync_round_with_clients(
                         }
                     }
                 }
-                total_pulled_deltas += 1;
+                report.pulled_deltas += 1;
             }
 
             pulled_markers.extend(pull.deleted_markers);
@@ -1004,16 +1244,16 @@ async fn run_cloud_sync_round_with_clients(
         }
 
         if !merged_batch.is_empty() {
-            total_merged_entries += merged_batch.len();
-            for (k, v) in &merged_batch {
-                all_pulled_entries.insert(k.clone(), v.clone());
-            }
+            let pulled = merged_batch.clone();
             store.with_connection(|conn| {
                 sqlite_merge_sync_entries_with_dir(conn, merged_batch, Some(data_dir))?;
                 Ok(())
             })?;
+            report.merged_entries += pulled.len();
+            report.pulled_entries.extend(pulled);
         }
         last_cloud_seq = latest_server_seq;
+        report.last_cloud_seq = last_cloud_seq;
         // Persist pulled seq & key_epoch immediately so a later push error doesn't lose pull progress.
         let _ = store.with_connection(|conn| {
             store_cloud_state(
@@ -1030,7 +1270,8 @@ async fn run_cloud_sync_round_with_clients(
         // 2. Upload any local cached book blobs not yet marked 'ready' so their
         // `blobHash` is included in the metadata diff below.
         if attempt == 0 {
-            upload_missing_book_blobs(data_dir, store, api_origin, api_client, r2_client).await;
+            upload_missing_book_blobs(data_dir, store, api_origin, api_client, r2_client, progress)
+                .await;
         }
 
         // 3. Collect local SQLite diff + deduplicated tombstones and push if anything changed.
@@ -1083,6 +1324,7 @@ async fn run_cloud_sync_round_with_clients(
         if changed.is_empty() && deleted_markers.is_empty() {
             break;
         }
+        report_phase(progress, CloudSyncPhase::Pushing);
 
         let mut inline_entries = HashMap::new();
         let mut external_objects = HashMap::new();
@@ -1239,7 +1481,8 @@ async fn run_cloud_sync_round_with_clients(
         let commit: PushCommitResponse = serde_json::from_slice(&commit_bytes)
             .map_err(|e| AppError::network(format!("invalid push commit response: {e}")))?;
         last_cloud_seq = commit.seq;
-        pushed_seq = Some(commit.seq);
+        report.pushed_seq = Some(commit.seq);
+        report.last_cloud_seq = commit.seq;
 
         store.with_connection(|conn| {
             save_cloud_provision_hashes_inner(conn, &marker_updates)?;
@@ -1270,14 +1513,7 @@ async fn run_cloud_sync_round_with_clients(
             Some(&now_iso),
         )
     })?;
-
-    Ok(CloudSyncReport {
-        pulled_deltas: total_pulled_deltas,
-        merged_entries: total_merged_entries,
-        pushed_seq,
-        last_cloud_seq,
-        pulled_entries: all_pulled_entries,
-    })
+    Ok(())
 }
 
 async fn upload_missing_book_blobs(
@@ -1286,6 +1522,7 @@ async fn upload_missing_book_blobs(
     api_origin: &str,
     api_client: &reqwest::Client,
     r2_client: &reqwest::Client,
+    progress: ProgressSink<'_>,
 ) {
     let pending: Vec<(String, String)> = match store.with_connection(|conn| {
         let mut stmt = conn.prepare(
@@ -1310,6 +1547,7 @@ async fn upload_missing_book_blobs(
         }
     };
 
+    let mut uploads = Vec::new();
     for (book_id, meta_json) in pending {
         let meta: serde_json::Value = match serde_json::from_str(&meta_json) {
             Ok(v) => v,
@@ -1340,13 +1578,24 @@ async fn upload_missing_book_blobs(
                 continue;
             }
         }
+        uploads.push((book_id, meta_json, file_path));
+    }
 
+    let total = uploads.len();
+    let mut network_failures = 0;
+    for (index, (book_id, meta_json, file_path)) in uploads.into_iter().enumerate() {
+        progress(CloudSyncProgress {
+            phase: CloudSyncPhase::UploadingBooks,
+            done: index + 1,
+            total,
+        });
         match upload_book_blob_with_clients(
             data_dir, store, api_origin, &book_id, &file_path, api_client, r2_client,
         )
         .await
         {
             Ok(()) => {
+                network_failures = 0;
                 let _ = store.with_connection(|conn| {
                     let blob_hash: Option<String> = conn
                         .query_row(
@@ -1375,6 +1624,19 @@ async fn upload_missing_book_blobs(
             }
             Err(e) => {
                 log::warn!("[cloud-sync] blob upload failed for {book_id}: {e}");
+                network_failures = if e.kind() == ErrorKind::Network {
+                    network_failures + 1
+                } else {
+                    0
+                };
+                let refused = matches!(
+                    e.kind(),
+                    ErrorKind::Unauthorized | ErrorKind::Forbidden | ErrorKind::RateLimited
+                );
+                if refused || network_failures >= MAX_CONSECUTIVE_BLOB_NETWORK_FAILURES {
+                    log::warn!("[cloud-sync] leaving the remaining book uploads to the next round");
+                    break;
+                }
             }
         }
     }
@@ -1651,32 +1913,39 @@ fn app_store(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, DataStore), 
     Ok((dir, store))
 }
 
+/// With `refresh`, the key epoch is checked with the server first.
 #[tauri::command]
-pub async fn cloud_auth_status(app: tauri::AppHandle) -> Result<CloudStatus, AppError> {
+pub async fn cloud_auth_status(
+    app: tauri::AppHandle,
+    refresh: Option<bool>,
+) -> Result<CloudStatus, StructuredAppError> {
     let (dir, store) = app_store(&app)?;
-    cloud_status_in(&dir, &store)
+    if refresh.unwrap_or(false) {
+        return Ok(refreshed_cloud_status_in(&dir, &store, &resolve_api_origin()).await?);
+    }
+    Ok(cloud_status_in(&dir, &store)?)
 }
 
 #[tauri::command]
 pub async fn cloud_auth_start_device_login(
     device_name: String,
     platform: String,
-) -> Result<DeviceLoginStart, AppError> {
-    start_device_login(&resolve_api_origin(), &device_name, &platform).await
+) -> Result<DeviceLoginStart, StructuredAppError> {
+    Ok(start_device_login(&resolve_api_origin(), &device_name, &platform).await?)
 }
 
 #[tauri::command]
 pub async fn cloud_auth_poll_device_login(
     app: tauri::AppHandle,
     device_code: String,
-) -> Result<bool, AppError> {
+) -> Result<bool, StructuredAppError> {
     let (dir, store) = app_store(&app)?;
     let res = poll_device_login(&dir, &store, &resolve_api_origin(), &device_code).await?;
     Ok(res.is_some())
 }
 
 #[tauri::command]
-pub async fn cloud_auth_logout(app: tauri::AppHandle) -> Result<(), AppError> {
+pub async fn cloud_auth_logout(app: tauri::AppHandle) -> Result<(), StructuredAppError> {
     let (dir, store) = app_store(&app)?;
     if let Ok(Some(creds)) = cloud_keystore::load_credentials(&dir) {
         if let Ok(client) = crate::http::client() {
@@ -1689,16 +1958,16 @@ pub async fn cloud_auth_logout(app: tauri::AppHandle) -> Result<(), AppError> {
                 .await;
         }
     }
-    logout_in(&dir, &store)
+    Ok(logout_in(&dir, &store)?)
 }
 
 #[tauri::command]
 pub async fn cloud_redeem_coupon(
     app: tauri::AppHandle,
     code: String,
-) -> Result<serde_json::Value, AppError> {
+) -> Result<serde_json::Value, StructuredAppError> {
     let (dir, _) = app_store(&app)?;
-    redeem_coupon_in(&dir, &resolve_api_origin(), &code).await
+    Ok(redeem_coupon_in(&dir, &resolve_api_origin(), &code).await?)
 }
 
 #[tauri::command]
@@ -1706,16 +1975,17 @@ pub async fn cloud_key_setup(
     app: tauri::AppHandle,
     passphrase: String,
     reset_existing: Option<bool>,
-) -> Result<KeySetupResult, AppError> {
+) -> Result<KeySetupResult, StructuredAppError> {
     let (dir, store) = app_store(&app)?;
-    setup_sync_key_in(
+    let result = setup_sync_key_in(
         &dir,
         &store,
         &resolve_api_origin(),
         &passphrase,
         reset_existing.unwrap_or(false),
     )
-    .await
+    .await?;
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1723,22 +1993,46 @@ pub async fn cloud_key_unlock(
     app: tauri::AppHandle,
     passphrase: Option<String>,
     recovery_words: Option<String>,
-) -> Result<u32, AppError> {
+) -> Result<u32, StructuredAppError> {
     let (dir, store) = app_store(&app)?;
-    unlock_sync_key_in(
+    let key_epoch = unlock_sync_key_in(
         &dir,
         &store,
         &resolve_api_origin(),
         passphrase.as_deref(),
         recovery_words.as_deref(),
     )
-    .await
+    .await?;
+    Ok(key_epoch)
 }
 
 #[tauri::command]
-pub async fn cloud_sync_now(app: tauri::AppHandle) -> Result<CloudSyncReport, AppError> {
+pub async fn cloud_sync_now(app: tauri::AppHandle) -> Result<CloudSyncOutcome, StructuredAppError> {
+    use tauri::Emitter;
+
     let (dir, store) = app_store(&app)?;
-    run_cloud_sync_round_in(&dir, &store, &resolve_api_origin()).await
+    let api_client = crate::http::client().map_err(AppError::network)?;
+    let r2_client = crate::http::direct_object_client().map_err(AppError::network)?;
+    let progress = |update: CloudSyncProgress| {
+        let _ = app.emit("cloud-sync-progress", update);
+    };
+    let outcome = run_cancellable_round(
+        &dir,
+        &store,
+        &resolve_api_origin(),
+        api_client,
+        r2_client,
+        &progress,
+        &CLOUD_SYNC_CANCEL,
+    )
+    .await?;
+    Ok(outcome)
+}
+
+/// Stops the running `cloud_sync_now`, which then returns `cancelled: true`.
+#[tauri::command]
+pub async fn cloud_sync_cancel() {
+    CLOUD_SYNC_CANCEL.notify_waiters();
 }
 
 #[tauri::command]
@@ -1746,7 +2040,7 @@ pub async fn cloud_upload_book_blob(
     app: tauri::AppHandle,
     book_id: String,
     file_path: String,
-) -> Result<(), AppError> {
+) -> Result<(), StructuredAppError> {
     let (dir, store) = app_store(&app)?;
     upload_book_blob_in(
         &dir,
@@ -1755,7 +2049,8 @@ pub async fn cloud_upload_book_blob(
         &book_id,
         Path::new(&file_path),
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1763,7 +2058,7 @@ pub async fn cloud_download_book_blob(
     app: tauri::AppHandle,
     blob_hmac: String,
     dest_path: String,
-) -> Result<(), AppError> {
+) -> Result<(), StructuredAppError> {
     let (dir, store) = app_store(&app)?;
     download_book_blob_in(
         &dir,
@@ -1772,20 +2067,21 @@ pub async fn cloud_download_book_blob(
         &blob_hmac,
         Path::new(&dest_path),
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 /// Downloads an encrypted book blob by `book_id` into `book-cache/{id}.book`,
 /// derives `blob_hmac` from the book's `blobHash` + `index_key`, and registers
 /// the materialized file in SQLite. Returns the local file path.
 #[tauri::command]
-pub async fn cloud_stop_event_stream() -> Result<(), AppError> {
+pub async fn cloud_stop_event_stream() -> Result<(), StructuredAppError> {
     stop_event_stream_internal();
     Ok(())
 }
 
 #[tauri::command]
-pub async fn cloud_start_event_stream(app: tauri::AppHandle) -> Result<(), AppError> {
+pub async fn cloud_start_event_stream(app: tauri::AppHandle) -> Result<(), StructuredAppError> {
     use tauri::Emitter;
 
     stop_event_stream_internal();
@@ -1898,7 +2194,7 @@ pub async fn cloud_start_event_stream(app: tauri::AppHandle) -> Result<(), AppEr
 pub async fn cloud_download_book(
     app: tauri::AppHandle,
     book_id: String,
-) -> Result<String, AppError> {
+) -> Result<String, StructuredAppError> {
     let (dir, store) = app_store(&app)?;
     let dek = cloud_keystore::load_dek(&dir)?
         .ok_or_else(|| AppError::new(ErrorKind::Crypto, "Cloud Sync key is locked"))?;
@@ -1964,11 +2260,26 @@ mod tests {
         deleted_markers: Vec<DeletedMarkerWire>,
         r2_store: HashMap<String, Vec<u8>>,
         blob_quota_bytes: u64,
+        /// Requests the server accepts and never answers.
+        hang_path: Option<&'static str>,
+        /// Requests the server answers with HTTP 500.
+        fail_path: Option<&'static str>,
+        failed_requests: usize,
+    }
+
+    impl MockServerState {
+        fn key_epoch(&self) -> Option<u32> {
+            self.key_envelope.as_ref().map(|env| env.key_epoch)
+        }
+    }
+
+    fn matches_path(pattern: Option<&'static str>, path: &str) -> bool {
+        pattern.is_some_and(|p| path.starts_with(p))
     }
 
     async fn read_http_request(
         stream: &mut tokio::net::TcpStream,
-    ) -> Option<(String, String, Vec<u8>)> {
+    ) -> Option<(String, String, String, Vec<u8>)> {
         let mut buf = Vec::new();
         let mut tmp = [0_u8; 4096];
         let header_end;
@@ -1990,10 +2301,16 @@ mod tests {
         let method = parts.next()?.to_string();
         let path = parts.next()?.to_string();
         let mut content_length = 0usize;
+        // Test tokens name their device: "tok_dev_b" and "tok_b" are "dev_b".
+        let mut device_id = "dev_a".to_string();
         for line in lines {
             if let Some((k, v)) = line.split_once(':') {
                 if k.trim().eq_ignore_ascii_case("content-length") {
                     content_length = v.trim().parse().unwrap_or(0);
+                } else if k.trim().eq_ignore_ascii_case("authorization") {
+                    if let Some(name) = v.trim().strip_prefix("Bearer tok_") {
+                        device_id = format!("dev_{}", name.trim_start_matches("dev_"));
+                    }
                 }
             }
         }
@@ -2005,7 +2322,7 @@ mod tests {
             buf.extend_from_slice(&tmp[..n]);
         }
         let body = buf[header_end..header_end + content_length].to_vec();
-        Some((method, path, body))
+        Some((method, path, device_id, body))
     }
 
     async fn write_http_response(
@@ -2044,14 +2361,72 @@ mod tests {
                 let state = Arc::clone(&state);
                 let origin = origin_clone.clone();
                 tokio::spawn(async move {
-                    let Some((method, path, body)) = read_http_request(&mut stream).await else {
+                    let Some((method, path, device_id, body)) =
+                        read_http_request(&mut stream).await
+                    else {
                         return;
                     };
+                    let hang = matches_path(state.lock().unwrap().hang_path, &path);
+                    if hang {
+                        std::future::pending::<()>().await;
+                    }
+                    let fail = matches_path(state.lock().unwrap().fail_path, &path);
+                    if fail {
+                        state.lock().unwrap().failed_requests += 1;
+                        write_http_response(&mut stream, 500, "text/plain", b"").await;
+                        return;
+                    }
                     let (status, ct, resp_body) = match (method.as_str(), path.as_str()) {
+                        ("GET", "/v1/me") => {
+                            let resp = serde_json::json!({
+                                "uid": "u_e2ee",
+                                "email": null,
+                                "keyEpoch": state.lock().unwrap().key_epoch(),
+                            });
+                            (200, "application/json", serde_json::to_vec(&resp).unwrap())
+                        }
+                        ("POST", "/v1/auth/device/token") => {
+                            let resp = serde_json::json!({
+                                "accessToken": "tok_new",
+                                "refreshToken": "ref_new",
+                                "uid": "u_e2ee",
+                                "deviceId": "dev_new",
+                                "expiresIn": 3600,
+                            });
+                            (200, "application/json", serde_json::to_vec(&resp).unwrap())
+                        }
+                        ("POST", "/v1/sync/key/reset") => {
+                            let env: SyncKeyEnvelope = serde_json::from_slice(&body).unwrap();
+                            let mut guard = state.lock().unwrap();
+                            if env.key_epoch == guard.key_epoch().unwrap_or(0) + 1 {
+                                guard.key_envelope = Some(env.clone());
+                                guard.deltas.clear();
+                                guard.objects.clear();
+                                guard.deleted_markers.clear();
+                                (200, "application/json", serde_json::to_vec(&env).unwrap())
+                            } else {
+                                (
+                                    409,
+                                    "application/problem+json",
+                                    br#"{"code":"key_epoch_mismatch","title":"stale epoch"}"#
+                                        .to_vec(),
+                                )
+                            }
+                        }
                         ("POST", "/v1/sync/key/init") => {
                             let env: SyncKeyEnvelope = serde_json::from_slice(&body).unwrap();
-                            state.lock().unwrap().key_envelope = Some(env.clone());
-                            (200, "application/json", serde_json::to_vec(&env).unwrap())
+                            let mut guard = state.lock().unwrap();
+                            if guard.key_envelope.is_some() {
+                                (
+                                    409,
+                                    "application/problem+json",
+                                    br#"{"code":"key_epoch_mismatch","title":"sync key already initialized; use key/reset to rotate epoch"}"#
+                                        .to_vec(),
+                                )
+                            } else {
+                                guard.key_envelope = Some(env.clone());
+                                (200, "application/json", serde_json::to_vec(&env).unwrap())
+                            }
                         }
                         ("GET", "/v1/sync/key") => {
                             let guard = state.lock().unwrap();
@@ -2124,11 +2499,11 @@ mod tests {
                             let mut guard = state.lock().unwrap();
                             let ct = guard.r2_store.get(&res_id).cloned().unwrap_or_default();
                             let next_seq = (guard.deltas.len() as u64) + 1;
-                            guard.deltas.push((next_seq, "dev_a".to_string(), ct));
+                            guard.deltas.push((next_seq, device_id, ct));
                             guard.deleted_markers.extend(markers);
                             let resp = serde_json::json!({
                                 "seq": next_seq,
-                                "keyEpoch": 1,
+                                "keyEpoch": guard.key_epoch().unwrap_or(1),
                                 "serverTimeMs": 1_700_000_000_000_i64,
                             });
                             (200, "application/json", serde_json::to_vec(&resp).unwrap())
@@ -2156,7 +2531,7 @@ mod tests {
                                 })
                                 .collect();
                             let resp = serde_json::json!({
-                                "keyEpoch": 1,
+                                "keyEpoch": guard.key_epoch().unwrap_or(1),
                                 "latestSeq": latest_seq,
                                 "activeCheckpointSeq": 0,
                                 "checkpointDownloadUrl": null,
@@ -2242,6 +2617,402 @@ mod tests {
             }
         });
         (origin, handle)
+    }
+
+    /// A signed-in device of the account `u_e2ee` with an empty library.
+    struct TestDevice {
+        dir: tempfile::TempDir,
+        store: DataStore,
+    }
+
+    impl TestDevice {
+        fn signed_in(device_id: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            crate::database::run_startup_migrations_in(dir.path()).unwrap();
+            let store = DataStore::open(dir.path()).unwrap();
+            let creds = CloudCredentials {
+                uid: "u_e2ee".to_string(),
+                device_id: device_id.to_string(),
+                access_token: format!("tok_{device_id}"),
+                refresh_token: format!("ref_{device_id}"),
+                expires_at_ms: now_ms() + 3_600_000,
+            };
+            cloud_keystore::save_credentials(dir.path(), &creds).unwrap();
+            Self { dir, store }
+        }
+
+        fn path(&self) -> &Path {
+            self.dir.path()
+        }
+
+        fn record_state(&self, key_epoch: u32, seq: u64) {
+            self.store
+                .with_connection(|conn| {
+                    store_cloud_state(conn, "u_e2ee", None, "http://x", key_epoch, seq, None)
+                })
+                .unwrap();
+        }
+
+        /// The recorded key epoch and delta position.
+        fn state(&self) -> (u32, u64) {
+            self.store
+                .with_connection(load_cloud_state)
+                .unwrap()
+                .map_or((0, 0), |s| (s.3, s.4))
+        }
+
+        fn add_book(&self, id: &str, with_file: bool) {
+            if with_file {
+                let path = materialized_book_path_in_dir(self.path(), id);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, format!("PK {id}")).unwrap();
+            }
+            let meta = format!(
+                r#"{{"id":"{id}","title":"Title {id}","author":"A","format":"epub","addedAt":1000,"tags":[]}}"#
+            );
+            self.store
+                .with_connection(|conn| sqlite_save_book_metadata_inner(conn, id, &meta))
+                .unwrap();
+        }
+
+        fn has_book(&self, id: &str) -> bool {
+            self.store
+                .with_connection(|conn| sqlite_get_book_metadata_inner(conn, id))
+                .unwrap()
+                .is_some()
+        }
+
+        async fn setup_key(
+            &self,
+            origin: &str,
+            passphrase: &str,
+            reset: bool,
+        ) -> Result<KeySetupResult, AppError> {
+            setup_sync_key_with_client(
+                self.path(),
+                &self.store,
+                origin,
+                passphrase,
+                reset,
+                &test_client(),
+            )
+            .await
+        }
+
+        async fn unlock(&self, origin: &str, passphrase: &str) -> Result<u32, AppError> {
+            unlock_sync_key_with_client(
+                self.path(),
+                &self.store,
+                origin,
+                Some(passphrase),
+                None,
+                &test_client(),
+            )
+            .await
+        }
+
+        async fn sync(&self, origin: &str) -> Result<CloudSyncReport, AppError> {
+            let client = test_client();
+            run_cloud_sync_round_with_clients(self.path(), &self.store, origin, &client, &client)
+                .await
+        }
+
+        fn status(&self) -> CloudStatus {
+            cloud_status_in(self.path(), &self.store).unwrap()
+        }
+
+        fn apply_epoch(&self, server_epoch: u32) {
+            apply_server_key_epoch(self.path(), &self.store, "http://x", "u_e2ee", server_epoch)
+                .unwrap();
+        }
+    }
+
+    fn test_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::http::tls_config().unwrap())
+            .build()
+            .unwrap()
+    }
+
+    async fn mock_server(
+        state: MockServerState,
+    ) -> (
+        Arc<Mutex<MockServerState>>,
+        String,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let state = Arc::new(Mutex::new(state));
+        let (origin, task) = spawn_mock_cloud_server(Arc::clone(&state)).await;
+        (state, origin, task)
+    }
+
+    #[tokio::test]
+    async fn status_takes_the_key_epoch_from_the_server() {
+        let (_, origin, server) = mock_server(MockServerState::default()).await;
+        let first = TestDevice::signed_in("dev_a");
+        first
+            .setup_key(&origin, "first passphrase", false)
+            .await
+            .unwrap();
+
+        let second = TestDevice::signed_in("dev_b");
+        assert_eq!(second.status().key_epoch, 0);
+        let creds = cloud_keystore::load_credentials(second.path())
+            .unwrap()
+            .unwrap();
+        let epoch = fetch_server_key_epoch(&origin, &creds, &test_client())
+            .await
+            .unwrap();
+        second.apply_epoch(epoch);
+        let status = second.status();
+        assert_eq!((status.key_epoch, status.key_unlocked), (1, false));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_account_without_a_sync_key_has_epoch_zero() {
+        let (_, origin, server) = mock_server(MockServerState::default()).await;
+        let device = TestDevice::signed_in("dev_a");
+        let creds = cloud_keystore::load_credentials(device.path())
+            .unwrap()
+            .unwrap();
+        let epoch = fetch_server_key_epoch(&origin, &creds, &test_client()).await;
+        assert_eq!(epoch.unwrap(), 0);
+        server.abort();
+    }
+
+    #[test]
+    fn a_held_key_is_dropped_only_when_the_server_moved_past_it() {
+        for (local, server, kept, recorded) in [
+            (2, 2, true, 2),
+            (2, 1, true, 2),
+            (2, 0, true, 2),
+            (0, 3, true, 0),
+            (2, 3, false, 3),
+        ] {
+            let device = TestDevice::signed_in("dev_a");
+            device.record_state(local, 7);
+            cloud_keystore::save_dek(device.path(), &[7; 32]).unwrap();
+            device.apply_epoch(server);
+            let status = device.status();
+            assert_eq!(
+                (status.key_unlocked, status.key_epoch),
+                (kept, recorded),
+                "local {local}, server {server}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_keeps_the_key_epoch_and_position() {
+        let (_, origin, server) = mock_server(MockServerState::default()).await;
+        let device = TestDevice::signed_in("dev_a");
+        device.record_state(3, 42);
+        poll_device_login_with_client(
+            device.path(),
+            &device.store,
+            &origin,
+            "code",
+            &test_client(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(device.state(), (3, 42));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn setting_up_an_account_that_has_a_key_offers_to_unlock_it() {
+        let (_, origin, server) = mock_server(MockServerState::default()).await;
+        let first = TestDevice::signed_in("dev_a");
+        first
+            .setup_key(&origin, "first passphrase", false)
+            .await
+            .unwrap();
+
+        let second = TestDevice::signed_in("dev_b");
+        let error = second
+            .setup_key(&origin, "other passphrase", false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Conflict);
+        assert!(!error.message().contains("HTTP"), "{error}");
+        let status = second.status();
+        assert_eq!((status.key_epoch, status.key_unlocked), (1, false));
+        assert_eq!(second.unlock(&origin, "first passphrase").await.unwrap(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn after_a_reset_every_device_holds_every_book_again() {
+        let (_, origin, server) = mock_server(MockServerState::default()).await;
+        let a = TestDevice::signed_in("dev_a");
+        let b = TestDevice::signed_in("dev_b");
+        a.add_book("from_a", false);
+        b.add_book("from_b", false);
+        a.setup_key(&origin, "old passphrase", false).await.unwrap();
+        a.sync(&origin).await.unwrap();
+        b.unlock(&origin, "old passphrase").await.unwrap();
+        b.sync(&origin).await.unwrap();
+
+        // A never pulled B's book. It resets with an epoch it recorded long ago.
+        a.record_state(0, 0);
+        let reset = a.setup_key(&origin, "new passphrase", true).await.unwrap();
+        assert_eq!(reset.key_epoch, 2);
+        a.sync(&origin).await.unwrap();
+
+        let refused = b.sync(&origin).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Conflict);
+        assert_eq!((b.status().key_epoch, b.status().key_unlocked), (2, false));
+        b.unlock(&origin, "new passphrase").await.unwrap();
+        b.sync(&origin).await.unwrap();
+        a.sync(&origin).await.unwrap();
+        for id in ["from_a", "from_b"] {
+            assert!(a.has_book(id) && b.has_book(id), "{id}");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_key_without_a_recorded_epoch_is_used_only_while_it_is_current() {
+        let (_, origin, server) = mock_server(MockServerState::default()).await;
+        let a = TestDevice::signed_in("dev_a");
+        let b = TestDevice::signed_in("dev_b");
+        a.setup_key(&origin, "old passphrase", false).await.unwrap();
+        b.unlock(&origin, "old passphrase").await.unwrap();
+
+        // What signing in again left behind before 1.6.5.
+        b.record_state(0, 0);
+        b.sync(&origin).await.unwrap();
+        assert_eq!((b.status().key_epoch, b.status().key_unlocked), (1, true));
+
+        b.record_state(0, 0);
+        a.setup_key(&origin, "new passphrase", true).await.unwrap();
+        let refused = b.sync(&origin).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Conflict);
+        assert_eq!((b.status().key_epoch, b.status().key_unlocked), (2, false));
+        server.abort();
+    }
+
+    async fn synced_pair(origin: &str) -> TestDevice {
+        let a = TestDevice::signed_in("dev_a");
+        a.add_book("from_a", false);
+        a.setup_key(origin, "the passphrase", false).await.unwrap();
+        a.sync(origin).await.unwrap();
+        let b = TestDevice::signed_in("dev_b");
+        b.unlock(origin, "the passphrase").await.unwrap();
+        b.add_book("from_b", false);
+        b
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_stalled_round_returns_what_it_pulled() {
+        let (state, origin, server) = mock_server(MockServerState::default()).await;
+        let b = synced_pair(&origin).await;
+        state.lock().unwrap().hang_path = Some("/v1/sync/push/prepare");
+
+        let cancel = tokio::sync::Notify::new();
+        let client = test_client();
+        let phases = Mutex::new(Vec::new());
+        // The push is the stalled request: cancel as soon as it starts.
+        let progress = |update: CloudSyncProgress| {
+            phases.lock().unwrap().push(update.phase);
+            if update.phase == CloudSyncPhase::Pushing {
+                cancel.notify_waiters();
+            }
+        };
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_cancellable_round(
+                b.path(),
+                &b.store,
+                &origin,
+                &client,
+                &client,
+                &progress,
+                &cancel,
+            ),
+        )
+        .await
+        .expect("a cancelled round ends at once")
+        .unwrap();
+        assert!(outcome.cancelled);
+        assert!(outcome.failure.is_none());
+        assert!(outcome.report.pulled_entries.contains_key("book:from_a"));
+        assert_eq!(
+            *phases.lock().unwrap(),
+            [
+                CloudSyncPhase::Connecting,
+                CloudSyncPhase::Pulling,
+                CloudSyncPhase::Pushing
+            ]
+        );
+
+        // The cancel is not remembered, and nothing it left behind blocks the next round.
+        state.lock().unwrap().hang_path = None;
+        let next = b.sync(&origin).await.unwrap();
+        assert!(next.pushed_seq.is_some());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_failed_push_still_returns_what_was_pulled() {
+        let (state, origin, server) = mock_server(MockServerState::default()).await;
+        let b = synced_pair(&origin).await;
+        state.lock().unwrap().fail_path = Some("/v1/sync/push/prepare");
+        let client = test_client();
+        let cancel = tokio::sync::Notify::new();
+        let round = || {
+            run_cancellable_round(
+                b.path(),
+                &b.store,
+                &origin,
+                &client,
+                &client,
+                &|_| {},
+                &cancel,
+            )
+        };
+        let outcome = round().await.unwrap();
+        assert!(outcome.report.pulled_entries.contains_key("book:from_a"));
+        let json = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(json["failure"]["kind"], "network");
+        assert_eq!(json["mergedEntries"], outcome.report.merged_entries);
+
+        // Nothing left to pull: the same failure is a plain error.
+        assert_eq!(round().await.unwrap_err().kind(), ErrorKind::Network);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_store_does_not_hold_the_round_up_for_every_book() {
+        let (state, origin, server) = mock_server(MockServerState {
+            blob_quota_bytes: 1024 * 1024,
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        device
+            .setup_key(&origin, "the passphrase", false)
+            .await
+            .unwrap();
+        for i in 0..6 {
+            device.add_book(&format!("b{i}"), true);
+        }
+        state.lock().unwrap().fail_path = Some("/r2/blob_");
+        let report = device.sync(&origin).await.unwrap();
+        assert!(report.pushed_seq.is_some(), "metadata still syncs");
+        assert_eq!(
+            state.lock().unwrap().failed_requests,
+            MAX_CONSECUTIVE_BLOB_NETWORK_FAILURES
+        );
+
+        // The rest are uploaded once the store answers again.
+        state.lock().unwrap().fail_path = None;
+        device.sync(&origin).await.unwrap();
+        assert_eq!(state.lock().unwrap().blobs.len(), 6);
+        server.abort();
     }
 
     #[test]

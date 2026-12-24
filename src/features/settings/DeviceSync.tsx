@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { cn } from "../../core/lib/utils";
 import { isMobile, isTauri } from "../../core/lib/env";
-import { Modal, ModalBody, ModalHeader, ConfirmDialog } from "../../ui";
+import { Button, Modal, ModalBody, ModalHeader, ConfirmDialog } from "../../ui";
 import {
     generatePairingQr,
     submitPairingCode,
@@ -33,6 +33,7 @@ import {
 import { PairingRequestDialog, type PairingRequest } from "./PairingRequestDialog";
 import { SyncConflictList, useSyncConflicts } from "./SyncConflicts";
 import {
+    cancelRunningSync,
     runDeviceSync,
     ensureResponderSyncReady,
 } from "../../core/lib/sync-orchestrator";
@@ -491,7 +492,6 @@ export function DeviceSyncSection() {
         const deviceId = unpairDeviceId;
         setUnpairDeviceId(null);
         try {
-            const { cancelRunningSync } = await import("../../core/lib/sync-orchestrator");
             cancelRunningSync();
             useUIStore.getState().setDeviceSyncStatus("idle");
             await unpairDevice(deviceId);
@@ -546,7 +546,7 @@ export function DeviceSyncSection() {
     const handleCancelSync = useCallback(() => {
         syncAbortRef.current = true;
         setSyncProgress("Cancelling...");
-        import("../../core/lib/sync-orchestrator").then(m => m.cancelRunningSync());
+        cancelRunningSync();
     }, []);
 
     const handleCopyCode = useCallback(() => {
@@ -614,9 +614,15 @@ export function DeviceSyncSection() {
                 <div className="flex items-center gap-3 p-3 bg-[var(--color-surface-muted)] border border-[var(--color-border)]">
                     <StatusBadge status={syncStatus} />
                     {syncMessage && (
-                        <span className="text-xs text-[color:var(--color-text-muted)] truncate flex-1">
+                        <span className="min-w-0 flex-1 text-xs text-[color:var(--color-text-muted)] [overflow-wrap:anywhere]">
                             {syncMessage}
                         </span>
+                    )}
+                    {/* Rounds this page did not start (auto-sync, the titlebar) have no other Cancel. */}
+                    {syncStatus === "syncing" && !syncingDeviceId && (
+                        <Button variant="ghost" className="ml-auto shrink-0" onClick={handleCancelSync}>
+                            Cancel
+                        </Button>
                     )}
                 </div>
             )}

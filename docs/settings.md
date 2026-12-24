@@ -24,7 +24,10 @@ tabs into visible, touch-sized rows.
 Cloud Sync status uses a friendly account label and relative local sync time;
 sequence, key-epoch and delta counters are not shown. In the web titlebar,
 sign-in and key-unlock actions remain available on phones, and the unlock panel
-is constrained to the viewport.
+is constrained to the viewport. An account that already has a sync key always
+shows unlock and reset, never setup; while the server has not answered yet the
+section says it is checking the account. A running sync shows its current step
+with a Cancel button in both Cloud Sync and Device Sync.
 
 ### General
 - Theme: Light, Dark, System
@@ -69,7 +72,9 @@ is constrained to the viewport.
   users get a release-download link, including prereleases, without a control
   that ends in a desktop-only error. Release and issue links open externally
   through the shared URL-safety path. Inside Flatpak both update controls are
-  replaced by a line pointing to the software centre.
+  replaced by a line pointing to the software centre. An available update
+  lists at most five short notes from the release (`summarizeReleaseNotes`),
+  without its download table, and links to the full notes.
 - **Report an Issue** opens the project's issue page.
 - **Export Logs** (desktop and Android): saves `theorem-logs-<date>.zip` with
   the log files and a `diagnostics.txt` (app version, OS, architecture,

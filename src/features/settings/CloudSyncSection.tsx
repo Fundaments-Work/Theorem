@@ -14,11 +14,13 @@ import {
     cloudKeySetup,
     cloudKeyUnlock,
     cloudRedeemCoupon,
+    cloudErrorMessage,
     cloudStartEventStream,
-    cloudSyncNow,
     type CloudStatus,
     type DeviceLoginStart,
 } from "../../core/lib/cloud-sync";
+import { cancelRunningSync, runCloudSync, SYNC_CANCELLED } from "../../core/lib/sync-orchestrator";
+import { useUIStore } from "../../core/store";
 import {
     webCloudKeySetup,
     webCloudKeyUnlock,
@@ -40,24 +42,6 @@ function generateAutoPassphrase(): string {
         }
     }
     return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
-}
-
-function formatError(err: unknown): string {
-    const kind = errorKind(err);
-    const raw = err instanceof Error ? err.message : String(err);
-    if (kind === "crypto") {
-        return "Incorrect passphrase or backup words. Please try again.";
-    }
-    if (kind === "quota_exceeded") {
-        return "Cloud storage limit reached. Your books on this device are unaffected.";
-    }
-    if (kind === "rate_limited") {
-        return "Too many sync updates today. Sync will resume automatically later.";
-    }
-    if (kind === "unauthorized") {
-        return "Your session expired. Please sign in again.";
-    }
-    return raw;
 }
 
 function WebCloudAccountCard() {
@@ -433,6 +417,8 @@ export function CloudSyncSection() {
     const mobilePlatform = isMobile();
 
     const [status, setStatus] = useState<CloudStatus | null>(null);
+    const [checkingAccount, setCheckingAccount] = useState(true);
+    const syncMessage = useUIStore((state) => state.deviceSyncMessage);
     const [pendingLogin, setPendingLogin] = useState<DeviceLoginStart | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
@@ -454,15 +440,60 @@ export function CloudSyncSection() {
         }
     }, []);
 
+    /** Shows what this device knows at once, then what the server says about the key. */
     const refreshStatus = useCallback(async () => {
         if (!available) return;
+        setCheckingAccount(true);
         try {
-            const next = await cloudAuthStatus();
-            setStatus(next);
+            const local = await cloudAuthStatus();
+            setStatus(local);
+            if (local.signedIn) setStatus(await cloudAuthStatus(true));
         } catch (err) {
-            setError(formatError(err));
+            setError(cloudErrorMessage(err));
+        } finally {
+            setCheckingAccount(false);
         }
     }, [available]);
+
+    /** Runs a Cloud Sync round with its progress and a Cancel button on screen. */
+    const syncNow = useCallback(async (doneNotice: string) => {
+        setBusy("sync");
+        const result = await runCloudSync();
+        if (result.success) {
+            setNotice(doneNotice);
+        } else if (result.error === SYNC_CANCELLED) {
+            setNotice("Sync cancelled.");
+        } else {
+            setError(result.error ?? "Sync failed.");
+        }
+        await refreshStatus();
+    }, [refreshStatus]);
+
+    /** The first round after the key became available here. */
+    const startSyncing = useCallback(async (doneNotice: string) => {
+        setStatus(await cloudAuthStatus());
+        await syncNow(doneNotice);
+        await cloudStartEventStream().catch(() => undefined);
+    }, [syncNow]);
+
+    const setUpKey = useCallback(async (passphrase: string, resetExisting: boolean) => {
+        setError(null);
+        setNotice(null);
+        setBusy("setup");
+        try {
+            const result = await cloudKeySetup(passphrase, resetExisting);
+            setSetupPassphrase("");
+            setResetConfirmOpen(false);
+            setRecoveryReveal(result.recoveryWords);
+            await startSyncing("Sync enabled. Save your 24 backup words in case you add another device.");
+        } catch (err) {
+            setError(cloudErrorMessage(err));
+            // Set up on another device meanwhile: this shows the unlock form.
+            if (errorKind(err) === "conflict") await refreshStatus();
+        } finally {
+            setBusy(null);
+        }
+    }, [refreshStatus, startSyncing]);
 
     useEffect(() => {
         void refreshStatus();
@@ -487,30 +518,20 @@ export function CloudSyncSection() {
                     if (done) {
                         stopPolling();
                         setPendingLogin(null);
-                        const next = await cloudAuthStatus();
+                        // The server knows whether another device already set sync up.
+                        const next = await cloudAuthStatus(true);
                         setStatus(next);
-                        if ((next.keyEpoch ?? 0) === 0 && !next.keyUnlocked) {
-                            try {
-                                const autoResult = await cloudKeySetup(generateAutoPassphrase(), false);
-                                setRecoveryReveal(autoResult.recoveryWords);
-                                await cloudSyncNow().catch(() => undefined);
-                                await cloudStartEventStream().catch(() => undefined);
-                                setNotice("Signed in and sync enabled. Save your 24 backup words below in case you add another device.");
-                                await refreshStatus();
-                                return;
-                            } catch {
-                                setNotice("Signed in. Finish setting up sync below.");
-                                return;
-                            }
-                        }
                         if (next.keyUnlocked) {
-                            await cloudSyncNow().catch(() => undefined);
-                            await cloudStartEventStream().catch(() => undefined);
-                            setNotice("Signed in and synced.");
-                            await refreshStatus();
-                            return;
+                            try {
+                                await startSyncing("Signed in and synced.");
+                            } finally {
+                                setBusy(null);
+                            }
+                        } else if (next.keyEpoch === 0) {
+                            await setUpKey(generateAutoPassphrase(), false);
+                        } else {
+                            setNotice("Signed in. Enter your passphrase or 24 backup words below to unlock sync.");
                         }
-                        setNotice("Signed in. Enter your passphrase or 24 backup words below to unlock sync.");
                         return;
                     }
                     pollTimerRef.current = window.setTimeout(() => {
@@ -519,14 +540,14 @@ export function CloudSyncSection() {
                 } catch (err) {
                     stopPolling();
                     setPendingLogin(null);
-                    setError(formatError(err));
+                    setError(cloudErrorMessage(err));
                 }
             };
             pollTimerRef.current = window.setTimeout(() => {
                 void poll();
             }, intervalMs);
         } catch (err) {
-            setError(formatError(err));
+            setError(cloudErrorMessage(err));
         } finally {
             setBusy(null);
         }
@@ -543,7 +564,7 @@ export function CloudSyncSection() {
             setNotice("Signed out of Cloud Sync on this device. Local books are untouched.");
             await refreshStatus();
         } catch (err) {
-            setError(formatError(err));
+            setError(cloudErrorMessage(err));
         } finally {
             setBusy(null);
         }
@@ -560,7 +581,7 @@ export function CloudSyncSection() {
             const plan = typeof claims.plan === "string" ? claims.plan : "active";
             setNotice(`Coupon applied (${plan}).`);
         } catch (err) {
-            setError(formatError(err));
+            setError(cloudErrorMessage(err));
         } finally {
             setBusy(null);
         }
@@ -571,28 +592,13 @@ export function CloudSyncSection() {
             setError("Enter a passphrase to enable sync.");
             return;
         }
-        setError(null);
-        setNotice(null);
-        setBusy("setup");
-        try {
-            const result = await cloudKeySetup(setupPassphrase, resetExisting);
-            setSetupPassphrase("");
-            setResetConfirmOpen(false);
-            setRecoveryReveal(result.recoveryWords);
-            await cloudSyncNow().catch(() => undefined);
-            await cloudStartEventStream().catch(() => undefined);
-            setNotice("Sync enabled. Save your 24 backup words below.");
-            await refreshStatus();
-        } catch (err) {
-            setError(formatError(err));
-        } finally {
-            setBusy(null);
-        }
+        await setUpKey(setupPassphrase, resetExisting);
     };
 
     const handleUnlockKey = async () => {
-        const secret = unlockSecret.trim();
-        if (!secret) return;
+        // A passphrase counts exactly as it was set, spaces included; words are normalised natively.
+        const secret = unlockSecret;
+        if (!secret.trim()) return;
         setError(null);
         setNotice(null);
         setBusy("unlock");
@@ -602,12 +608,13 @@ export function CloudSyncSection() {
                 unlockMode === "recovery" ? secret : undefined,
             );
             setUnlockSecret("");
-            await cloudSyncNow().catch(() => undefined);
-            await cloudStartEventStream().catch(() => undefined);
-            setNotice("Sync unlocked.");
-            await refreshStatus();
+            await startSyncing("Sync unlocked.");
         } catch (err) {
-            setError(formatError(err));
+            setError(
+                errorKind(err) === "crypto"
+                    ? "Incorrect passphrase or backup words. Please try again."
+                    : cloudErrorMessage(err),
+            );
         } finally {
             setBusy(null);
         }
@@ -616,13 +623,8 @@ export function CloudSyncSection() {
     const handleSyncNow = async () => {
         setError(null);
         setNotice(null);
-        setBusy("sync");
         try {
-            await cloudSyncNow();
-            setNotice("Cloud sync complete.");
-            await refreshStatus();
-        } catch (err) {
-            setError(formatError(err));
+            await syncNow("Cloud sync complete.");
         } finally {
             setBusy(null);
         }
@@ -634,6 +636,14 @@ export function CloudSyncSection() {
 
     const signedIn = Boolean(status?.signedIn);
     const unlocked = Boolean(status?.keyUnlocked);
+    const keyInitialized = (status?.keyEpoch ?? 0) > 0;
+    const accountHint = unlocked
+        ? "Sync active"
+        : keyInitialized
+          ? "Locked — enter your passphrase or backup words"
+          : checkingAccount
+            ? "Checking your account…"
+            : "Sync is not set up yet";
 
     return (
         <div className="space-y-4">
@@ -743,9 +753,7 @@ export function CloudSyncSection() {
                                 {status?.email || "Signed in"}
                             </p>
                             <p className="text-xs text-[color:var(--color-text-muted)] mt-0.5">
-                                {unlocked
-                                    ? "Sync active"
-                                    : "Locked — enter your passphrase or backup words"}
+                                {accountHint}
                             </p>
                         </div>
                         <div className="flex flex-wrap gap-2">
@@ -774,19 +782,28 @@ export function CloudSyncSection() {
                             <div className="flex flex-wrap items-center justify-between gap-3">
                                 <div className="flex items-center gap-2 text-xs text-[color:var(--color-text-muted)]">
                                     <ShieldCheck className="w-4 h-4 text-[color:var(--color-accent)]" />
-                                    <span>
-                                        {status?.lastCloudSyncAt
-                                            ? `Last synced ${formatRelativeDate(status.lastCloudSyncAt)}`
-                                            : "Ready to sync"}
+                                    <span role="status">
+                                        {busy === "sync"
+                                            ? syncMessage || "Syncing..."
+                                            : status?.lastCloudSyncAt
+                                              ? `Last synced ${formatRelativeDate(status.lastCloudSyncAt)}`
+                                              : "Ready to sync"}
                                     </span>
                                 </div>
-                                <Button onClick={() => void handleSyncNow()} disabled={busy !== null}>
-                                    <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                                    {busy === "sync" ? "Syncing..." : "Sync Now"}
-                                </Button>
+                                <div className="flex gap-2">
+                                    {busy === "sync" && (
+                                        <Button variant="ghost" onClick={cancelRunningSync}>
+                                            Cancel
+                                        </Button>
+                                    )}
+                                    <Button onClick={() => void handleSyncNow()} disabled={busy !== null}>
+                                        <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                                        {busy === "sync" ? "Syncing..." : "Sync Now"}
+                                    </Button>
+                                </div>
                             </div>
                         </div>
-                    ) : (status?.keyEpoch ?? 0) > 0 ? (
+                    ) : keyInitialized ? (
                         <div className="p-4 space-y-4">
                             <div className="space-y-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -881,29 +898,14 @@ export function CloudSyncSection() {
                                 )}
                             </div>
                         </div>
-                    ) : (
+                    ) : checkingAccount ? null : (
                         <div className="p-4 space-y-3">
                             <p className="text-xs text-[color:var(--color-text-primary)]">
                                 Finish setting up sync for your account
                             </p>
                             <div className="flex flex-wrap gap-2">
                                 <Button
-                                    onClick={async () => {
-                                        setError(null);
-                                        setBusy("setup");
-                                        try {
-                                            const res = await cloudKeySetup(generateAutoPassphrase(), false);
-                                            setRecoveryReveal(res.recoveryWords);
-                                            await cloudSyncNow().catch(() => undefined);
-                                            await cloudStartEventStream().catch(() => undefined);
-                                            setNotice("Sync enabled. Save your 24 backup words above in case you add another device.");
-                                            await refreshStatus();
-                                        } catch (err) {
-                                            setError(formatError(err));
-                                        } finally {
-                                            setBusy(null);
-                                        }
-                                    }}
+                                    onClick={() => void setUpKey(generateAutoPassphrase(), false)}
                                     disabled={busy !== null}
                                 >
                                     {busy === "setup" ? "Enabling sync…" : "Enable Cloud Sync"}

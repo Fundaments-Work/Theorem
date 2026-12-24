@@ -6,7 +6,8 @@
 //! (`String(e)`, `typeof e === "string"`, `.includes(...)`) sees exactly the
 //! text it saw before. Rust callers (the CLI, sync, and later the plugin API)
 //! read the kind with [`AppError::kind`]; [`AppError::to_structured`] gives the
-//! `{ kind, message }` object for consumers that want it.
+//! `{ kind, message }` object for consumers that want it, and a command that
+//! returns [`StructuredAppError`] sends that object (the Cloud Sync commands do).
 //!
 //! The webview recovers the kind from the message with `errorKind()` in
 //! `src/core/lib/error-kind.ts`: SQLite errors keep the text SQLite itself
@@ -93,6 +94,23 @@ pub struct AppError {
 pub struct StructuredError<'a> {
     pub kind: ErrorKind,
     pub message: &'a str,
+}
+
+/// An [`AppError`] that serializes as `{ kind, message }` instead of the plain
+/// message, for commands whose webview callers branch on the kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredAppError(AppError);
+
+impl From<AppError> for StructuredAppError {
+    fn from(error: AppError) -> Self {
+        Self(error)
+    }
+}
+
+impl Serialize for StructuredAppError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.to_structured().serialize(serializer)
+    }
 }
 
 impl AppError {
@@ -328,6 +346,10 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(error.to_structured()).unwrap(),
+            serde_json::json!({ "kind": "busy", "message": "SQLite operation failed: database is locked" })
+        );
+        assert_eq!(
+            serde_json::to_value(StructuredAppError::from(error)).unwrap(),
             serde_json::json!({ "kind": "busy", "message": "SQLite operation failed: database is locked" })
         );
     }

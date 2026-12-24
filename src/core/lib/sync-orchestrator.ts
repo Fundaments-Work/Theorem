@@ -2,9 +2,11 @@ import { getPairedDevices, irohStart, irohStop } from "./device-sync";
 import { useLibraryStore, useRssStore, useSettingsStore, useVocabularyStore } from "../store";
 import type { DeviceSyncStatus } from "../types";
 import { isTauri } from "./env";
+import { errorKind } from "./error-kind";
 import { flushAllPersistence } from "./persist-storage";
 import { sqliteRegisterMaterializedBook } from "./sqlite-storage";
 import { formatSyncDomainLabel } from "./sync-domain-labels";
+import type { CloudSyncProgress } from "./cloud-sync";
 import { clearProgressiveBookBatch, flushProgressiveBooksOnRoundEnd, initDocsLiveListener } from "./sync-live-events";
 import { mergeIncomingData } from "./sync-merge-engine";
 import { hydrateFromIrohDocs, markProvisioningNeeded, provisionToIrohDocs } from "./sync-provision";
@@ -115,8 +117,38 @@ export async function ensureResponderSyncReady(options?: { forceIroh?: boolean }
 const PEER_SYNC_WAIT_MS = 30_000;
 /** However busy the exchange, a round waits at most this long. */
 const PEER_SYNC_MAX_WAIT_MS = 20 * 60_000;
+/**
+ * How long a peer may answer probes without the exchange showing any sign of
+ * life. The sending side of a large first exchange is that quiet for minutes
+ * (340 s measured), but so is an exchange that hangs: iroh-docs never starts a
+ * second one with a peer, nor reports anything, while it thinks one is running.
+ */
+const PEER_SYNC_MAX_SILENCE_MS = 10 * 60_000;
 /** Once the peer's sync finished, how long to wait for its content downloads to settle. */
 const CONTENT_SETTLE_GRACE_MS = 5_000;
+
+export const SYNC_CANCELLED = "Sync cancelled";
+const cancelledResult = (): SyncResult => ({ success: false, domainsUpdated: [], error: SYNC_CANCELLED });
+
+/** What the rounds running now do when the user cancels. */
+const _cancelHandlers = new Set<() => void>();
+
+function onSyncCancelled(handler: () => void): () => void {
+    _cancelHandlers.add(handler);
+    return () => { _cancelHandlers.delete(handler); };
+}
+
+/** The last provisioning; one a cancelled round left behind finishes before the next starts. */
+let _provisioning: Promise<unknown> = Promise.resolve();
+function provisionAfterPrevious(): Promise<unknown> {
+    _provisioning = _provisioning.then(provisionToIrohDocs, provisionToIrohDocs);
+    return _provisioning;
+}
+
+function describeDuration(ms: number): string {
+    const minutes = Math.floor(ms / 60_000);
+    return minutes > 0 ? `${minutes} min` : `${Math.round(ms / 1000)} s`;
+}
 
 interface RunningRound {
     peerDeviceId: string;
@@ -143,10 +175,13 @@ export async function runDeviceSync(
     onProgress?: (msg: string) => void,
     notifyOnComplete = false,
 ): Promise<SyncResult> {
+    const cancelToken = syncRuntime.cancelGeneration;
     while (_currentRound) {
         const running = _currentRound;
         if (running.peerDeviceId === peerDeviceId) return running.promise;
         await running.promise.catch(() => undefined);
+        // A cancel also drops the rounds still waiting for their turn.
+        if (cancelToken !== syncRuntime.cancelGeneration) return cancelledResult();
     }
     if (peerDeviceId === CLOUD_PEER_ID) {
         const promise: Promise<SyncResult> = runCloudSyncRound(notifyOnComplete)
@@ -185,13 +220,23 @@ export async function runCloudSync(notifyOnComplete = false): Promise<SyncResult
 }
 
 async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult> {
+    const cancelToken = syncRuntime.cancelGeneration;
+    const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
+    const cloud = await import("./cloud-sync");
+    if (cancelled()) return cancelledResult();
     syncRuntime.isMerging = true;
+    const stopListeningForCancel = onSyncCancelled(() => {
+        void cloud.cloudSyncCancel().catch(() => undefined);
+    });
+    let progressUnlisten: (() => void) | undefined;
     try {
         setStatus("syncing", "Syncing with Theorem Cloud...");
+        progressUnlisten = await listenForCloudProgress((progress) => {
+            if (!cancelled()) setStatus("syncing", cloud.describeCloudSyncProgress(progress));
+        });
         await flushAllPersistence().catch(() => undefined);
-        const { cloudSyncNow } = await import("./cloud-sync");
-        const report = await cloudSyncNow();
-        _cloudRateLimitedUntil = 0;
+        if (cancelled()) return cancelledResult();
+        const report = await cloud.cloudSyncNow();
         const pulledEntries = report.pulledEntries ?? {};
         const pulledKeys = Object.keys(pulledEntries);
         if (pulledKeys.length > 0) {
@@ -212,20 +257,45 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
                     .catch(() => undefined);
             }
         }
+        if (cancelled() || report.cancelled) {
+            setStatus("idle", SYNC_CANCELLED);
+            return cancelledResult();
+        }
+        if (report.failure) throw new cloud.CloudSyncError(report.failure);
+        _cloudRateLimitedUntil = 0;
         setStatus("synced", report.mergedEntries > 0 ? "Cloud changes applied" : "Cloud synced");
         if (notifyOnComplete && report.mergedEntries > 0) {
             void notifySync("Cloud Sync complete", `Applied ${report.mergedEntries} updates.`);
         }
         return { success: true, domainsUpdated: report.mergedEntries > 0 ? ["cloud"] : [] };
     } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        if (msg.toLowerCase().includes("rate") || msg.includes("429")) {
+        if (cancelled()) {
+            setStatus("idle", SYNC_CANCELLED);
+            return cancelledResult();
+        }
+        if (errorKind(e) === "rate_limited") {
             _cloudRateLimitedUntil = Date.now() + 5 * 60_000;
         }
+        const msg = cloud.cloudErrorMessage(e);
         setStatus("error", msg);
         return { success: false, domainsUpdated: [], error: msg };
     } finally {
+        progressUnlisten?.();
+        stopListeningForCancel();
         syncRuntime.isMerging = false;
+    }
+}
+
+/** Reports what the native Cloud Sync round is doing; without events, the round still runs. */
+async function listenForCloudProgress(
+    onProgress: (progress: CloudSyncProgress) => void,
+): Promise<(() => void) | undefined> {
+    try {
+        const { listen } = await import("@tauri-apps/api/event");
+        return await listen<CloudSyncProgress>("cloud-sync-progress", ({ payload }) => onProgress(payload));
+    } catch (e) {
+        debug("[cloud-sync] progress events unavailable:", e);
+        return undefined;
     }
 }
 
@@ -235,11 +305,14 @@ export async function syncAllPairedDevices(
     notifyOnComplete = false,
 ): Promise<SyncResult[]> {
     const ids = deviceIds ?? (await getPairedDevices().catch(() => [])).map((d) => d.deviceId);
+    const cancelToken = syncRuntime.cancelGeneration;
+    const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
     const results: SyncResult[] = [];
     for (const id of ids) {
+        if (cancelled()) return results;
         results.push(await runDeviceSync(id, undefined, notifyOnComplete));
     }
-    if (await isCloudSyncReady()) {
+    if (!cancelled() && (await isCloudSyncReady())) {
         results.push(await runCloudSync(notifyOnComplete));
     }
     return results;
@@ -254,31 +327,32 @@ async function runDeviceSyncRound(
     const cancelToken = syncRuntime.cancelGeneration;
     syncRuntime.roundCancelToken = cancelToken;
     const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
-    const log = (msg: string) => {
+    let stopListeningForCancel = () => {};
+    const cancelRequested = new Promise<never>((_, reject) => {
+        stopListeningForCancel = onSyncCancelled(() => reject(new Error(SYNC_CANCELLED)));
+    });
+    // Without this, a cancel that arrives between two waits is an unhandled rejection.
+    cancelRequested.catch(() => undefined);
+    /** Waits for `work`, or stops waiting as soon as the user cancels. */
+    const orCancelled = <T>(work: Promise<T>): Promise<T> => Promise.race([work, cancelRequested]);
+    /** The step the user sees, in the status line and next to the device. */
+    const showStep = (msg: string) => {
+        if (cancelled()) return;
+        setStatus("syncing", msg);
         onProgress?.(msg);
     };
+    let stopWaiting = () => {};
 
     try {
-        setStatus("syncing", "Preparing to sync...");
-        log("Connecting to peer...");
-
-        log("Starting P2P transport...");
-        await ensureResponderSyncReady();
-
-        {
-            if (cancelled()) {
-                throw new Error("Sync cancelled");
-            }
-            log("Provisioning local data to sync doc...");
-            await provisionToIrohDocs();
-        }
+        showStep("Preparing to sync...");
+        await orCancelled(ensureResponderSyncReady());
+        await orCancelled(provisionAfterPrevious());
 
         // Only this peer's `docs-sync-finished` ends the wait: the events are
         // global, and another peer's must not end this round early.
         const peerNodeId = await peerNodeIdFor(peerDeviceId);
 
-        log("Requesting data from peer...");
-        setStatus("syncing", "Connecting to peer...");
+        showStep("Connecting to the other device...");
 
         let syncResolve: (() => void) | null = null;
         const syncPromise = new Promise<void>((res) => { syncResolve = res; });
@@ -288,9 +362,12 @@ async function runDeviceSyncRound(
         let contentReadyUnlisten: (() => void) | null = null;
         let syncFinishedUnlisten: (() => void) | null = null;
         let activityUnlisten: (() => void) | null = null;
+        let entriesUnlisten: (() => void) | null = null;
+        let entriesReceived = 0;
         let timeoutId: ReturnType<typeof setTimeout> | null = null;
         let waitStartedAt = 0;
         let lastActivityAt = 0;
+        let peerWentSilent = false;
         let probeAttempts = 0;
         const PROBE_BACKOFF_MS = [PEER_SYNC_WAIT_MS, PEER_SYNC_WAIT_MS, 60_000, 120_000];
         const waitForPeer = () => {
@@ -321,8 +398,18 @@ async function runDeviceSyncRound(
                 reachable = false;
             }
             if (settled) return;
-            if (reachable) waitForPeer();
-            else settle();
+            if (!reachable) {
+                settle();
+                return;
+            }
+            const silentFor = Date.now() - Math.max(waitStartedAt, lastActivityAt);
+            if (silentFor >= PEER_SYNC_MAX_SILENCE_MS) {
+                peerWentSilent = true;
+                settle();
+                return;
+            }
+            showStep(`Waiting for the other device to finish (${describeDuration(silentFor)})...`);
+            waitForPeer();
         };
         // Set only by this peer's sync-finished event: the peer was reached.
         let _syncActivityDetected = false;
@@ -337,9 +424,6 @@ async function runDeviceSyncRound(
             if (settleSignals >= 2) settle();
         };
 
-        log("Syncing with peer via iroh-docs...");
-        setStatus("syncing", "Connected, receiving data...");
-
         try {
             const { listen: evListen } = await import("@tauri-apps/api/event");
             activityUnlisten = await evListen<{ peer?: string }>("docs-sync-activity", (event) => {
@@ -347,7 +431,13 @@ async function runDeviceSyncRound(
                 if (settled || !timeoutId || !peerNodeId || event.payload?.peer !== peerNodeId) return;
                 lastActivityAt = Date.now();
                 probeAttempts = 0;
+                if (entriesReceived === 0) showStep("Receiving changes...");
                 waitForPeer();
+            });
+            entriesUnlisten = await evListen<{ entries?: unknown[]; deleted?: unknown[] }>("docs-entry-batch", (event) => {
+                if (settled) return;
+                entriesReceived += (event.payload?.entries?.length ?? 0) + (event.payload?.deleted?.length ?? 0);
+                if (entriesReceived > 0) showStep(`Receiving changes (${entriesReceived.toLocaleString()} so far)...`);
             });
             contentReadyUnlisten = await evListen("docs-pending-content-ready", () => {
                 debug(`[sync] Received docs-pending-content-ready`);
@@ -371,35 +461,40 @@ async function runDeviceSyncRound(
                 }
                 debug("[sync] Received docs-sync-finished");
                 _syncActivityDetected = true;
+                showStep("Finishing sync...");
                 signalSettle();
                 graceTimer = setTimeout(settle, CONTENT_SETTLE_GRACE_MS);
             });
-        } catch {}
+        } catch (e) {
+            debug("[sync] sync events unavailable:", e);
+        }
 
-        const stopWaiting = () => {
+        stopWaiting = () => {
+            settled = true;
             if (graceTimer) clearTimeout(graceTimer);
             if (timeoutId) clearTimeout(timeoutId);
             contentReadyUnlisten?.();
             syncFinishedUnlisten?.();
             activityUnlisten?.();
+            entriesUnlisten?.();
         };
 
-        const docsSyncError = await docsSyncNow(peerDeviceId);
+        const docsSyncError = await orCancelled(docsSyncNow(peerDeviceId));
         if (docsSyncError) {
-            log(`Warning: iroh-docs sync failed: ${docsSyncError}`);
             const isOffline = docsSyncError.includes("offline") || docsSyncError.includes("timeout");
             const errorMsg = isOffline
                 ? `Peer is offline — try again later`
                 : docsSyncError;
             setStatus("error", errorMsg);
-            stopWaiting();
             return { success: false, domainsUpdated: [], error: errorMsg };
         }
 
+        // The exchange may be over already: its events can arrive before the command returns.
+        if (!settled && !_syncActivityDetected) showStep("Connected. Waiting for changes...");
         waitStartedAt = Date.now();
         waitForPeer();
 
-        await syncPromise;
+        await orCancelled(syncPromise);
         stopWaiting();
 
         const changedDomains = new Set<string>();
@@ -409,10 +504,7 @@ async function runDeviceSyncRound(
             const updated = await hydrateFromIrohDocs();
             for (const d of updated) changedDomains.add(d);
         }
-        if (cancelled()) {
-            log("Sync cancelled before final merge");
-            return { success: false, domainsUpdated: [], error: "Sync cancelled" };
-        }
+        if (cancelled()) throw new Error(SYNC_CANCELLED);
 
         const liveEntries: Record<string, string> = {};
         for (const [k, v] of syncRuntime.pendingDocsEntries) {
@@ -429,17 +521,14 @@ async function runDeviceSyncRound(
         const postWaitBooks = useLibraryStore.getState().books.length;
         debug(`[sync] After wait: ${postWaitBooks} books`);
 
-        if (cancelled()) {
-            log("Sync cancelled after metadata sync");
-            setStatus("idle", "Sync cancelled");
-            return { success: false, domainsUpdated: [], error: "Sync cancelled" };
-        }
+        if (cancelled()) throw new Error(SYNC_CANCELLED);
 
         if (!_syncActivityDetected) {
             // The peer never finished a sync with us: it was not reached. Not a
             // success, so the data stays dirty and the next round retries.
-            const summary = "Peer offline";
-            log(`Sync incomplete. ${summary}`);
+            const summary = peerWentSilent
+                ? "The other device answers but its sync is stuck. Restart Theorem on both devices and try again."
+                : "Peer offline";
             setStatus("error", summary);
             if (notifyOnComplete) {
                 void notifySync("Sync Issue", summary);
@@ -448,9 +537,6 @@ async function runDeviceSyncRound(
         }
 
         const pendingDownloads = useLibraryStore.getState().books.filter(b => b.syncedWithoutFile === true && b.blobHash).length;
-        if (pendingDownloads > 0) {
-            log(`${pendingDownloads} book(s) available for on-demand download`);
-        }
 
         let summary: string;
         if (changedDomains.size > 0) {
@@ -484,7 +570,6 @@ async function runDeviceSyncRound(
             summary += ` · ${roundConflicts} conflict${roundConflicts === 1 ? "" : "s"} to review`;
         }
 
-        log(`Sync complete. ${summary}`);
         setStatus("synced", summary);
         syncRuntime.lastSyncPeerId = peerDeviceId;
 
@@ -500,10 +585,9 @@ async function runDeviceSyncRound(
         return { success: true, domainsUpdated: [...changedDomains], conflicts: roundConflicts > 0 ? roundConflicts : undefined };
     } catch (error: unknown) {
         const errMsg = error instanceof Error ? error.message : String(error);
-        log(`Sync failed: ${errMsg}`);
         if (cancelled()) {
-            setStatus("idle", "Sync cancelled");
-            return { success: false, domainsUpdated: [], error: "Sync cancelled" };
+            setStatus("idle", SYNC_CANCELLED);
+            return cancelledResult();
         }
         setStatus("error", errMsg);
         if (notifyOnComplete) {
@@ -511,13 +595,17 @@ async function runDeviceSyncRound(
         }
         return { success: false, domainsUpdated: [], error: errMsg };
     } finally {
+        stopWaiting();
+        stopListeningForCancel();
         syncRuntime.isMerging = false;
         syncRuntime.roundCancelToken = -1;
     }
 }
 
+/** Stops the running round and those waiting for their turn; their callers get "Sync cancelled" at once. */
 export function cancelRunningSync(): void {
     syncRuntime.cancelGeneration++;
+    for (const handler of [..._cancelHandlers]) handler();
     clearProgressiveBookBatch();
     import("../store").then(({ useUIStore }) => useUIStore.getState().setDownloadingBook(undefined)).catch(() => {});
     setStatus("idle", "Sync cancelled");
@@ -685,10 +773,13 @@ async function autoSyncRound(force = false): Promise<void> {
     if (devices.length === 0 && !cloudReady) return;
 
     _isAutoSyncing = true;
+    const cancelToken = syncRuntime.cancelGeneration;
+    const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
     try {
         let anySynced = false;
         if (settings.deviceSync?.autoSyncEnabled) {
             for (const device of devices) {
+                if (cancelled()) break;
                 const result = await runDeviceSync(device.deviceId);
                 if (result.success) {
                     anySynced = true;
@@ -700,7 +791,7 @@ async function autoSyncRound(force = false): Promise<void> {
             _lastMutationKind === "reading" &&
             Date.now() - _lastCloudSyncAt < CLOUD_READING_MIN_INTERVAL_MS;
         const skipCloudForRateLimit = !force && Date.now() < _cloudRateLimitedUntil;
-        if (cloudReady && !skipCloudForReading && !skipCloudForRateLimit) {
+        if (cloudReady && !skipCloudForReading && !skipCloudForRateLimit && !cancelled()) {
             const cloudResult = await runCloudSync();
             if (cloudResult.success) {
                 _lastCloudSyncAt = Date.now();

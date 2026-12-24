@@ -34,7 +34,7 @@ import {
     wasm_cloud_unlock_key,
     wasm_cloud_zstd_raw_frame,
 } from "../wasm/theorem_core.js";
-import type { CloudSyncReport } from "./cloud-sync";
+import type { CloudSyncOutcome } from "./cloud-sync";
 
 const SYNC_PROTOCOL = 6;
 const WEB_DEVICE_ID = "web";
@@ -177,6 +177,19 @@ async function loadSyncState(uid: string): Promise<PersistedWebSyncState> {
         // Fall through to clean initial state.
     }
     return { keyEpoch: 0, lastCloudSeq: 0, lastCloudSyncAt: null, markers: {} };
+}
+
+/**
+ * The saved position, or a fresh start when it belongs to another sync key: a
+ * reset empties the cloud, so numbering starts over and everything held here
+ * has to be offered again.
+ */
+export function syncStateForKey(
+    saved: PersistedWebSyncState,
+    keyEpoch: number,
+): PersistedWebSyncState {
+    if (saved.keyEpoch === 0 || saved.keyEpoch === keyEpoch) return saved;
+    return { ...saved, keyEpoch, lastCloudSeq: 0, markers: {} };
 }
 
 async function saveSyncState(uid: string, state: PersistedWebSyncState): Promise<void> {
@@ -455,9 +468,9 @@ async function uploadMissingWebBookBlobs(
     }
 }
 
-let inFlightWebSync: Promise<CloudSyncReport> | null = null;
+let inFlightWebSync: Promise<CloudSyncOutcome> | null = null;
 
-export function webCloudSyncNow(): Promise<CloudSyncReport> {
+export function webCloudSyncNow(): Promise<CloudSyncOutcome> {
     if (inFlightWebSync) return inFlightWebSync;
     inFlightWebSync = runWebCloudSyncNow().finally(() => {
         inFlightWebSync = null;
@@ -465,7 +478,7 @@ export function webCloudSyncNow(): Promise<CloudSyncReport> {
     return inFlightWebSync;
 }
 
-async function runWebCloudSyncNow(): Promise<CloudSyncReport> {
+async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
     const status = await webFetchAccountStatus();
     if (!status.signedIn || !status.uid) {
         throw new Error("Sign in first via Theorem Cloud.");
@@ -478,7 +491,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncReport> {
     const ok = await initTheoremCoreWasm();
     if (!ok) throw new Error("Crypto WASM runtime unavailable");
 
-    const syncState = await loadSyncState(uid);
+    const syncState = syncStateForKey(await loadSyncState(uid), dekSession.keyEpoch);
     let lastCloudSeq = syncState.lastCloudSeq;
     let currentEpoch = dekSession.keyEpoch;
     let pulledDeltas = 0;

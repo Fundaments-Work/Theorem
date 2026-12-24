@@ -482,6 +482,7 @@ pub fn run() {
             cloud_sync::cloud_key_setup,
             cloud_sync::cloud_key_unlock,
             cloud_sync::cloud_sync_now,
+            cloud_sync::cloud_sync_cancel,
             cloud_sync::cloud_upload_book_blob,
             cloud_sync::cloud_download_book_blob,
             cloud_sync::cloud_download_book,

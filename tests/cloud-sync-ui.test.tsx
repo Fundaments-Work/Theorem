@@ -177,3 +177,110 @@ describe("CloudSyncSection", () => {
         expect(document.body.textContent).not.toContain("u_alice");
     });
 });
+
+describe("an account that already has a sync key (#240)", () => {
+    const status = (extra: object = {}) => ({
+        signedIn: true, uid: "u_alice", email: null, keyEpoch: 0, keyUnlocked: false,
+        lastCloudSeq: 0, lastCloudSyncAt: null, apiOrigin: "https://api.theorem.fundaments.work",
+        ...extra,
+    });
+    const button = (label: string) =>
+        Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent?.includes(label));
+    const passphraseInput = () =>
+        document.querySelector<HTMLInputElement>('input[aria-label="Sync passphrase"]');
+    const click = async (label: string) => {
+        await act(async () => button(label)!.click());
+        await flush();
+    };
+    const setupCalls = () => h.invoke.mock.calls.filter(([cmd]) => cmd === "cloud_key_setup");
+
+    beforeEach(() => h.invoke.mockReset());
+    afterEach(() => {
+        vi.useRealTimers();
+        unmountAll();
+    });
+
+    it.each([["desktop", false], ["Android", true]])("offers unlock and reset on %s", async (_name, mobile) => {
+        h.mobile = mobile;
+        // This device recorded no key; the server knows of one.
+        h.invoke.mockImplementation(async (cmd: string, args?: { refresh?: boolean }) =>
+            cmd === "cloud_auth_status" ? status({ keyEpoch: args?.refresh ? 2 : 0 }) : null);
+        render(<CloudSyncSection />);
+        await flush();
+        h.mobile = false;
+
+        expect(passphraseInput()).not.toBeNull();
+        expect(button("Forgot")).toBeDefined();
+        expect(document.body.textContent).not.toContain("Finish setting up");
+        expect(setupCalls()).toHaveLength(0);
+    });
+
+    it("does not offer setup before the server answered", async () => {
+        h.invoke.mockImplementation(async (cmd: string, args?: { refresh?: boolean }) =>
+            cmd === "cloud_auth_status" ? (args?.refresh ? new Promise(() => {}) : status()) : null);
+        render(<CloudSyncSection />);
+        await flush();
+        expect(document.body.textContent).toContain("Checking your account");
+        expect(document.body.textContent).not.toContain("Finish setting up");
+    });
+
+    it("signing in asks for the passphrase and never creates a key", async () => {
+        let signedIn = false;
+        h.invoke.mockImplementation(async (cmd: string, args?: { refresh?: boolean }) => {
+            if (cmd === "cloud_auth_status") return status({ signedIn, keyEpoch: args?.refresh ? 1 : 0 });
+            if (cmd === "cloud_auth_start_device_login") {
+                return { deviceCode: "d", userCode: "WXYZ-2345", verificationUri: "https://x.test", expiresIn: 600, interval: 1 };
+            }
+            if (cmd === "cloud_auth_poll_device_login") return (signedIn = true);
+            return null;
+        });
+        render(<CloudSyncSection />);
+        await flush();
+        vi.useFakeTimers();
+        await act(async () => button("Sign in to Cloud Sync")!.click());
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+
+        expect(signedIn).toBe(true);
+        expect(setupCalls()).toHaveLength(0);
+        expect(passphraseInput()).not.toBeNull();
+    });
+
+    it("a key set up elsewhere meanwhile turns setup into unlock", async () => {
+        let conflicted = false;
+        h.invoke.mockImplementation(async (cmd: string) => {
+            if (cmd === "cloud_auth_status") return status({ keyEpoch: conflicted ? 1 : 0 });
+            if (cmd === "cloud_key_setup") {
+                conflicted = true;
+                throw { kind: "conflict", message: "Sync is already set up for this account." };
+            }
+            return null;
+        });
+        render(<CloudSyncSection />);
+        await flush();
+        await click("Enable");
+        expect(document.body.textContent).toContain("Sync is already set up for this account.");
+        expect(document.body.textContent).not.toContain("[object Object]");
+        expect(passphraseInput()).not.toBeNull();
+    });
+
+    it("sends the passphrase exactly as typed and explains a wrong one", async () => {
+        h.invoke.mockImplementation(async (cmd: string) => {
+            if (cmd === "cloud_auth_status") return status({ keyEpoch: 1 });
+            if (cmd === "cloud_key_unlock") throw { kind: "crypto", message: "tag mismatch" };
+            return null;
+        });
+        render(<CloudSyncSection />);
+        await flush();
+        const input = passphraseInput()!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, " spaced pass ");
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await click("Unlock");
+        expect(h.invoke).toHaveBeenCalledWith(
+            "cloud_key_unlock",
+            expect.objectContaining({ passphrase: " spaced pass " }),
+        );
+        expect(document.body.textContent).toContain("Incorrect passphrase or backup words");
+    });
+});
