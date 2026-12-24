@@ -30,6 +30,7 @@ const KnapTemplateEditor = lazy(() => import("./KnapTemplateEditor").then(m => (
 import { ACCENT_PRESET_COLORS } from "../../core/lib/design-tokens";
 import { ExportLogsButton } from "./ExportLogsButton";
 import { HELP_ACTION_CLASS } from "./help-action-styles";
+import { ReleaseNotes } from "./ReleaseNotes";
 import { BackupSection } from "./BackupSection";
 import { LibraryFoldersSection } from "./LibraryFoldersSection";
 import { MomoIcon } from "../../ui/MomoIcon";
@@ -1530,9 +1531,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                  <div className="space-y-2">
                                      <div className="p-3 border border-[var(--color-accent)]/20 bg-[var(--color-accent)]/5">
                                          <p className="text-[12px]">{updateInfo.prerelease ? "Beta" : "Update"} Available: v{updateInfo.version}</p>
-                                         {updateInfo.body ? (
-                                             <p className="text-[11px] text-[color:var(--color-text-secondary)] mt-1">{updateInfo.body}</p>
-                                         ) : null}
+                                         <ReleaseNotes body={updateInfo.body} />
                                      </div>
                                      {!updateInfo.prerelease ? (
                                          <button
