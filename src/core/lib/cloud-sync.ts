@@ -165,15 +165,16 @@ export function cloudKeyUnlock(
 
 /**
  * Runs a native round. Go through `runCloudSync` (sync-orchestrator) instead,
- * which applies the pulled entries to the stores.
+ * which applies the pulled entries to the stores. The round id lets a cancel
+ * that arrives before the native side starts waiting still target this round.
  */
-export function cloudSyncNow(): Promise<CloudSyncOutcome> {
-    return call<CloudSyncOutcome>("cloud_sync_now");
+export function cloudSyncNow(roundId?: string): Promise<CloudSyncOutcome> {
+    return call<CloudSyncOutcome>("cloud_sync_now", roundId ? { roundId } : undefined);
 }
 
 /** Stops the running native round, which then resolves with `cancelled`. */
-export function cloudSyncCancel(): Promise<void> {
-    return call<void>("cloud_sync_cancel");
+export function cloudSyncCancel(roundId?: string): Promise<void> {
+    return call<void>("cloud_sync_cancel", roundId ? { roundId } : undefined);
 }
 
 export function cloudDownloadBook(bookId: string): Promise<string> {

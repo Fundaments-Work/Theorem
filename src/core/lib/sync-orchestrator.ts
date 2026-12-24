@@ -219,14 +219,27 @@ export async function runCloudSync(notifyOnComplete = false): Promise<SyncResult
     return runDeviceSync(CLOUD_PEER_ID, undefined, notifyOnComplete);
 }
 
+let _cloudRoundSeq = 0;
+function newCloudRoundId(): string {
+    _cloudRoundSeq += 1;
+    const unique = typeof globalThis.crypto?.randomUUID === "function"
+        ? globalThis.crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    return `${unique}-${_cloudRoundSeq}`;
+}
+
 async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult> {
     const cancelToken = syncRuntime.cancelGeneration;
     const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
     const cloud = await import("./cloud-sync");
     if (cancelled()) return cancelledResult();
     syncRuntime.isMerging = true;
+    const roundId = newCloudRoundId();
+    let nativeStarted = false;
     const stopListeningForCancel = onSyncCancelled(() => {
-        void cloud.cloudSyncCancel().catch(() => undefined);
+        // Before the native round is invoked there is nothing to stop, and the
+        // cancelled() checks below return without starting it.
+        if (nativeStarted) void cloud.cloudSyncCancel(roundId).catch(() => undefined);
     });
     let progressUnlisten: (() => void) | undefined;
     try {
@@ -236,7 +249,13 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
         });
         await flushAllPersistence().catch(() => undefined);
         if (cancelled()) return cancelledResult();
-        const report = await cloud.cloudSyncNow();
+        nativeStarted = true;
+        let report;
+        try {
+            report = await cloud.cloudSyncNow(roundId);
+        } finally {
+            nativeStarted = false;
+        }
         const pulledEntries = report.pulledEntries ?? {};
         const pulledKeys = Object.keys(pulledEntries);
         if (pulledKeys.length > 0) {
@@ -350,7 +369,7 @@ async function runDeviceSyncRound(
 
         // Only this peer's `docs-sync-finished` ends the wait: the events are
         // global, and another peer's must not end this round early.
-        const peerNodeId = await peerNodeIdFor(peerDeviceId);
+        const peerNodeId = await orCancelled(peerNodeIdFor(peerDeviceId));
 
         showStep("Connecting to the other device...");
 
@@ -479,8 +498,12 @@ async function runDeviceSyncRound(
             entriesUnlisten?.();
         };
 
+        // A cancel that arrived while listeners were being set up must not
+        // start a fresh native exchange.
+        if (cancelled()) throw new Error(SYNC_CANCELLED);
         const docsSyncError = await orCancelled(docsSyncNow(peerDeviceId));
         if (docsSyncError) {
+            if (cancelled()) throw new Error(SYNC_CANCELLED);
             const isOffline = docsSyncError.includes("offline") || docsSyncError.includes("timeout");
             const errorMsg = isOffline
                 ? `Peer is offline — try again later`

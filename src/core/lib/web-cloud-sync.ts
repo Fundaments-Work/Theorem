@@ -188,7 +188,15 @@ export function syncStateForKey(
     saved: PersistedWebSyncState,
     keyEpoch: number,
 ): PersistedWebSyncState {
-    if (saved.keyEpoch === 0 || saved.keyEpoch === keyEpoch) return saved;
+    if (keyEpoch <= 0 || saved.keyEpoch === keyEpoch) return saved;
+    if (saved.keyEpoch === 0) {
+        // Untagged state with a position or markers was written before the
+        // epoch was recorded: treat it like another key's position.
+        if (saved.lastCloudSeq === 0 && Object.keys(saved.markers).length === 0) {
+            return { ...saved, keyEpoch };
+        }
+        return { ...saved, keyEpoch, lastCloudSeq: 0, markers: {} };
+    }
     return { ...saved, keyEpoch, lastCloudSeq: 0, markers: {} };
 }
 
@@ -624,10 +632,11 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         const externalObjects: Record<string, string> = {};
         const objectSpecs: Array<{ objHmac: string; sizeBytes: number }> = [];
         const extPayloads = new Map<string, Uint8Array>();
+        const pushedMarkers: Record<string, string> = {};
         const encoder = new TextEncoder();
 
         for (const item of changed) {
-            if (item.marker) nextMarkers[item.key] = item.marker;
+            if (item.marker) pushedMarkers[item.key] = item.marker;
             const itemBytes = encoder.encode(item.value);
             if (itemBytes.byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES) {
                 const objHmac = wasm_cloud_blinded_object_hmac(dekSession.dekB64, itemBytes);
@@ -723,6 +732,9 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         const commit = (await commitRes.json()) as PushCommitResponse;
         lastCloudSeq = commit.seq;
         pushedSeq = commit.seq;
+        // Only a committed push proves these entries reached the cloud; a
+        // failed or retried commit must find them still changed.
+        Object.assign(nextMarkers, pushedMarkers);
         break;
     }
 

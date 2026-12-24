@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -42,8 +43,10 @@ const MAX_DELTA_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SEQ_CONFLICT_RETRIES: usize = 2;
 
 static CLOUD_SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-/// Wakes the rounds running now; with none running, a cancel has no effect.
+/// Wakes the running round; `CLOUD_SYNC_CANCEL_ROUND` makes a cancel that
+/// arrives before the round reaches its wait target only that round.
 static CLOUD_SYNC_CANCEL: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static CLOUD_SYNC_CANCEL_ROUND: StdMutex<Option<String>> = StdMutex::new(None);
 static CLOUD_AUTH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static CLOUD_EVENT_STREAM_CANCEL: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>> =
     std::sync::Mutex::new(None);
@@ -587,11 +590,15 @@ fn apply_server_key_epoch(
     if server_epoch == local_epoch {
         return Ok(());
     }
+    // Never lower the recorded epoch: a lower server value is stale, whether
+    // or not the local key is still present.
+    if server_epoch < local_epoch {
+        return Ok(());
+    }
     if cloud_keystore::load_dek(data_dir)?.is_some() {
-        // The held key is only outdated when the server moved past its epoch.
         // Epoch 0 next to a key was left by sign-ins before 1.6.5; the next
-        // round records the right one.
-        if local_epoch == 0 || server_epoch < local_epoch {
+        // round checks the key against the server's envelope and records it.
+        if local_epoch == 0 {
             return Ok(());
         }
         cloud_keystore::clear_dek(data_dir);
@@ -999,6 +1006,44 @@ async fn run_cloud_sync_round_with_clients(
     Ok(report)
 }
 
+fn take_pending_cancel(round_id: &str) -> bool {
+    let mut pending = CLOUD_SYNC_CANCEL_ROUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let matches = pending
+        .as_deref()
+        .is_some_and(|id| id.is_empty() || id == round_id);
+    if matches {
+        *pending = None;
+    }
+    matches
+}
+
+/// Waits for a cancel. With a round id, a cancel that arrived before this
+/// future was polled is taken from the pending slot without losing it.
+async fn wait_for_cancel(cancel: &tokio::sync::Notify, round_id: Option<&str>) {
+    let Some(round_id) = round_id else {
+        cancel.notified().await;
+        return;
+    };
+    loop {
+        let notified = cancel.notified();
+        tokio::pin!(notified);
+        // Register before checking the pending slot: a cancel between the
+        // check and the wait then wakes this future.
+        notified.as_mut().enable();
+        if take_pending_cancel(round_id) {
+            return;
+        }
+        notified.await;
+    }
+}
+
+struct RoundCancel<'a> {
+    notify: &'a tokio::sync::Notify,
+    round_id: Option<&'a str>,
+}
+
 /// Runs a round until it ends or `cancel` is notified. A cancelled round stops
 /// at its next network wait: each SQLite step has either happened or not.
 async fn run_cancellable_round(
@@ -1008,12 +1053,12 @@ async fn run_cancellable_round(
     api_client: &reqwest::Client,
     r2_client: &reqwest::Client,
     progress: ProgressSink<'_>,
-    cancel: &tokio::sync::Notify,
+    cancel: RoundCancel<'_>,
 ) -> Result<CloudSyncOutcome, AppError> {
     let mut report = CloudSyncReport::default();
     let ended = tokio::select! {
         biased;
-        () = cancel.notified() => None,
+        () = wait_for_cancel(cancel.notify, cancel.round_id) => None,
         res = cloud_sync_round(
             data_dir, store, api_origin, api_client, r2_client, progress, &mut report,
         ) => Some(res),
@@ -2007,7 +2052,10 @@ pub async fn cloud_key_unlock(
 }
 
 #[tauri::command]
-pub async fn cloud_sync_now(app: tauri::AppHandle) -> Result<CloudSyncOutcome, StructuredAppError> {
+pub async fn cloud_sync_now(
+    app: tauri::AppHandle,
+    round_id: Option<String>,
+) -> Result<CloudSyncOutcome, StructuredAppError> {
     use tauri::Emitter;
 
     let (dir, store) = app_store(&app)?;
@@ -2023,15 +2071,22 @@ pub async fn cloud_sync_now(app: tauri::AppHandle) -> Result<CloudSyncOutcome, S
         api_client,
         r2_client,
         &progress,
-        &CLOUD_SYNC_CANCEL,
+        RoundCancel {
+            notify: &CLOUD_SYNC_CANCEL,
+            round_id: round_id.as_deref(),
+        },
     )
     .await?;
     Ok(outcome)
 }
 
 /// Stops the running `cloud_sync_now`, which then returns `cancelled: true`.
+/// A round id targets that round, including one that has not reached its wait yet.
 #[tauri::command]
-pub async fn cloud_sync_cancel() {
+pub async fn cloud_sync_cancel(round_id: Option<String>) {
+    *CLOUD_SYNC_CANCEL_ROUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(round_id.unwrap_or_default());
     CLOUD_SYNC_CANCEL.notify_waiters();
 }
 
@@ -2803,6 +2858,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_locked_device_does_not_lower_its_recorded_epoch() {
+        let device = TestDevice::signed_in("dev_a");
+        device.record_state(2, 7);
+        device.apply_epoch(1);
+        let status = device.status();
+        assert_eq!((status.key_epoch, status.key_unlocked), (2, false));
+        assert_eq!(device.state(), (2, 7));
+    }
+
     #[tokio::test]
     async fn signing_in_again_keeps_the_key_epoch_and_position() {
         let (_, origin, server) = mock_server(MockServerState::default()).await;
@@ -2931,7 +2996,10 @@ mod tests {
                 &client,
                 &client,
                 &progress,
-                &cancel,
+                RoundCancel {
+                    notify: &cancel,
+                    round_id: None,
+                },
             ),
         )
         .await
@@ -2957,6 +3025,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cancel_before_the_round_starts_targets_only_that_round() {
+        let (_state, origin, server) = mock_server(MockServerState::default()).await;
+        let b = synced_pair(&origin).await;
+        let client = test_client();
+        let idle_cancel = tokio::sync::Notify::new();
+
+        // The UI can cancel a round before the native command reaches its
+        // wait; the round must still stop at once, without touching a later one.
+        cloud_sync_cancel(Some("round-started-late".to_string())).await;
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_cancellable_round(
+                b.path(),
+                &b.store,
+                &origin,
+                &client,
+                &client,
+                &|_| {},
+                RoundCancel {
+                    notify: &idle_cancel,
+                    round_id: Some("round-started-late"),
+                },
+            ),
+        )
+        .await
+        .expect("an early cancel ends the round at once")
+        .unwrap();
+        assert!(outcome.cancelled);
+        assert!(outcome.failure.is_none());
+        assert!(outcome.report.pulled_entries.is_empty());
+
+        // A cancel aimed at another round does not cancel this one.
+        cloud_sync_cancel(Some("another-round".to_string())).await;
+        let next = run_cancellable_round(
+            b.path(),
+            &b.store,
+            &origin,
+            &client,
+            &client,
+            &|_| {},
+            RoundCancel {
+                notify: &idle_cancel,
+                round_id: Some("this-round"),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!next.cancelled);
+        assert!(next.report.pushed_seq.is_some());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn a_failed_push_still_returns_what_was_pulled() {
         let (state, origin, server) = mock_server(MockServerState::default()).await;
         let b = synced_pair(&origin).await;
@@ -2971,7 +3092,10 @@ mod tests {
                 &client,
                 &client,
                 &|_| {},
-                &cancel,
+                RoundCancel {
+                    notify: &cancel,
+                    round_id: None,
+                },
             )
         };
         let outcome = round().await.unwrap();

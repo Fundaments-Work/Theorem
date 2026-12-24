@@ -134,7 +134,9 @@ describe("CloudSyncSection", () => {
         });
         await flush();
 
-        expect(h.invoke).toHaveBeenCalledWith("cloud_sync_now");
+        expect(h.invoke).toHaveBeenCalledWith("cloud_sync_now", {
+            roundId: expect.any(String),
+        });
         expect(document.body.textContent).toContain("Cloud sync complete.");
         expect(document.body.textContent).not.toContain("pulled=");
         expect(document.body.textContent).not.toContain("pushedSeq");

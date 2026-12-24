@@ -8,20 +8,46 @@ const listeners = new Map<string, Set<Handler>>();
 function emit(name: string, payload: unknown): void {
     for (const h of [...(listeners.get(name) ?? [])]) h({ payload });
 }
+interface ListenGate {
+    name: string;
+    reached: Promise<void>;
+    arrive: () => void;
+    release: () => void;
+    released: Promise<void>;
+}
+let listenGate: ListenGate | null = null;
+function pauseListen(name: string): ListenGate {
+    let arrive = () => {};
+    let release = () => {};
+    const reached = new Promise<void>((resolve) => { arrive = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const gate = { name, reached, arrive, release, released };
+    listenGate = gate;
+    return gate;
+}
 vi.mock("@tauri-apps/api/event", () => ({
     listen: async (name: string, cb: Handler) => {
         if (!listeners.has(name)) listeners.set(name, new Set());
         listeners.get(name)!.add(cb);
+        const gate = listenGate;
+        if (gate && gate.name === name) {
+            listenGate = null;
+            gate.arrive();
+            await gate.released;
+        }
         return () => { listeners.get(name)?.delete(cb); };
     },
 }));
 
-let ipc: Record<string, () => unknown> = {};
+type IpcHandler = (args?: Record<string, unknown>) => unknown;
+let ipc: Record<string, IpcHandler> = {};
 const calls: string[] = [];
+const invocations: Array<{ command: string; args?: Record<string, unknown> }> = [];
 vi.mock("@tauri-apps/api/core", () => ({
-    invoke: vi.fn(async (cmd: string) => {
+    invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
         calls.push(cmd);
-        if (ipc[cmd]) return ipc[cmd]();
+        invocations.push({ command: cmd, args });
+        if (ipc[cmd]) return ipc[cmd](args);
         return cmd === "sqlite_get_kv" ? "true" : null;
     }),
     convertFileSrc: (p: string) => p,
@@ -58,8 +84,10 @@ const pulledBook = (id: string) => ({
 beforeEach(async () => {
     vi.resetModules();
     listeners.clear();
+    listenGate = null;
     ipc = {};
     calls.length = 0;
+    invocations.length = 0;
     stores = await import("../src/core/store");
     orch = await import("../src/core/lib/sync-orchestrator");
     for (const s of [stores.useLibraryStore, stores.useSettingsStore, stores.useVocabularyStore, stores.useRssStore]) {
@@ -111,6 +139,21 @@ describe("a device round", () => {
         expect((await round).error).toBe("Sync cancelled");
     });
 
+    it("does not start docs sync when cancelled while listeners are being set up", async () => {
+        const gate = pauseListen("docs-sync-activity");
+        const round = orch.runDeviceSync("dev-1");
+        await vi.advanceTimersByTimeAsync(1_000);
+        await gate.reached;
+        expect(calls).not.toContain("docs_sync_now");
+
+        orch.cancelRunningSync();
+        gate.release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await round).error).toBe("Sync cancelled");
+        expect(calls).not.toContain("docs_sync_now");
+        expect(listeners.get("docs-sync-finished")?.size ?? 0).toBe(0);
+    });
+
     it("gives up on a peer that answers but never syncs", async () => {
         ipc.sync_probe_device = () => true;
         const round = orch.runDeviceSync("dev-1");
@@ -124,6 +167,15 @@ describe("a device round", () => {
 });
 
 describe("a cloud round", () => {
+    it("does not invoke or cancel native sync when cancelled before it starts", async () => {
+        const round = orch.runCloudSync();
+        orch.cancelRunningSync();
+        await vi.advanceTimersByTimeAsync(100);
+        expect((await round).error).toBe("Sync cancelled");
+        expect(invocations.some((call) => call.command === "cloud_sync_now")).toBe(false);
+        expect(invocations.some((call) => call.command === "cloud_sync_cancel")).toBe(false);
+    });
+
     it("shows its phase and count", async () => {
         let finish: (report: unknown) => void = () => {};
         ipc.cloud_sync_now = () => new Promise((resolve) => { finish = resolve; });
@@ -153,6 +205,10 @@ describe("a cloud round", () => {
         expect((await round).error).toBe("Sync cancelled");
         expect(ui().deviceSyncStatus).toBe("idle");
         expect(stores.useLibraryStore.getState().getBook("kept")).toBeDefined();
+        const started = invocations.find((call) => call.command === "cloud_sync_now");
+        const cancelled = invocations.find((call) => call.command === "cloud_sync_cancel");
+        expect(started?.args?.roundId).toEqual(expect.any(String));
+        expect(cancelled?.args?.roundId).toBe(started?.args?.roundId);
     });
 
     it("applies what it pulled before a failure and says what failed", async () => {
