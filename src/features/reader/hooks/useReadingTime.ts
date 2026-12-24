@@ -10,6 +10,8 @@ import { calculateWpm, computeExponentialMovingAverage } from "../lib/reading-ti
 import { addLocalDays, localDateKey } from "../../../core/lib/date-keys";
 import { calculateCurrentStreak, calculateLongestStreak } from "../../../core/lib/statistics";
 
+const IDLE_TIMEOUT_MS = 3 * 60_000;
+
 interface UseReadingTimeOptions {
     currentBookId: string | undefined;
     addReadingTime: (bookId: string, minutes: number) => void;
@@ -39,6 +41,7 @@ export function useReadingTime({
     const startedAtRef = useRef<number | null>(null);
     const accumulatedMsRef = useRef(new Map<string, number>());
     const startedMonotonicRef = useRef<number | null>(null);
+    const lastActivityMonotonicRef = useRef(typeof performance !== "undefined" ? performance.now() : 0);
     const readingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const updateStats = propUpdateStats ?? useSettingsStore.getState().updateStats;
     const statsRef = useRef(propStats ?? useSettingsStore.getState().stats);
@@ -180,10 +183,28 @@ export function useReadingTime({
         const flushReadingTime = (silent = false) => {
             if (startedAtRef.current !== null) {
                 const now = Date.now();
-                const elapsed = Math.max(0, performance.now() - (startedMonotonicRef.current ?? performance.now()));
+                const monotonicNow = performance.now();
+                let elapsed = Math.max(0, monotonicNow - (startedMonotonicRef.current ?? monotonicNow));
+                let endWall = now;
+                // After a long stretch with no pointer/key/scroll/touch input,
+                // stop crediting time at the idle cutoff instead of counting an
+                // open reader left on screen (or overnight) as reading.
+                const idleDeadline = lastActivityMonotonicRef.current + IDLE_TIMEOUT_MS;
+                if (monotonicNow > idleDeadline) {
+                    const excess = monotonicNow - idleDeadline;
+                    if (excess >= elapsed) {
+                        elapsed = 0;
+                        endWall = startedAtRef.current;
+                    } else {
+                        elapsed -= excess;
+                        endWall = now - excess;
+                    }
+                }
                 // A manual clock correction changes date assignment, never elapsed reading time.
-                const intervalStart = Math.abs(now - startedAtRef.current - elapsed) <= 1000 ? startedAtRef.current : now - elapsed;
-                for (const part of splitReadingInterval(intervalStart, now)) {
+                const intervalStart = Math.abs(endWall - startedAtRef.current - elapsed) <= 1000
+                    ? startedAtRef.current
+                    : endWall - elapsed;
+                for (const part of splitReadingInterval(intervalStart, endWall)) {
                     accumulatedMsRef.current.set(part.date, (accumulatedMsRef.current.get(part.date) ?? 0) + part.milliseconds);
                 }
                 startedAtRef.current = now;
@@ -198,8 +219,7 @@ export function useReadingTime({
             }
         };
 
-        const pauseReadingTime = (silent = true) => {
-            flushReadingTime(silent);
+        const stopReadingTimer = () => {
             if (readingIntervalRef.current) {
                 clearInterval(readingIntervalRef.current);
                 readingIntervalRef.current = null;
@@ -209,30 +229,73 @@ export function useReadingTime({
             lastPageTurnTimeRef.current = null;
         };
 
+        const pauseReadingTime = (silent = true) => {
+            flushReadingTime(silent);
+            stopReadingTimer();
+        };
+
         const resumeReadingTime = () => {
             if (startedAtRef.current === null) {
                 startedAtRef.current = Date.now();
                 startedMonotonicRef.current = performance.now();
+                lastActivityMonotonicRef.current = performance.now();
             }
             if (lastPageTurnTimeRef.current === null) {
                 lastPageTurnTimeRef.current = Date.now();
             }
             if (!readingIntervalRef.current) {
-                readingIntervalRef.current = setInterval(flushReadingTime, 60000);
+                readingIntervalRef.current = setInterval(() => {
+                    const monotonicNow = performance.now();
+                    if (startedAtRef.current !== null && monotonicNow - lastActivityMonotonicRef.current >= IDLE_TIMEOUT_MS) {
+                        flushReadingTime(false);
+                        stopReadingTimer();
+                        idlePaused = true;
+                        return;
+                    }
+                    flushReadingTime(false);
+                }, 60000);
             }
         };
+
+        let focused = true;
+        let idlePaused = false;
+        const markActivity = () => {
+            lastActivityMonotonicRef.current = performance.now();
+            if (idlePaused) {
+                idlePaused = false;
+                if (!document.hidden && focused) resumeReadingTime();
+            }
+        };
+        const activityEvents: (keyof DocumentEventMap)[] = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "scroll"];
+        for (const eventName of activityEvents) {
+            document.addEventListener(eventName, markActivity, { capture: true, passive: true });
+        }
 
         if (!document.hidden) resumeReadingTime();
 
         const handleVisibilityChange = () => {
             if (document.hidden) {
                 pauseReadingTime(true);
-            } else {
+            } else if (focused) {
+                idlePaused = false;
+                resumeReadingTime();
+            }
+        };
+        const handleBlur = () => {
+            focused = false;
+            pauseReadingTime(true);
+        };
+        const handleFocus = () => {
+            focused = true;
+            if (!document.hidden) {
+                idlePaused = false;
                 resumeReadingTime();
             }
         };
 
         document.addEventListener('visibilitychange', handleVisibilityChange);
+        window.addEventListener('blur', handleBlur);
+        window.addEventListener('focus', handleFocus);
         const unregisterPreFlush = registerPrePersistFlush(() => flushReadingTime(true));
 
         let cancelled = false;
@@ -241,10 +304,13 @@ export function useReadingTime({
             (async () => {
                 const { listen } = await import('@tauri-apps/api/event');
                 const unlistenPause = await listen('tauri://on-pause', () => {
-                    pauseReadingTime(true);
+                    if (!cancelled) pauseReadingTime(true);
                 });
                 const unlistenResume = await listen('tauri://on-resume', () => {
-                    resumeReadingTime();
+                    if (!cancelled && !document.hidden && focused) {
+                        idlePaused = false;
+                        resumeReadingTime();
+                    }
                 });
                 if (cancelled) {
                     unlistenPause();
@@ -262,6 +328,11 @@ export function useReadingTime({
                 readingIntervalRef.current = null;
             }
             document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.removeEventListener('blur', handleBlur);
+            window.removeEventListener('focus', handleFocus);
+            for (const eventName of activityEvents) {
+                document.removeEventListener(eventName, markActivity, { capture: true });
+            }
             unregisterPreFlush();
             tauriUnlisten.forEach((fn) => fn());
 

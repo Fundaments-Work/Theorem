@@ -19,6 +19,17 @@ export function countBooksReadThisYear(books: Book[], year = new Date().getFullY
 }
 
 /**
+ * Minimum active reading in a day for it to count toward a streak.
+ * A brief accidental reader open or a sub-minute blip records time but does
+ * not extend the streak.
+ */
+export const MIN_STREAK_MINUTES = 1;
+
+function isStreakDay(entry: DailyReadingActivity | undefined): boolean {
+    return !!entry && typeof entry.date === "string" && Number.isFinite(entry.minutes) && entry.minutes >= MIN_STREAK_MINUTES;
+}
+
+/**
  * Calculates the current consecutive reading streak in calendar days.
  *
  * Uses calendar day keys ("YYYY-MM-DD") via localDateKey/addLocalDays, making it
@@ -36,7 +47,7 @@ export function calculateCurrentStreak(
 
     const activeDates = new Set<string>();
     for (const a of dailyActivity) {
-        if (a && typeof a.date === "string" && a.minutes > 0) {
+        if (isStreakDay(a)) {
             activeDates.add(a.date);
         }
     }
@@ -73,7 +84,7 @@ export function calculateLongestStreak(
 
     const activeDates = new Set<string>();
     for (const a of dailyActivity) {
-        if (a && typeof a.date === "string" && a.minutes > 0) {
+        if (isStreakDay(a)) {
             activeDates.add(a.date);
         }
     }
