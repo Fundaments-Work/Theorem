@@ -84,6 +84,7 @@ export function LibraryPage() {
     const markBookUnread = useLibraryStore((state) => state.markBookUnread);
     const markBooksCompleted = useLibraryStore((state) => state.markBooksCompleted);
     const markBooksUnread = useLibraryStore((state) => state.markBooksUnread);
+    const restoreBooksCompletion = useLibraryStore((state) => state.restoreBooksCompletion);
     const addBookToCollection = useLibraryStore((state) => state.addBookToCollection);
     const addBooksToCollection = useLibraryStore((state) => state.addBooksToCollection);
     const removeBookFromCollection = useLibraryStore((state) => state.removeBookFromCollection);
@@ -568,7 +569,7 @@ export function LibraryPage() {
 
     const handleBatchMarkRead = useCallback(() => {
         const ids = [...selectedBooks];
-        markBooksCompleted(ids);
+        const before = markBooksCompleted(ids);
         clearSelection();
         setIsSelecting(false);
         toast.success(`Marked ${ids.length} ${ids.length === 1 ? "book" : "books"} as read`, {
@@ -576,16 +577,16 @@ export function LibraryPage() {
             action: {
                 label: "Undo",
                 onClick: () => {
-                    markBooksUnread(ids);
-                    toast.info(`Restored ${ids.length} ${ids.length === 1 ? "book" : "books"} to unread`);
+                    restoreBooksCompletion(before);
+                    toast.info(`Restored ${ids.length} ${ids.length === 1 ? "book" : "books"}`);
                 },
             },
         });
-    }, [selectedBooks, markBooksCompleted, markBooksUnread, clearSelection]);
+    }, [selectedBooks, markBooksCompleted, restoreBooksCompletion, clearSelection]);
 
     const handleBatchMarkUnread = useCallback(() => {
         const ids = [...selectedBooks];
-        markBooksUnread(ids);
+        const before = markBooksUnread(ids);
         clearSelection();
         setIsSelecting(false);
         toast.success(`Marked ${ids.length} ${ids.length === 1 ? "book" : "books"} as unread`, {
@@ -593,12 +594,12 @@ export function LibraryPage() {
             action: {
                 label: "Undo",
                 onClick: () => {
-                    markBooksCompleted(ids);
-                    toast.info(`Restored ${ids.length} ${ids.length === 1 ? "book" : "books"} to read`);
+                    restoreBooksCompletion(before);
+                    toast.info(`Restored ${ids.length} ${ids.length === 1 ? "book" : "books"}`);
                 },
             },
         });
-    }, [selectedBooks, markBooksUnread, markBooksCompleted, clearSelection]);
+    }, [selectedBooks, markBooksUnread, restoreBooksCompletion, clearSelection]);
 
     const handleShowInfo = useCallback((book: Book) => {
         setInfoModalBook(book);
