@@ -494,6 +494,13 @@ jobs:
 
       - uses: ./.github/actions/restore-release-frontend
 
+      - name: Configure Gradle Maven Central mirror
+        # Maven Central rate-limits shared GitHub runner IPs with HTTP 429.
+        # Gradle loads init scripts from $GRADLE_USER_HOME/init.d automatically.
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cp .github/gradle/maven-central-mirror.gradle "$HOME/.gradle/init.d/10-maven-central-mirror.gradle"
+
       - name: Initialize Android project
         run: pnpm tauri android init --ci
 

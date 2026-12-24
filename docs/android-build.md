@@ -174,6 +174,10 @@ Ensure Java 17 is installed and `JAVA_HOME` is set:
 export JAVA_HOME=/usr/lib/jvm/temurin-17-jdk
 ```
 
+### Maven Central HTTP 429
+
+Shared CI IPs can be rate-limited by Maven Central. Copy `.github/gradle/maven-central-mirror.gradle` to `~/.gradle/init.d/` (or pass `--init-script` to Gradle) to use Google's official Maven Central mirror with repository retries. The CodeQL and release workflows load it automatically.
+
 ## Architecture Support
 
 The default build creates a universal APK with all architectures:

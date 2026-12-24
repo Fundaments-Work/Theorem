@@ -1,0 +1,40 @@
+// Maven Central rate-limits shared GitHub-hosted runner IPs with HTTP 429.
+// Route Maven Central repositories through Google's official Maven Central
+// mirror in the Gradle builds started by this repository (CodeQL Android and
+// release APK/AAB builds). The mirror serves the same artifacts over HTTPS.
+//
+// Pass with `--init-script`, or install it under `$GRADLE_USER_HOME/init.d/`
+// (the release workflow does the latter).
+
+def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+// These are system properties read by Gradle's repository transport retry
+// policy. Keep retries generous as a fallback if a repository still returns a
+// transient error.
+System.setProperty("org.gradle.internal.repository.max.tentatives", "8")
+System.setProperty("org.gradle.internal.repository.initial.backoff", "2000")
+System.setProperty("org.gradle.internal.network.retry.max.attempts", "8")
+System.setProperty("org.gradle.internal.network.retry.initial.backOff", "2000")
+
+def redirectMavenCentral = { repositories ->
+    repositories.all { repository ->
+        if (repository instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+            def host = repository.url?.host
+            if (host == "repo.maven.apache.org" || host == "repo1.maven.org") {
+                repository.url = java.net.URI.create(mirror)
+            }
+        }
+    }
+}
+
+settingsEvaluated { settings ->
+    redirectMavenCentral(settings.pluginManagement.repositories)
+    redirectMavenCentral(settings.dependencyResolutionManagement.repositories)
+}
+
+allprojects {
+    buildscript {
+        redirectMavenCentral(repositories)
+    }
+    redirectMavenCentral(repositories)
+}

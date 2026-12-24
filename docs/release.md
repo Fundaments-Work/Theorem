@@ -67,13 +67,13 @@ than the tagged fix even though the rebuild reported success. Do not assume that
 the public assets match the tag, or that a deleted draft can be recovered. Keep
 the existing release untouched until a replacement is separately approved.
 
-**Android builds fail intermittently with a Maven Central `403`** (seen on 1.5.9):
+**Android builds fail intermittently with a Maven Central `403` or `429`** (seen on 1.5.9, 1.6.3 and 1.6.4):
 ```
 Could not GET 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/...'
 Received status code 403 from server: Forbidden
 > A problem occurred configuring project ':buildSrc'
 ```
-This is Gradle failing to download the Kotlin plugin — a network/upstream issue, **not** a code defect. Re-run the failed job and it will pass:
+This is Gradle hitting Maven Central's shared-IP rate limit — a network/upstream issue, **not** a code defect. CodeQL Android and release builds load `.github/gradle/maven-central-mirror.gradle`, which rewrites Maven Central URLs to Google's official mirror (`https://maven-central.storage-download.googleapis.com/maven2/`) and raises Gradle's repository retry policy. If a run still fails after exhausting retries, re-run the failed job:
 ```bash
 gh run rerun <run-id> --failed
 ```
@@ -201,7 +201,8 @@ Kotlin needs compilation for CodeQL analysis ([GitHub build modes](https://docs.
 To reproduce locally, resolve the API path with the workflow's `cargo metadata`
 command, then run its Gradle compilation command from `.github/codeql/android`
 with Java 17, Gradle 8.14.3 and Android SDK 36. Use a clean checkout without
-signing configuration. The reminder receiver regression tests run with
+signing configuration. Pass `--init-script .github/gradle/maven-central-mirror.gradle`
+when Maven Central rate-limits the local network; the workflow always loads it. The reminder receiver regression tests run with
 `gradle :folder:testDebugUnitTest` from the same project. They exercise the real
 receiver method with mocked Android boundaries, checking every allowed action
 and rejecting missing, unknown and lookalike actions before any context access.

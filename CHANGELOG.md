@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Android CI and CodeQL builds** — Route Gradle's Maven Central repositories through Google's official mirror with repository retries in CodeQL and release Android builds, avoiding intermittent Maven Central HTTP 429 failures on shared GitHub runners.
+
 ## [1.6.4] - 2026-12-24 (Pre-release)
 
 ### Fixed
