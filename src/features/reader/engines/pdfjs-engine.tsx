@@ -420,13 +420,14 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
             const fallbackGap = isSmall ? 8 : 16;
 
             const firstNode = pageNodes.length > 0 ? pageNodes[0] : null;
-            const secondNode = pageNodes.length > 1 ? pageNodes[1] : null;
+            // The first page of the next row: in two-page mode pages 1 and 2 share a row.
+            const nextRowNode = pageNodes[mode === 'two-page' ? 2 : 1] ?? null;
             const topPad = firstNode ? firstNode.offsetTop : fallbackTopPad;
             const defaultH = Math.max(1, getCssDimension(defHeightPt * PDF_TO_CSS_UNITS * currentScale, isDesktopWebKit)) + 2;
             const defaultW = Math.max(1, getCssDimension(defWidthPt * PDF_TO_CSS_UNITS * currentScale, isDesktopWebKit)) + 2;
-            const gap = (firstNode && secondNode && mode !== 'two-page')
-                ? Math.max(0, secondNode.offsetTop - (firstNode.offsetTop + firstNode.offsetHeight))
-                : (mode === 'two-page' ? (isSmall ? 12 : 24) : fallbackGap);
+            const gap = (firstNode && nextRowNode)
+                ? Math.max(0, nextRowNode.offsetTop - (firstNode.offsetTop + firstNode.offsetHeight))
+                : fallbackGap;
 
             const entries: PageLayoutEntry[] = new Array(total);
             const tops = new Float64Array(total);
@@ -444,8 +445,9 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
                 const halfW = containerWidth / 2;
                 for (let i = 0; i < total; i++) {
                     const pageNum = i + 1;
-                    const spreadIndex = Math.floor(pageNum / 2);
-                    const isLeft = pageNum % 2 === 0;
+                    // Same rows as getSpreads: [1,2], [3,4], ...
+                    const spreadIndex = Math.floor((pageNum - 1) / 2);
+                    const isLeft = pageNum % 2 === 1;
                     const top = topPad + spreadIndex * (defaultH + gap);
                     const left = isLeft
                         ? Math.max(0, halfW - spreadGap / 2 - defaultW)
