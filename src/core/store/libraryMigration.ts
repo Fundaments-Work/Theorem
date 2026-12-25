@@ -375,6 +375,9 @@ export function handleLibraryRehydrate(
                         return null;
                     }
                 }).filter(Boolean) as Book[];
+                // A sync can store a book again that was deleted here.
+                const tombstones = store.getState().deletionTombstones;
+                loadedBooks = loadedBooks.filter((book) => !isTombstoned(tombstones, "book", book.id));
             }
             const legacyBooks = await moveMissingLegacyRecords<Book>(
                 "books",
