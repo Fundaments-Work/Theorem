@@ -546,7 +546,6 @@
 }
 
 .ui-input {
-    width: 100%;
     min-height: var(--control-height-md);
     /* Form-control boundaries must clear 3:1 (WCAG 1.4.11); hairlines are decorative. */
     border: var(--border-width-interactive) solid var(--color-border-strong);

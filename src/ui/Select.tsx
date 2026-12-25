@@ -23,7 +23,7 @@ export function Select<T extends string = string>({ value, options, onChange, cl
         <select
             value={value}
             onChange={(event) => onChange(event.target.value as T)}
-            className={cn("ui-input", className)}
+            className={cn("ui-input w-full", className)}
             {...props}
         >
             {options.map((option) => (

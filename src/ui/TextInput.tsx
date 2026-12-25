@@ -8,5 +8,5 @@ export type TextInputProps = ComponentProps<"input">;
  * it rather than drawing a lighter one. Pair it with a visible `<label>` or an `aria-label`.
  */
 export function TextInput({ className, type = "text", ...props }: TextInputProps) {
-    return <input type={type} className={cn("ui-input", className)} {...props} />;
+    return <input type={type} className={cn("ui-input w-full", className)} {...props} />;
 }

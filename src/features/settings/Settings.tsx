@@ -865,10 +865,8 @@ export const SettingsPage = memo(function SettingsPage() {
                                     min={1}
                                     max={180}
                                     className={cn(
-                                        "w-20 px-3 py-1.5 text-sm",
+                                        "w-20 px-3 py-1.5 text-sm text-center",
                                         "bg-[var(--color-surface-muted)] text-[color:var(--color-text-primary)]",
-                                        "border-none focus:ring-2 focus:ring-[var(--color-accent)]",
-                                        "text-center"
                                     )}
                                 />
                                 <span className="text-sm text-[color:var(--color-text-secondary)]">min/day</span>
@@ -896,10 +894,8 @@ export const SettingsPage = memo(function SettingsPage() {
                                     min={1}
                                     max={100}
                                     className={cn(
-                                        "w-20 px-3 py-1.5 text-sm",
+                                        "w-20 px-3 py-1.5 text-sm text-center",
                                         "bg-[var(--color-surface-muted)] text-[color:var(--color-text-primary)]",
-                                        "border-none focus:ring-2 focus:ring-[var(--color-accent)]",
-                                        "text-center"
                                     )}
                                 />
                                 <span className="text-sm text-[color:var(--color-text-secondary)]">books/year</span>
@@ -935,10 +931,8 @@ export const SettingsPage = memo(function SettingsPage() {
                                     value={settings.dailyReminderTime}
                                     onChange={(e) => updateSettings({ dailyReminderTime: e.target.value })}
                                     className={cn(
-                                        "w-32 px-3 py-1.5 text-sm",
+                                        "w-auto min-w-[8.5rem] px-3 py-1.5 text-sm text-center",
                                         "bg-[var(--color-surface-muted)] text-[color:var(--color-text-primary)]",
-                                        "border-none focus:ring-2 focus:ring-[var(--color-accent)]",
-                                        "text-center"
                                     )}
                                 />
                             </SettingRow>
