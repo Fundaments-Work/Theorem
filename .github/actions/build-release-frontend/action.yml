@@ -3,13 +3,7 @@ description: Build and verify platform-independent frontend and icons once per w
 runs:
   using: composite
   steps:
-    - uses: pnpm/action-setup@v6
-    - uses: actions/setup-node@v7
-      with:
-        node-version: "22"
-        package-manager-cache: false
-    - shell: bash
-      run: pnpm install --frozen-lockfile
+    - uses: ./.github/actions/setup-node-pnpm
     - shell: bash
       run: pnpm foliate:check
     - shell: bash

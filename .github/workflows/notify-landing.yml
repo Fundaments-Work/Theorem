@@ -8,8 +8,6 @@ on:
       - 'ARCHITECTURE.md'
       - 'README.md'
       - 'CHANGELOG.md'
-  release:
-    types: [published]
   workflow_dispatch:
 
 concurrency:
@@ -25,6 +23,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions/notify-landing
       - uses: ./.github/actions/notify-landing
         with:
           ref: ${{ github.ref_name }}

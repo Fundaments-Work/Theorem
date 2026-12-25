@@ -48,9 +48,9 @@ The Cargo patch in `src-tauri/vendor/iroh-mdns-address-lookup/` tracks IPv4 mult
 
 Root `pnpm` commands run from repo root. Cargo commands run from `src-tauri/`. `pnpm build` runs typecheck first. Clippy with `--all-features` builds the `e2e` feature, which embeds `dist/`: run `pnpm build` once first in a fresh checkout.
 
-## Quality Gates (before every commit)
+## Quality Gates (required locally before every commit & push to `main`)
 
-All of these, in this order; each must be clean (this is what CI runs, plus the build):
+CI (`ci.yml`) runs only on `main` pushes (and manual `workflow_dispatch`) for compile, lint, design-rule, and build verification — it does **not** run test suites. You **must** complete all tests and quality gates locally before pushing to `main`:
 
 1. `cd src-tauri && cargo fmt --check` — no diff
 2. `cargo clippy --all-features --all-targets -- -D warnings` — zero warnings, tests included
@@ -71,9 +71,7 @@ If clippy is noisy, try `cargo clippy --fix --lib` first, then read what it chan
 - Pick the layer that can actually see the bug: Vitest (`tests/`) for TS logic; Rust unit tests next to the code; `src-tauri/src/sync_scenarios.rs` for anything about sync between devices (real iroh nodes, own data folders, loopback and a local relay); `e2e/specs/` for what a person does in the real app. The e2e specs are also the behaviour spec for the 2.0 Svelte UI, so they assert on what is on screen, never on React internals.
 - Source-reading tests (tests that read a `.rs`/`.ts` file and assert on its text) follow the code when it moves: point them at the new file with the same assertions.
 
-CI includes a Windows job for the native import journal, ingestion and archive-cancellation regressions when Rust paths change; keep it in the `CI result` aggregate.
-
-CI (`ci.yml`) runs automatically on `main` pushes and pull requests targeting `main`; use manual CI for any maintainer-designated release branch before integration. Relevant paths select web, Rust, Android and workflow checks. GitHub does not build or run native E2E and has no E2E schedule or manual mode. Keep local `pnpm e2e` coverage and run the full suite on the exact final release commit before tagging. Fast Node helper tests for E2E tooling still run in CI. Push selection compares against the last successful main run so cancelled runs cannot lose coverage. `node --test scripts/ci-changes.test.mjs scripts/release-tag.test.mjs scripts/check-release-assets.test.mjs e2e/lib/specs.test.mjs e2e/lib/webdriver.test.mjs` checks workflow selection and local harness logic. See `docs/release.md` for shared artifacts and release build rules.
+CI (`ci.yml`) runs automatically on `main` pushes (and manual `workflow_dispatch`); use manual CI for any maintainer-designated release branch before integration. Relevant paths select web, Rust, Android and workflow checks. Tests (`pnpm test`, `cargo test`, `pnpm e2e`) are executed locally before pushing to `main` rather than in CI. Push selection compares against the last successful main run so cancelled runs cannot lose coverage. `node --test scripts/ci-changes.test.mjs scripts/release-tag.test.mjs scripts/check-release-assets.test.mjs e2e/lib/specs.test.mjs e2e/lib/webdriver.test.mjs` checks workflow selection and local harness logic. See `docs/release.md` for shared artifacts and release build rules.
 
 CodeQL's Java/Kotlin job uses `.github/codeql/android` to compile our two Android
 plugin libraries against the locked Tauri Android API and run

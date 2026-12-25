@@ -1,0 +1,18 @@
+name: Setup Node.js and pnpm
+description: Install pnpm, configure Node.js 22 with pnpm store cache, and optionally install dependencies.
+inputs:
+  install:
+    description: Whether to run pnpm install --frozen-lockfile
+    default: "true"
+runs:
+  using: composite
+  steps:
+    # pnpm must be on PATH before setup-node so its built-in pnpm store cache works.
+    - uses: pnpm/action-setup@v6
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "22"
+        cache: pnpm
+    - if: inputs.install == 'true'
+      shell: bash
+      run: pnpm install --frozen-lockfile

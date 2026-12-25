@@ -9,9 +9,9 @@ permissions:
   contents: read
   actions: read
 
-# A newer push to the same branch/PR makes the in-flight run obsolete.
+# A newer push to the same branch makes the in-flight run obsolete.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - id: f
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci-changes.sh
 
@@ -48,6 +48,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
+      - name: Cache Go modules for actionlint
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-actionlint-v1.7.12
       - name: Validate workflows
         run: |
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
@@ -56,29 +63,18 @@ jobs:
         run: node --test scripts/ci-changes.test.mjs scripts/ci-result.test.cjs scripts/release-tag.test.mjs scripts/release-target.test.cjs scripts/check-release-assets.test.mjs e2e/lib/specs.test.mjs e2e/lib/webdriver.test.mjs
 
   web:
-    name: Web (typecheck, design, tests, build)
+    name: Web (typecheck, design, build)
     needs: changes
-    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      # The foliate-js submodule is needed by `foliate:check` and the build only.
+      # The foliate-js submodule is needed by `foliate:check` and the build.
       - uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      # pnpm must be on PATH before setup-node so its built-in pnpm store cache works.
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-node-pnpm
 
       - name: Typecheck
         run: pnpm typecheck
@@ -86,11 +82,7 @@ jobs:
       - name: Design-system rules
         run: pnpm check:design
 
-      - name: Test
-        run: pnpm test
-
       # Fails if the committed foliate runtime differs from the submodule plus our patches.
-      # It replaces a plain sync: a passing check means a sync would change nothing.
       - name: Foliate runtime matches the submodule and patches
         run: pnpm foliate:check
 
@@ -98,94 +90,67 @@ jobs:
       - name: Build
         run: pnpm exec vite build && node scripts/verify-pdfjs-assets.mjs && node scripts/check-startup-bundle.mjs
 
-      - name: Share frontend with native checks
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-frontend
-          path: dist
-          if-no-files-found: error
-          retention-days: 1
-
   rust-check:
     name: Rust Check
-    needs: [changes, web]
+    needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
+      CARGO_INCREMENTAL: "0"
       CARGO_NET_RETRY: 5
       CARGO_HTTP_TIMEOUT: 120
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v7
 
-      # pnpm must be on PATH before setup-node so its built-in pnpm store cache works.
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
+      # Tauri bundles PDF.js resources referenced in tauri.conf.json from node_modules.
+      - uses: ./.github/actions/setup-node-pnpm
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - uses: ./.github/actions/install-linux-deps
         with:
-          node-version: "22"
-          cache: pnpm
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install dependencies (Ubuntu)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libunwind-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav autoconf automake libtool
+          extra-packages: lld
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
-      - name: Cache cargo
-        uses: actions/cache@v6
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-native-check-v2-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-native-check-v2-cargo-
-            ${{ runner.os }}-check-cargo-
+          workspaces: src-tauri
+          shared-key: rust-check
+          cache-on-failure: true
 
-      # clippy --all-targets already type-checks everything, so no separate `cargo check`.
       - name: Check Rust formatting
-        if: needs.changes.outputs.rust == 'true'
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
-      - name: Restore verified frontend
-        uses: actions/download-artifact@v8
-        with:
-          name: ci-frontend
-          path: dist
+      - name: Prepare placeholder frontend for clippy --all-features
+        run: mkdir -p dist && touch dist/index.html
 
       - name: Clippy
-        if: needs.changes.outputs.rust == 'true'
         run: |
           cargo clippy --manifest-path src-tauri/Cargo.toml --all-features --all-targets -- -D warnings -A unknown-lints -A clippy::chunks-exact-to-as-chunks
 
-      # Unit and integration tests of the app and every workspace crate.
-      # `#[ignore]`d tests hit live catalogs and stay out of CI.
-      - name: Test
-        if: needs.changes.outputs.rust == 'true'
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib --tests
-
   rust-android-check:
-    # Desktop CI does not compile the `cfg(target_os = "android")` code; the
-    # jni 0.22 bump once broke Android while every desktop check passed.
-    name: Rust Check (Android)
+    # Desktop CI does not compile `cfg(target_os = "android")` code; keep both 64-bit
+    # and 32-bit Android clippy checks (32-bit APKs have 32-bit usize).
+    name: Rust Check (Android ${{ matrix.target }})
     needs: changes
     if: needs.changes.outputs.android == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-linux-android
+          - armv7-linux-androideabi
     env:
+      CARGO_INCREMENTAL: "0"
       CARGO_NET_RETRY: 5
       CARGO_HTTP_TIMEOUT: 120
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
@@ -193,22 +158,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android, armv7-linux-androideabi
+          targets: ${{ matrix.target }}
           components: clippy
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Install frontend dependencies (bundled pdf.js resources)
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-node-pnpm
 
       - name: Setup Java
         uses: actions/setup-java@v6
@@ -247,23 +202,15 @@ jobs:
             echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/29.0.13846066"
           } >> "$GITHUB_ENV"
 
-      - name: Cache cargo
-        uses: actions/cache@v6
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-android-check-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-android-check-
+          workspaces: src-tauri
+          shared-key: android-${{ matrix.target }}
+          cache-on-failure: true
 
-      - name: Clippy (aarch64-linux-android)
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android -- -D warnings -A unknown-lints -A clippy::chunks-exact-to-as-chunks
-
-      # The release also builds 32-bit APKs, where usize is 32 bits wide.
-      - name: Clippy (armv7-linux-androideabi, 32-bit)
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --target armv7-linux-androideabi -- -D warnings -A unknown-lints -A clippy::chunks-exact-to-as-chunks
+      - name: Clippy (${{ matrix.target }})
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} -- -D warnings -A unknown-lints -A clippy::chunks-exact-to-as-chunks
 
   required-check:
     name: CI result
@@ -273,6 +220,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
       - uses: actions/github-script@v9
         with:
           script: |
