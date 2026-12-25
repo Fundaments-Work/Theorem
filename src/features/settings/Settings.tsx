@@ -1001,7 +1001,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                 </div>
                                 <div className="flex items-center gap-2">
                                     <label className="sr-only" htmlFor="accent-hex">Custom color hex</label>
-                                    <div className="flex items-center border border-[var(--color-border)] bg-[var(--color-surface)]">
+                                    <div className="flex items-center border border-[var(--color-border-strong)] bg-[var(--color-background)]">
                                         <span className="pl-2 text-[11px] text-[color:var(--color-text-muted)]">#</span>
                                         <TextInput
                                             id="accent-hex"
@@ -1021,7 +1021,7 @@ export const SettingsPage = memo(function SettingsPage() {
                                             }}
                                             maxLength={6}
                                             placeholder="c6f135"
-                                            className="w-20 border-none bg-transparent px-2 py-1 text-[11px] font-mono text-[color:var(--color-text-primary)] outline-none"
+                                            className="w-24 !min-h-8 !border-0 !bg-transparent px-2 py-1 text-[11px] font-mono text-[color:var(--color-text-primary)] outline-none"
                                         />
                                     </div>
                                 </div>

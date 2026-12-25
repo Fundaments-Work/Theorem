@@ -793,7 +793,8 @@ function App() {
                     <Suspense fallback={null}><AnnouncementBar /></Suspense>
                     {!isReaderMode && <Suspense fallback={null}><ImportProgressPanel /></Suspense>}
 
-                            <main id="app-main" ref={mainScrollRef} className="flex flex-1 flex-col overflow-y-auto pb-[calc(var(--layout-bottom-nav-height)+var(--spacing-lg)+var(--safe-area-bottom))] md:px-8 md:py-6 scrollbar-solid overscroll-contain">
+                            <main id="app-main" ref={mainScrollRef} className="flex-1 overflow-y-auto md:px-8 md:py-6 scrollbar-solid overscroll-contain">
+                                <div className="flex min-h-full flex-col pb-[calc(var(--layout-bottom-nav-height)+var(--spacing-lg)+var(--safe-area-bottom))] md:pb-0">
                                 <div className={showLibraryRoute ? "flex flex-1 flex-col min-h-0" : "hidden"} aria-hidden={!showLibraryRoute}>
                                     {visitedRoutes.has("library") && (
                                     <RouteErrorBoundary>
@@ -856,6 +857,7 @@ function App() {
                                         </Suspense>
                                     </RouteErrorBoundary>
                                     )}
+                                </div>
                                 </div>
                             </main>
                         </div>
