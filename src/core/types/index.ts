@@ -515,6 +515,7 @@ export interface UIState {
     deviceSyncStatus: DeviceSyncStatus;
     deviceSyncMessage?: string;
     deviceSyncAt?: string;
+    activeSyncPeerId?: string;
     
     downloadingBookId?: string;
 

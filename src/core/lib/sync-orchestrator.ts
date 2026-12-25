@@ -11,6 +11,7 @@ import { clearProgressiveBookBatch, flushProgressiveBooksOnRoundEnd, initDocsLiv
 import { mergeIncomingData } from "./sync-merge-engine";
 import { hydrateFromIrohDocs, markProvisioningNeeded, provisionToIrohDocs } from "./sync-provision";
 import {
+    CLOUD_PEER_ID,
     debug,
     docsSyncNow,
     noteSyncProtocols,
@@ -19,6 +20,7 @@ import {
     syncRuntime,
     type SyncResult,
 } from "./sync-runtime-state";
+export { CLOUD_PEER_ID };
 
 export {
     annotationsByBook,
@@ -47,7 +49,7 @@ export {
     type SyncResult,
 } from "./sync-runtime-state";
 
-export const CLOUD_PEER_ID = "__theorem_cloud__";
+// Re-exported from sync-runtime-state above.
 
 export async function ensureResponderSyncReady(options?: { forceIroh?: boolean }): Promise<void> {
     if (!isTauri()) {
@@ -243,9 +245,9 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
     });
     let progressUnlisten: (() => void) | undefined;
     try {
-        setStatus("syncing", "Syncing with Theorem Cloud...");
+        setStatus("syncing", "Syncing with Theorem Cloud...", CLOUD_PEER_ID);
         progressUnlisten = await listenForCloudProgress((progress) => {
-            if (!cancelled()) setStatus("syncing", cloud.describeCloudSyncProgress(progress));
+            if (!cancelled()) setStatus("syncing", cloud.describeCloudSyncProgress(progress), CLOUD_PEER_ID);
         });
         await flushAllPersistence().catch(() => undefined);
         if (cancelled()) return cancelledResult();
@@ -282,7 +284,7 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
         }
         if (report.failure) throw new cloud.CloudSyncError(report.failure);
         _cloudRateLimitedUntil = 0;
-        setStatus("synced", report.mergedEntries > 0 ? "Cloud changes applied" : "Cloud synced");
+        setStatus("synced", report.mergedEntries > 0 ? "Cloud changes applied" : "Cloud synced", CLOUD_PEER_ID);
         if (notifyOnComplete && report.mergedEntries > 0) {
             void notifySync("Cloud Sync complete", `Applied ${report.mergedEntries} updates.`);
         }
@@ -296,7 +298,7 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
             _cloudRateLimitedUntil = Date.now() + 5 * 60_000;
         }
         const msg = cloud.cloudErrorMessage(e);
-        setStatus("error", msg);
+        setStatus("error", msg, CLOUD_PEER_ID);
         return { success: false, domainsUpdated: [], error: msg };
     } finally {
         progressUnlisten?.();
@@ -357,7 +359,7 @@ async function runDeviceSyncRound(
     /** The step the user sees, in the status line and next to the device. */
     const showStep = (msg: string) => {
         if (cancelled()) return;
-        setStatus("syncing", msg);
+        setStatus("syncing", msg, peerDeviceId);
         onProgress?.(msg);
     };
     let stopWaiting = () => {};
@@ -593,7 +595,7 @@ async function runDeviceSyncRound(
             summary += ` · ${roundConflicts} conflict${roundConflicts === 1 ? "" : "s"} to review`;
         }
 
-        setStatus("synced", summary);
+        setStatus("synced", summary, peerDeviceId);
         syncRuntime.lastSyncPeerId = peerDeviceId;
 
         if (notifyOnComplete) {
@@ -612,7 +614,7 @@ async function runDeviceSyncRound(
             setStatus("idle", SYNC_CANCELLED);
             return cancelledResult();
         }
-        setStatus("error", errMsg);
+        setStatus("error", errMsg, peerDeviceId);
         if (notifyOnComplete) {
             void notifySync("Sync Error", errMsg);
         }

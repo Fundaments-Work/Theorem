@@ -1655,26 +1655,50 @@ async fn push_local_delta(
         let prep: PushPrepareResponse = serde_json::from_slice(&prep_bytes)
             .map_err(|e| AppError::network(format!("invalid push prepare response: {e}")))?;
 
-        // Direct R2 PUT without Authorization header.
-        for target in &prep.object_targets {
-            if let Some((_, _, ct)) = ext_ciphertexts
-                .iter()
-                .find(|(_, hmac, _)| target.key.contains(hmac))
-            {
-                let put = r2_client
-                    .put(&target.upload_url)
-                    .header("content-length", ct.len().to_string())
-                    .timeout(OBJECT_TRANSFER_TIMEOUT)
-                    .body(ct.clone())
-                    .send()
-                    .await
-                    .map_err(|e| AppError::network(format!("object upload failed: {e}")))?;
-                if !put.status().is_success() {
-                    return Err(AppError::network(format!(
-                        "R2 object PUT returned HTTP {}",
-                        put.status().as_u16()
-                    )));
+        // Direct R2 PUT without Authorization header (bounded concurrency + progress).
+        let upload_jobs: Vec<(String, Vec<u8>)> = prep
+            .object_targets
+            .iter()
+            .filter_map(|target| {
+                ext_ciphertexts
+                    .iter()
+                    .find(|(_, hmac, _)| target.key.contains(hmac))
+                    .map(|(_, _, ct)| (target.upload_url.clone(), ct.clone()))
+            })
+            .collect();
+        let total_objects = upload_jobs.len();
+        if total_objects > 0 {
+            use futures::StreamExt;
+            let mut completed_objects = 0usize;
+            let mut stream = futures::stream::iter(upload_jobs.into_iter().map(|(url, ct)| {
+                let r2_client = r2_client.clone();
+                async move {
+                    let put = r2_client
+                        .put(&url)
+                        .header("content-length", ct.len().to_string())
+                        .timeout(OBJECT_TRANSFER_TIMEOUT)
+                        .body(ct)
+                        .send()
+                        .await
+                        .map_err(|e| AppError::network(format!("object upload failed: {e}")))?;
+                    if !put.status().is_success() {
+                        return Err(AppError::network(format!(
+                            "R2 object PUT returned HTTP {}",
+                            put.status().as_u16()
+                        )));
+                    }
+                    Ok::<(), AppError>(())
                 }
+            }))
+            .buffer_unordered(6);
+            while let Some(res) = stream.next().await {
+                res?;
+                completed_objects += 1;
+                progress(CloudSyncProgress {
+                    phase: CloudSyncPhase::Pushing,
+                    done: completed_objects,
+                    total: total_objects,
+                });
             }
         }
         let delta_put = r2_client
@@ -2446,10 +2470,18 @@ pub async fn cloud_start_event_stream(app: tauri::AppHandle) -> Result<(), Struc
                                                 .and_then(|v| v.get("seq").and_then(|s| s.as_u64()))
                                         });
                                         if let Some(seq) = seq {
-                                            let _ = app.emit(
-                                                "cloud-sync-seq-advanced",
-                                                serde_json::json!({ "seq": seq }),
-                                            );
+                                            let known_seq = store
+                                                .with_connection(load_cloud_state)
+                                                .ok()
+                                                .flatten()
+                                                .map(|s| s.4)
+                                                .unwrap_or(since_seq);
+                                            if seq > known_seq {
+                                                let _ = app.emit(
+                                                    "cloud-sync-seq-advanced",
+                                                    serde_json::json!({ "seq": seq }),
+                                                );
+                                            }
                                         }
                                     }
                                 }

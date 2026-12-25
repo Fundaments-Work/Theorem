@@ -21,6 +21,7 @@ import {
     type DeviceLoginStart,
 } from "../../core/lib/cloud-sync";
 import { cancelRunningSync, runCloudSync, SYNC_CANCELLED } from "../../core/lib/sync-orchestrator";
+import { CLOUD_PEER_ID } from "../../core/lib/sync-runtime-state";
 import { useUIStore } from "../../core/store";
 import {
     webCloudKeySetup,
@@ -459,9 +460,12 @@ export function CloudSyncSection() {
 
     const [status, setStatus] = useState<CloudStatus | null>(null);
     const [checkingAccount, setCheckingAccount] = useState(true);
+    const syncStatus = useUIStore((state) => state.deviceSyncStatus);
     const syncMessage = useUIStore((state) => state.deviceSyncMessage);
+    const activeSyncPeerId = useUIStore((state) => state.activeSyncPeerId);
     const [pendingLogin, setPendingLogin] = useState<DeviceLoginStart | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
+    const isCloudSyncing = busy === "sync" || (syncStatus === "syncing" && activeSyncPeerId === CLOUD_PEER_ID);
     const [notice, setNotice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -851,7 +855,7 @@ export function CloudSyncSection() {
                                 <div className="flex items-center gap-2 text-xs text-[color:var(--color-text-muted)]">
                                     <ShieldCheck className="w-4 h-4 text-[color:var(--color-accent)]" />
                                     <span role="status">
-                                        {busy === "sync"
+                                        {isCloudSyncing
                                             ? syncMessage || "Syncing..."
                                             : status?.lastCloudSyncAt
                                               ? `Last synced ${formatRelativeDate(status.lastCloudSyncAt)}`
@@ -859,7 +863,7 @@ export function CloudSyncSection() {
                                     </span>
                                 </div>
                                 <div className="flex gap-2">
-                                    {busy === "sync" ? (
+                                    {isCloudSyncing ? (
                                         <Button variant="ghost" onClick={cancelRunningSync}>
                                             Cancel
                                         </Button>

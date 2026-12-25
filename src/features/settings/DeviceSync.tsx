@@ -37,6 +37,7 @@ import {
     runDeviceSync,
     ensureResponderSyncReady,
 } from "../../core/lib/sync-orchestrator";
+import { CLOUD_PEER_ID } from "../../core/lib/sync-runtime-state";
 import { formatUpdatedDomainsMessage } from "../../core/lib/sync-domain-labels";
 import { useUIStore, useSettingsStore } from "../../core/store";
 import type {
@@ -192,6 +193,8 @@ export function DeviceSyncSection() {
 
     const syncStatus = useUIStore((state) => state.deviceSyncStatus);
     const syncMessage = useUIStore((state) => state.deviceSyncMessage);
+    const activeSyncPeerId = useUIStore((state) => state.activeSyncPeerId);
+    const showDeviceSyncBanner = syncStatus !== "idle" && activeSyncPeerId !== CLOUD_PEER_ID;
     const setDeviceSyncStatus = useUIStore(
         (state) => state.setDeviceSyncStatus,
     );
@@ -610,7 +613,7 @@ export function DeviceSyncSection() {
                 </div>
             )}
 
-            {syncStatus !== "idle" && (
+            {showDeviceSyncBanner && (
                 <div className="flex items-center gap-3 p-3 bg-[var(--color-surface-muted)] border border-[var(--color-border)]">
                     <StatusBadge status={syncStatus} />
                     {syncMessage && (
