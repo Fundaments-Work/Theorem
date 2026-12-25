@@ -332,10 +332,18 @@ fn fts_rowid(id: &str) -> i64 {
     i64::from_be_bytes(bytes)
 }
 
-fn remove_book_from_index(connection: &Connection, id: &str) -> rusqlite::Result<()> {
+fn remove_index_row(connection: &Connection, id: &str) -> rusqlite::Result<usize> {
     connection
         .prepare_cached("DELETE FROM books_fts WHERE rowid = ?1")?
-        .execute(params![fts_rowid(id)])?;
+        .execute(params![fts_rowid(id)])
+}
+
+/// Takes a deleted book out of the search index, also when its row is from an
+/// older version and has not been moved yet (the CLI can run before the app).
+fn remove_book_from_index(connection: &Connection, id: &str) -> rusqlite::Result<()> {
+    if remove_index_row(connection, id)? == 0 {
+        connection.execute("DELETE FROM books_fts WHERE id = ?1", params![id])?;
+    }
     Ok(())
 }
 
@@ -346,7 +354,7 @@ pub fn sqlite_index_book_fts_inner(
     title: &str,
     author: &str,
 ) -> rusqlite::Result<()> {
-    remove_book_from_index(connection, book_id)?;
+    remove_index_row(connection, book_id)?;
     connection
         .prepare_cached("INSERT INTO books_fts(rowid, id, title, author) VALUES(?1, ?2, ?3, ?4)")?
         .execute(params![fts_rowid(book_id), book_id, title, author])?;
@@ -714,7 +722,7 @@ pub(crate) fn reconcile_books_fts(connection: &Connection) -> rusqlite::Result<u
     for id in existing.keys() {
         if !wanted.contains_key(id) && !unparsable.contains(id) {
             remove_misplaced(id)?;
-            remove_book_from_index(&tx, id)?;
+            remove_index_row(&tx, id)?;
             changed += 1;
         }
     }
@@ -1192,6 +1200,12 @@ mod tests {
         save("Children of Dune");
         assert_eq!(rowids(), [fts_rowid("b")]);
         assert_eq!(reconcile_books_fts(&conn).unwrap(), 0);
+        sqlite_delete_book_inner(&conn, "b").unwrap();
+        assert!(rowids().is_empty());
+
+        // A deletion before the repair takes the old row out too.
+        conn.execute("INSERT INTO books_fts(id, title) VALUES ('b', 'Dune')", [])
+            .unwrap();
         sqlite_delete_book_inner(&conn, "b").unwrap();
         assert!(rowids().is_empty());
     }
