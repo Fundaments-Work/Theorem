@@ -102,7 +102,7 @@ export function Gallery() {
                 {COLOR_TOKENS.map((token) => (
                     <div key={token} className="w-36">
                         <div className="h-10 border border-[var(--color-border)]" style={{ background: `var(${token})` }} />
-                        <code className="mt-1 block break-all text-[var(--font-size-2xs)] text-[color:var(--color-text-muted)]">{token}</code>
+                        <code className="mt-1 block break-all text-[length:var(--font-size-2xs)] text-[color:var(--color-text-muted)]">{token}</code>
                     </div>
                 ))}
             </Section>

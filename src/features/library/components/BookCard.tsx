@@ -407,7 +407,7 @@ export const BookCard = memo(function BookCard({
                             <h3 className="text-[11px] text-[color:var(--color-text-primary)] line-clamp-3 mb-0.5 transition-colors group-hover:text-[color:var(--color-accent)] break-words">
                                 <HighlightMatch text={book.title} indices={titleHighlightIndices} />
                             </h3>
-                            <p className="text-[var(--font-size-2xs)] text-[color:var(--color-text-secondary)] line-clamp-2 opacity-60">
+                            <p className="text-[length:var(--font-size-2xs)] text-[color:var(--color-text-secondary)] line-clamp-2 opacity-60">
                                 <HighlightMatch text={normalizeAuthor(book.author) || "Unknown Author"} indices={authorHighlightIndices} />
                             </p>
                         </div>
@@ -421,7 +421,7 @@ export const BookCard = memo(function BookCard({
                                 useUIStore.getState().setPendingReaderListen(true);
                                 onOpenBook(book);
                             }}
-                            className="absolute top-2 left-2 z-[var(--z-sticky)] flex min-h-7 items-center gap-1 border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 text-[var(--font-size-2xs)] text-[color:var(--color-text-primary)] transition-colors hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)]"
+                            className="absolute top-2 left-2 z-[var(--z-sticky)] flex min-h-7 items-center gap-1 border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 text-[length:var(--font-size-2xs)] text-[color:var(--color-text-primary)] transition-colors hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)]"
                             title="Listen to attached audiobook"
                             aria-label={`Listen to ${book.title} audiobook`}
                         >
@@ -512,13 +512,13 @@ export const BookCard = memo(function BookCard({
                             {book.rating && (
                                 <div className="flex items-center gap-0.5">
                                     <Star className="w-3 h-3 text-[color:var(--color-warning)] fill-current" />
-                                    <span className="text-[var(--font-size-3xs)] text-[color:var(--color-text-muted)]">{book.rating}</span>
+                                    <span className="text-[length:var(--font-size-3xs)] text-[color:var(--color-text-muted)]">{book.rating}</span>
                                 </div>
                             )}
                             {book.syncedWithoutFile && !isSelecting && (
                                 <div className="flex items-center gap-0.5 text-[color:var(--color-warning)]" title="Book file not available locally">
                                     <CloudOff className="w-3 h-3" />
-                                    <span className="text-[var(--font-size-3xs)]">No file</span>
+                                    <span className="text-[length:var(--font-size-3xs)]">No file</span>
                                 </div>
                             )}
                             <span className="sm:hidden border border-[var(--color-border)] bg-[var(--color-surface)] px-1 py-0.5 font-mono text-[9px] uppercase tracking-wider text-[color:var(--color-text-secondary)]">

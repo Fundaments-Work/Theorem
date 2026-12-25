@@ -96,7 +96,7 @@ export function BookInfoPopover({
                     <div className="space-y-4">
                         {sections.map(({ label, value, Icon }, idx) => (
                             <div key={idx} className="flex flex-col gap-1.5">
-                                <span className="text-[var(--font-size-3xs)] text-[color:var(--color-text-muted)] flex items-center gap-1.5">
+                                <span className="text-[length:var(--font-size-3xs)] text-[color:var(--color-text-muted)] flex items-center gap-1.5">
                                     <Icon className="w-4 h-4" />
                                     {label}
                                 </span>
@@ -109,7 +109,7 @@ export function BookInfoPopover({
 
                     {metadata.series && (
                         <div className="flex flex-col gap-1.5 pt-2 border-t border-[var(--color-border-subtle)]">
-                            <span className="text-[var(--font-size-3xs)] text-[color:var(--color-text-muted)] flex items-center gap-1.5">
+                            <span className="text-[length:var(--font-size-3xs)] text-[color:var(--color-text-muted)] flex items-center gap-1.5">
                                 <BookOpen className="w-4 h-4" />
                                 Series
                             </span>
@@ -127,7 +127,7 @@ export function BookInfoPopover({
 
                     {metadata.attachments && metadata.attachments.length > 0 && (
                         <div className="space-y-2 pt-2 border-t border-[var(--color-border-subtle)]">
-                            <span className="text-[var(--font-size-3xs)] text-[color:var(--color-text-muted)] flex items-center gap-1.5">
+                            <span className="text-[length:var(--font-size-3xs)] text-[color:var(--color-text-muted)] flex items-center gap-1.5">
                                 <Paperclip className="w-4 h-4" />
                                 Attachments ({metadata.attachments.length})
                             </span>
@@ -136,7 +136,7 @@ export function BookInfoPopover({
                                     <li key={file.key} className="flex items-center gap-2">
                                         <div className="flex-1 min-w-0">
                                             <p className="text-xs text-[color:var(--color-text-primary)] truncate" title={file.name}>{file.name}</p>
-                                            <p className="text-[var(--font-size-3xs)] text-[color:var(--color-text-muted)] truncate">
+                                            <p className="text-[length:var(--font-size-3xs)] text-[color:var(--color-text-muted)] truncate">
                                                 {[file.size !== undefined ? formatAttachmentSize(file.size) : "", file.description ?? ""].filter(Boolean).join(" · ")}
                                             </p>
                                         </div>
@@ -159,7 +159,7 @@ export function BookInfoPopover({
 
                     {metadata.description && (
                         <div className="space-y-2 pt-2 border-t border-[var(--color-border-subtle)]">
-                            <span className="text-[var(--font-size-3xs)] text-[color:var(--color-text-muted)]">
+                            <span className="text-[length:var(--font-size-3xs)] text-[color:var(--color-text-muted)]">
                                 Description
                             </span>
                             <p className="text-xs text-[color:var(--color-text-secondary)] leading-relaxed italic line-clamp-[8]">

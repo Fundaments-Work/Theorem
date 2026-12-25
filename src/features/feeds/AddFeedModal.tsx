@@ -81,7 +81,7 @@ export function AddFeedModal({ isOpen, onClose, onSubmit, isLoading, error }: Ad
                             </div>
                         )}
 
-                        <p className="text-[var(--font-size-3xs)] text-[color:var(--color-text-muted)]">
+                        <p className="text-[length:var(--font-size-3xs)] text-[color:var(--color-text-muted)]">
                             Enter the URL of an RSS or Atom feed. Most blogs and news sites provide feed URLs.
                         </p>
                     </div>
