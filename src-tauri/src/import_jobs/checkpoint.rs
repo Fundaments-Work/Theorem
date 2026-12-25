@@ -4,6 +4,10 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 pub(super) const KEY: &str = "native-import-job:v1";
+/// Outcomes saved since the queue was: one row per entry, so finishing a book
+/// does not rewrite the whole queue. A version that does not know these rows
+/// sees the entries as pending and skips the books that are already saved.
+const OUTCOME_KEYS: std::ops::Range<&str> = "native-import-job:v1:".."native-import-job:v1;";
 const VERSION: u32 = 1;
 
 fn database_error(error: rusqlite::Error) -> AppError {
@@ -117,6 +121,22 @@ impl Checkpoint {
         index: usize,
         book_id: &str,
     ) -> Result<(), AppError> {
+        let old = self.entries.get(index).map(|entry| entry.outcome.clone());
+        let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        self.acknowledge_duplicate_in(&transaction, index, book_id)?;
+        let committed = transaction.commit().map_err(database_error);
+        if let (Err(_), Some(old)) = (&committed, old) {
+            self.entries[index].outcome = old;
+        }
+        committed
+    }
+
+    fn acknowledge_duplicate_in(
+        &mut self,
+        transaction: &Connection,
+        index: usize,
+        book_id: &str,
+    ) -> Result<(), AppError> {
         let entry = self
             .entries
             .get(index)
@@ -126,7 +146,6 @@ impl Checkpoint {
         }
         let old = entry.outcome.clone();
         let folder = entry.request.source_folder.clone();
-        let transaction = connection.unchecked_transaction().map_err(database_error)?;
         let result = (|| {
             let json: String = transaction
                 .query_row(
@@ -156,7 +175,7 @@ impl Checkpoint {
                     let updated = serde_json::to_string(&metadata)
                         .map_err(|error| AppError::internal(error.to_string()))?;
                     crate::database::sqlite_save_book_metadata_inner(
-                        &transaction,
+                        transaction,
                         book_id,
                         &updated,
                     )
@@ -166,14 +185,46 @@ impl Checkpoint {
             self.entries[index].outcome = Outcome::Duplicate {
                 book_id: book_id.into(),
             };
-            self.save(&transaction)?;
-            transaction.commit().map_err(database_error)?;
-            Ok::<_, AppError>(())
+            self.save_outcome(transaction, index)
         })();
         if result.is_err() {
             self.entries[index].outcome = old;
         }
         result
+    }
+
+    /// Acknowledges an entry whose file now belongs to `book_id`, a book that
+    /// had synced without one. `file` holds the file's metadata fields; what
+    /// synced (title, progress, tags …) stays.
+    pub fn acknowledge_attached(
+        &mut self,
+        connection: &Connection,
+        index: usize,
+        book_id: &str,
+        file: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), AppError> {
+        let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        let json: String = transaction
+            .query_row(
+                "SELECT metadata_json FROM book_metadata WHERE book_id=?1",
+                [book_id],
+                |row| row.get(0),
+            )
+            .map_err(database_error)?;
+        let mut metadata: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&json)
+            .map_err(|error| AppError::new(ErrorKind::Corrupt, error.to_string()))?;
+        metadata.extend(file.clone());
+        metadata.insert("syncedWithoutFile".into(), false.into());
+        let updated = serde_json::to_string(&metadata)
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        crate::database::sqlite_save_book_metadata_inner(&transaction, book_id, &updated)
+            .map_err(database_error)?;
+        self.acknowledge_duplicate_in(&transaction, index, book_id)?;
+        let committed = transaction.commit().map_err(database_error);
+        if committed.is_err() {
+            self.entries[index].outcome = Outcome::Pending {};
+        }
+        committed
     }
 
     /// Checks the stable identity before any source I/O during recovery.
@@ -223,12 +274,13 @@ impl Checkpoint {
                 "This import checkpoint version is not supported; the data has been retained",
             ));
         }
-        let checkpoint: Self = serde_json::from_str(&json).map_err(|error| {
+        let damaged = |error: serde_json::Error| {
             AppError::new(
                 ErrorKind::Corrupt,
                 format!("Import recovery data is damaged and has been retained: {error}"),
             )
-        })?;
+        };
+        let mut checkpoint: Self = serde_json::from_str(&json).map_err(damaged)?;
         if checkpoint.version != VERSION {
             return Err(AppError::invalid_input(
                 "This import checkpoint version is not supported; the data has been retained",
@@ -236,6 +288,11 @@ impl Checkpoint {
         }
         if uuid::Uuid::parse_str(&checkpoint.id).is_err() || checkpoint.entries.is_empty() {
             return Err(AppError::new(ErrorKind::Corrupt, "Import recovery contains an invalid job identity or empty queue; the data has been retained"));
+        }
+        for (index, json) in checkpoint.saved_outcomes(connection)? {
+            if let Some(entry) = checkpoint.entries.get_mut(index) {
+                entry.outcome = serde_json::from_str(&json).map_err(damaged)?;
+            }
         }
         let mut ids = std::collections::HashSet::new();
         let mut sources = std::collections::HashSet::new();
@@ -261,12 +318,86 @@ impl Checkpoint {
         Ok(Some(checkpoint))
     }
 
-    /// Persists the current journal inside the caller’s transaction when supplied.
+    /// Persists the whole queue, replacing any earlier job.
     pub fn save(&self, connection: &Connection) -> Result<(), AppError> {
         let json =
             serde_json::to_string(self).map_err(|error| AppError::internal(error.to_string()))?;
-        crate::database::sqlite_set_kv_inner(connection, KEY, &json).map_err(database_error)?;
-        Ok(())
+        let transaction = connection.unchecked_transaction().map_err(database_error)?;
+        Self::delete(&transaction)?;
+        crate::database::sqlite_set_kv_inner(&transaction, KEY, &json).map_err(database_error)?;
+        for (index, entry) in self.entries.iter().enumerate() {
+            self.write_outcome(&transaction, index, &entry.outcome)?;
+        }
+        transaction.commit().map_err(database_error)
+    }
+
+    /// Removes the saved job.
+    pub fn delete(connection: &Connection) -> Result<(), AppError> {
+        connection
+            .execute(
+                "DELETE FROM kv_store WHERE key = ?1 OR (key > ?2 AND key < ?3)",
+                [KEY, OUTCOME_KEYS.start, OUTCOME_KEYS.end],
+            )
+            .map(|_| ())
+            .map_err(database_error)
+    }
+
+    fn outcome_key_prefix(&self) -> String {
+        format!("{}{}:", OUTCOME_KEYS.start, self.id)
+    }
+
+    fn saved_outcomes(&self, connection: &Connection) -> Result<Vec<(usize, String)>, AppError> {
+        let prefix = self.outcome_key_prefix();
+        (|| {
+            let mut statement = connection
+                .prepare_cached("SELECT key, value FROM kv_store WHERE key > ?1 AND key < ?2")?;
+            let rows = statement.query_map([OUTCOME_KEYS.start, OUTCOME_KEYS.end], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut outcomes = Vec::new();
+            for row in rows {
+                let (key, json) = row?;
+                let index = key.strip_prefix(&prefix).and_then(|i| i.parse().ok());
+                if let Some(index) = index {
+                    outcomes.push((index, json));
+                }
+            }
+            Ok(outcomes)
+        })()
+        .map_err(database_error)
+    }
+
+    /// Persists one entry's outcome inside the caller's transaction, if any.
+    pub fn save_outcome(&self, connection: &Connection, index: usize) -> Result<(), AppError> {
+        let entry = self
+            .entries
+            .get(index)
+            .ok_or_else(|| AppError::invalid_input("Invalid import entry"))?;
+        let queued: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM kv_store WHERE key = ?1)",
+                [KEY],
+                |row| row.get(0),
+            )
+            .map_err(database_error)?;
+        if !queued {
+            let json = serde_json::to_string(self)
+                .map_err(|error| AppError::internal(error.to_string()))?;
+            crate::database::sqlite_set_kv_inner(connection, KEY, &json).map_err(database_error)?;
+        }
+        self.write_outcome(connection, index, &entry.outcome)
+    }
+
+    fn write_outcome(
+        &self,
+        connection: &Connection,
+        index: usize,
+        outcome: &Outcome,
+    ) -> Result<(), AppError> {
+        let json = serde_json::to_string(outcome)
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        let key = format!("{}{index}", self.outcome_key_prefix());
+        crate::database::sqlite_set_kv_inner(connection, &key, &json).map_err(database_error)
     }
 
     /// A failed metadata write or checkpoint write leaves both records unchanged.
@@ -301,7 +432,7 @@ impl Checkpoint {
                     .map_err(database_error)?;
             }
             self.entries[index].outcome = Outcome::Saved {};
-            self.save(&transaction)?;
+            self.save_outcome(&transaction, index)?;
             transaction.commit().map_err(database_error)?;
             Ok::<_, AppError>(())
         })();
@@ -615,5 +746,124 @@ mod tests {
             )
             .unwrap();
         assert_eq!(json, r#"{"title":"Edited","progress":0.7}"#);
+    }
+
+    #[test]
+    fn finishing_a_book_writes_its_outcome_and_not_the_queue() {
+        let connection = db();
+        let requests = (0..3).map(|i| request(&format!("{i}.epub"))).collect();
+        let mut checkpoint = Checkpoint::new(requests).unwrap();
+        checkpoint.save(&connection).unwrap();
+        let queue = || {
+            crate::database::sqlite_get_kv_inner(&connection, KEY)
+                .unwrap()
+                .unwrap()
+        };
+        let before = queue();
+        checkpoint
+            .acknowledge(&connection, 0, r#"{"title":"Book"}"#)
+            .unwrap();
+        checkpoint.entries[1].outcome = Outcome::Failed {
+            message: "Disk full".into(),
+        };
+        checkpoint.save_outcome(&connection, 1).unwrap();
+        assert_eq!(queue(), before);
+
+        let loaded = Checkpoint::load(&connection).unwrap().unwrap();
+        assert_eq!(loaded.entries[0].outcome, Outcome::Saved {});
+        assert_eq!(loaded.entries[1].outcome, checkpoint.entries[1].outcome);
+        assert_eq!(loaded.next_pending(), Some(2));
+    }
+
+    #[test]
+    fn outcomes_of_an_earlier_job_do_not_reach_the_next_one() {
+        let connection = db();
+        let rows = || -> usize {
+            connection
+                .query_row("SELECT COUNT(*) FROM kv_store", [], |row| row.get(0))
+                .unwrap()
+        };
+        crate::database::sqlite_set_kv_inner(&connection, "native-import-job", "other").unwrap();
+        let mut first = Checkpoint::new(vec![request("a.epub"), request("b.epub")]).unwrap();
+        first.save(&connection).unwrap();
+        first
+            .acknowledge(&connection, 0, r#"{"title":"Book"}"#)
+            .unwrap();
+
+        // A queue written over it by a version without outcome rows.
+        let second = Checkpoint::new(vec![request("c.epub")]).unwrap();
+        let json = serde_json::to_string(&second).unwrap();
+        crate::database::sqlite_set_kv_inner(&connection, KEY, &json).unwrap();
+        let loaded = Checkpoint::load(&connection).unwrap().unwrap();
+        assert_eq!(loaded.next_pending(), Some(0));
+
+        second.save(&connection).unwrap();
+        assert_eq!(rows(), 3);
+        Checkpoint::delete(&connection).unwrap();
+        assert_eq!(rows(), 1);
+    }
+
+    #[test]
+    fn a_damaged_outcome_is_reported_and_retained() {
+        let connection = db();
+        let checkpoint = Checkpoint::new(vec![request("a.epub")]).unwrap();
+        checkpoint.save(&connection).unwrap();
+        let key = format!("{}0", checkpoint.outcome_key_prefix());
+        crate::database::sqlite_set_kv_inner(&connection, &key, "{broken").unwrap();
+        let error = Checkpoint::load(&connection).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Corrupt);
+        assert_eq!(
+            crate::database::sqlite_get_kv_inner(&connection, &key)
+                .unwrap()
+                .as_deref(),
+            Some("{broken")
+        );
+    }
+
+    #[test]
+    fn an_attached_file_keeps_what_synced_and_rolls_back_with_its_acknowledgment() {
+        let connection = db();
+        let synced = r#"{"id":"synced","title":"Edited","progress":0.7,"syncedWithoutFile":true}"#;
+        crate::database::sqlite_save_book_metadata_inner(&connection, "synced", synced).unwrap();
+        let metadata = || -> serde_json::Value {
+            let json: String = connection
+                .query_row(
+                    "SELECT metadata_json FROM book_metadata WHERE book_id='synced'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            serde_json::from_str(&json).unwrap()
+        };
+        let file = serde_json::json!({ "storagePath": "synced.book", "fileSize": 9 });
+        let file = file.as_object().unwrap();
+        let mut checkpoint = Checkpoint::new(vec![request("a.epub")]).unwrap();
+        checkpoint.save(&connection).unwrap();
+
+        connection.execute_batch("CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON kv_store BEGIN SELECT RAISE(ABORT,'checkpoint refused'); END;").unwrap();
+        assert!(checkpoint
+            .acknowledge_attached(&connection, 0, "synced", file)
+            .is_err());
+        assert_eq!(checkpoint.next_pending(), Some(0));
+        assert_eq!(metadata()["syncedWithoutFile"], true);
+
+        connection
+            .execute_batch("DROP TRIGGER reject_checkpoint;")
+            .unwrap();
+        checkpoint
+            .acknowledge_attached(&connection, 0, "synced", file)
+            .unwrap();
+        assert_eq!(
+            metadata(),
+            serde_json::json!({
+                "id": "synced", "title": "Edited", "progress": 0.7,
+                "syncedWithoutFile": false, "storagePath": "synced.book", "fileSize": 9,
+            })
+        );
+        let duplicate = Outcome::Duplicate {
+            book_id: "synced".into(),
+        };
+        let loaded = Checkpoint::load(&connection).unwrap().unwrap();
+        assert_eq!(loaded.entries[0].outcome, duplicate);
     }
 }

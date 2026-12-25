@@ -51,6 +51,32 @@ describe("native import jobs", () => {
         expect(mocks.invoke).toHaveBeenCalledWith("native_import_results", { jobId: "job", offset: 0, limit: 100 });
     });
 
+    it("gives a synced book without a file the file that was imported for it", async () => {
+        const attached = { ...book, storagePath: "/data/book-cache/book.book", syncedWithoutFile: false };
+        mocks.getBook.mockReturnValue({ ...book, filePath: "", syncedWithoutFile: true });
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === "native_import_start") return "job";
+            if (command === "native_import_snapshot") return snapshot({ imported: 0, duplicates: 1 });
+            return { next: 1, items: [{ source: "/books/a.epub", outcome: "duplicate", book: attached }] };
+        });
+        await importPathsAsNativeJob(["/books/a.epub"]);
+        expect(mocks.updateBook).toHaveBeenCalledWith("book", {
+            filePath: "/books/a.epub", storagePath: "/data/book-cache/book.book", format: "epub", fileSize: 100, syncedWithoutFile: false,
+        });
+        expect(mocks.addBook).not.toHaveBeenCalled();
+    });
+
+    it("leaves a book that already has its file alone when it is imported again", async () => {
+        mocks.getBook.mockReturnValue({ ...book, storagePath: "/data/book-cache/book.book" });
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === "native_import_start") return "job";
+            if (command === "native_import_snapshot") return snapshot({ imported: 0, duplicates: 1 });
+            return { next: 1, items: [{ source: "/books/a.epub", outcome: "duplicate", book }] };
+        });
+        await importPathsAsNativeJob(["/books/a.epub"]);
+        expect(mocks.updateBook).not.toHaveBeenCalled();
+    });
+
     it("refuses unsupported files before starting a native job", async () => {
         await expect(importPathsAsNativeJob(["/books/unknown.bin"])).rejects.toThrow("Unsupported book");
         expect(mocks.invoke).not.toHaveBeenCalled();
