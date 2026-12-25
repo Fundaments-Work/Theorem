@@ -560,6 +560,8 @@ export function CloudSyncSection() {
         setError(null);
         setBusy("logout");
         try {
+            // A round still running would show "synced" after the sign-out.
+            if (useUIStore.getState().deviceSyncStatus === "syncing") cancelRunningSync();
             await cloudAuthLogout();
             setNotice("Signed out of Cloud Sync on this device. Local books are untouched.");
             await refreshStatus();
