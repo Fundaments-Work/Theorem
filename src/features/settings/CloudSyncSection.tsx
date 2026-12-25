@@ -846,15 +846,16 @@ export function CloudSyncSection() {
                                     </span>
                                 </div>
                                 <div className="flex gap-2">
-                                    {busy === "sync" && (
+                                    {busy === "sync" ? (
                                         <Button variant="ghost" onClick={cancelRunningSync}>
                                             Cancel
                                         </Button>
+                                    ) : (
+                                        <Button variant="primary" onClick={() => void handleSyncNow()} disabled={busy !== null}>
+                                            <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                                            Sync Now
+                                        </Button>
                                     )}
-                                    <Button onClick={() => void handleSyncNow()} disabled={busy !== null}>
-                                        <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                                        {busy === "sync" ? "Syncing..." : "Sync Now"}
-                                    </Button>
                                 </div>
                             </div>
                         </div>
