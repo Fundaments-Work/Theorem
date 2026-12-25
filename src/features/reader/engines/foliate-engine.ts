@@ -106,6 +106,8 @@ export class FoliateEngine {
     private annotationLocations: Map<string, Annotation> = new Map();
     /** location → spine index, resolved once through foliate (null = unresolvable). */
     private annotationSectionCache: Map<string, number | null> = new Map();
+    /** By location and text: whether that text is in the section the location points to. */
+    private annotationAnchorCache: Map<string, Promise<boolean>> = new Map();
     /** Overlayers that already hold every annotation of their section. */
     private populatedOverlayers: WeakSet<object> = new WeakSet();
     /** Section documents whose selection is drawn by the overlayer. */
@@ -430,6 +432,7 @@ export class FoliateEngine {
                 }
             }
             this.annotationSectionCache.clear();
+            this.annotationAnchorCache.clear();
 
             this.view = document.createElement('foliate-view');
             this.view.style.width = '100%';
@@ -1401,13 +1404,15 @@ export class FoliateEngine {
             if ((annotation.type !== 'highlight' && annotation.type !== 'note') || !annotation.location) continue;
             let index = this.annotationSectionIndex(annotation.location);
 
-            // Resilient text check: if the CFI index didn't point here, check if text belongs to this section
+            // Resilient text check: the CFI may be outdated. The same words can
+            // occur in several chapters, so finding them here is not enough: a
+            // highlight moves only when its own chapter does not have its text.
             if (index !== sectionIndex && annotation.selectedText && docText && content?.doc) {
                 const snippet = annotation.selectedText.trim().slice(0, 30);
                 if (snippet && docText.includes(snippet)) {
                     const range = this.findRangeByText(content.doc, annotation.selectedText);
-                    if (range) {
-                        const newCfi = this.view.getCFI?.(sectionIndex, range);
+                    if (range && !(await this.isAnchoredInOwnSection(annotation, index))) {
+                        const newCfi = this.view?.getCFI?.(sectionIndex, range);
                         if (newCfi) {
                             this.selfHealAnnotation(annotation, newCfi);
                             index = sectionIndex;
@@ -1427,6 +1432,26 @@ export class FoliateEngine {
             } catch (e) {
             }
         }
+    }
+
+    /**
+     * Whether the section a highlight points to has its text. A chapter that
+     * cannot be read counts as having it: a saved location is only replaced on
+     * evidence that it is wrong.
+     */
+    private isAnchoredInOwnSection(annotation: Annotation, index: number | null): Promise<boolean> {
+        const section = index === null ? undefined : this.book?.sections?.[index];
+        if (!section) return Promise.resolve(false);
+        const key = `${annotation.location}\n${annotation.selectedText}`;
+        let anchored = this.annotationAnchorCache.get(key);
+        if (!anchored) {
+            anchored = Promise.resolve()
+                .then(() => section.createDocument())
+                .then((doc: Document) => this.findRangeByText(doc, annotation.selectedText ?? '') !== null)
+                .catch(() => true);
+            this.annotationAnchorCache.set(key, anchored);
+        }
+        return anchored;
     }
 
     private selfHealAnnotation(annotation: Annotation, newCfi: string): void {
@@ -1526,6 +1551,17 @@ export class FoliateEngine {
         return null;
     }
 
+    /** The range a resolved location points to, if it covers `text`. */
+    private rangeAtLocation(resolved: { anchor?: (doc: Document) => unknown }, doc: Document, text: string): Range | null {
+        try {
+            const target = resolved.anchor?.(doc) as Partial<Range> | null | undefined;
+            const isRange = !!target && typeof target.cloneRange === 'function';
+            return isRange && String(target).trim() === text.trim() ? target as Range : null;
+        } catch {
+            return null;
+        }
+    }
+
     async goToAnnotation(annotation: Annotation): Promise<void> {
         if (!this.view) return;
         this.annotations.set(annotation.id, annotation);
@@ -1544,14 +1580,17 @@ export class FoliateEngine {
                     const contents = this.view.renderer?.getContents?.() || [];
                     const currentContent = contents.find((c: any) => c.index === resolved.index);
                     if (annotation.selectedText && currentContent?.doc) {
-                        const range = this.findRangeByText(currentContent.doc, annotation.selectedText);
+                        // Search only when the location does not hold the text
+                        // itself: the chapter may repeat the same words.
+                        const own = this.rangeAtLocation(resolved, currentContent.doc, annotation.selectedText);
+                        const range = own ?? this.findRangeByText(currentContent.doc, annotation.selectedText);
                         if (range) {
                             navSucceeded = true;
                             const el = range.startContainer.parentElement;
                             if (el && typeof el.scrollIntoView === 'function') {
                                 el.scrollIntoView({ behavior: 'smooth', block: 'center' });
                             }
-                            const cleanCfi = this.view.getCFI?.(resolved.index, range);
+                            const cleanCfi = own ? null : this.view.getCFI?.(resolved.index, range);
                             if (cleanCfi && cleanCfi !== annotation.location) {
                                 this.selfHealAnnotation(annotation, cleanCfi);
                             }
@@ -1820,6 +1859,7 @@ export class FoliateEngine {
         this.annotations.clear();
         this.annotationLocations.clear();
         this.annotationSectionCache.clear();
+        this.annotationAnchorCache.clear();
         this.sectionPageCounts.clear();
         if (this.book && !isBookInModelCache(this.book)) {
             try { this.book.destroy?.(); } catch { /* ignore destroy errors */ }

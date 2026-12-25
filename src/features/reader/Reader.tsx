@@ -80,6 +80,7 @@ import {
     PDF_STATE_SAVE_DEBOUNCE_MS,
     PDF_ZOOM_PERSIST_PRECISION,
     type PendingProgressUpdate,
+    type PersistedPdfState,
     READER_PROGRESS_SAVE_DEBOUNCE_MS,
     resolvePdfTargetPage,
 } from "./lib/reader-page-helpers";
@@ -243,14 +244,10 @@ const BookReaderPage = memo(function BookReaderPage() {
     /** The delayed jump to the saved fraction (books without a saved CFI). */
     const fractionJumpTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pdfProgressSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const lastPersistedPdfStateRef = useRef<{
-        bookId: string;
-        page: number;
-        totalPages: number;
-        zoom: number;
-        zoomMode: PdfZoomMode;
-        presentationMode: 'scroll' | 'paged' | 'two-page';
-    } | null>(null);
+    const lastPersistedPdfStateRef = useRef<PersistedPdfState | null>(null);
+    const pendingPdfStateRef = useRef<PersistedPdfState | null>(null);
+    /** The book the PDF page and zoom state belongs to. */
+    const pdfStateBookIdRef = useRef<string | null | undefined>(null);
     const progressSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingProgressUpdateRef = useRef<PendingProgressUpdate | null>(null);
     const hasAppliedInitialLocationRef = useRef(false);
@@ -908,17 +905,50 @@ const BookReaderPage = memo(function BookReaderPage() {
         }, READER_PROGRESS_SAVE_DEBOUNCE_MS);
     }, [flushPendingProgressUpdate]);
 
-    useEffect(() => {
+    const flushPendingPdfState = useCallback(() => {
+        if (pdfProgressSaveTimeoutRef.current) {
+            clearTimeout(pdfProgressSaveTimeoutRef.current);
+            pdfProgressSaveTimeoutRef.current = null;
+        }
+        const pending = pendingPdfStateRef.current;
+        if (!pending) return;
+        pendingPdfStateRef.current = null;
+
+        const previous = lastPersistedPdfStateRef.current;
+        if (
+            previous
+            && previous.bookId === pending.bookId
+            && previous.page === pending.page
+            && previous.totalPages === pending.totalPages
+            && Math.abs(previous.zoom - pending.zoom) < 0.0001
+            && previous.zoomMode === pending.zoomMode
+            && previous.presentationMode === pending.presentationMode
+        ) {
+            return;
+        }
+        lastPersistedPdfStateRef.current = pending;
+
+        const { bookId, ...pdfState } = pending;
+        handleBookCompletionProgress(bookId, pdfState.page / pdfState.totalPages);
+        updatePdfReadingState(bookId, pdfState);
+    }, [handleBookCompletionProgress, updatePdfReadingState]);
+
+    const flushPendingPosition = useCallback(() => {
         flushPendingProgressUpdate();
-    }, [currentBookId, flushPendingProgressUpdate]);
+        flushPendingPdfState();
+    }, [flushPendingProgressUpdate, flushPendingPdfState]);
 
     useEffect(() => {
-        const unregister = registerPrePersistFlush(flushPendingProgressUpdate);
+        flushPendingPosition();
+    }, [currentBookId, flushPendingPosition]);
+
+    useEffect(() => {
+        const unregister = registerPrePersistFlush(flushPendingPosition);
         return () => {
             unregister();
-            flushPendingProgressUpdate();
+            flushPendingPosition();
         };
-    }, [flushPendingProgressUpdate]);
+    }, [flushPendingPosition]);
 
     const handleLocationChange = useCallback((loc: DocLocation) => {
         setLocation(loc);
@@ -1114,53 +1144,25 @@ const BookReaderPage = memo(function BookReaderPage() {
     });
 
     useEffect(() => {
-        if (!isPdfFormat || !currentBookId || pdfTotalPages <= 0) {
+        // The loader resets the state to 0 pages for each book it opens. Until
+        // then the values are still those of the previous book.
+        if (pdfTotalPages <= 0) pdfStateBookIdRef.current = currentBookId;
+        if (!isPdfFormat || !currentBookId || pdfTotalPages <= 0 || pdfStateBookIdRef.current !== currentBookId) {
             return;
         }
 
-        if (pdfProgressSaveTimeoutRef.current) {
-            clearTimeout(pdfProgressSaveTimeoutRef.current);
-        }
-
-        pdfProgressSaveTimeoutRef.current = setTimeout(() => {
-            const safeTotalPages = Math.max(1, Math.floor(pdfTotalPages));
-            const safeCurrentPage = Math.max(1, Math.min(Math.floor(pdfCurrentPage), safeTotalPages));
-            const safeZoom = Math.round(
+        const totalPages = Math.max(1, Math.floor(pdfTotalPages));
+        pendingPdfStateRef.current = {
+            bookId: currentBookId,
+            page: Math.max(1, Math.min(Math.floor(pdfCurrentPage), totalPages)),
+            totalPages,
+            zoom: Math.round(
                 Math.max(0.25, Math.min(5, pdfZoom)) * PDF_ZOOM_PERSIST_PRECISION,
-            ) / PDF_ZOOM_PERSIST_PRECISION;
-            const nextPersistedState = {
-                bookId: currentBookId,
-                page: safeCurrentPage,
-                totalPages: safeTotalPages,
-                zoom: safeZoom,
-                zoomMode: pdfZoomMode,
-                presentationMode: pdfPresentationMode,
-            } as const;
-
-            const previousPersistedState = lastPersistedPdfStateRef.current;
-            if (
-                previousPersistedState
-                && previousPersistedState.bookId === nextPersistedState.bookId
-                && previousPersistedState.page === nextPersistedState.page
-                && previousPersistedState.totalPages === nextPersistedState.totalPages
-                && Math.abs(previousPersistedState.zoom - nextPersistedState.zoom) < 0.0001
-                && previousPersistedState.zoomMode === nextPersistedState.zoomMode
-                && previousPersistedState.presentationMode === nextPersistedState.presentationMode
-            ) {
-                return;
-            }
-
-            lastPersistedPdfStateRef.current = nextPersistedState;
-
-            handleBookCompletionProgress(currentBookId, safeCurrentPage / safeTotalPages);
-            updatePdfReadingState(currentBookId, {
-                page: safeCurrentPage,
-                totalPages: safeTotalPages,
-                zoom: safeZoom,
-                zoomMode: pdfZoomMode,
-                presentationMode: pdfPresentationMode,
-            });
-        }, PDF_STATE_SAVE_DEBOUNCE_MS);
+            ) / PDF_ZOOM_PERSIST_PRECISION,
+            zoomMode: pdfZoomMode,
+            presentationMode: pdfPresentationMode,
+        };
+        pdfProgressSaveTimeoutRef.current = setTimeout(flushPendingPdfState, PDF_STATE_SAVE_DEBOUNCE_MS);
 
         return () => {
             if (pdfProgressSaveTimeoutRef.current) {
@@ -1170,14 +1172,13 @@ const BookReaderPage = memo(function BookReaderPage() {
         };
     }, [
         currentBookId,
-        handleBookCompletionProgress,
+        flushPendingPdfState,
         isPdfFormat,
         pdfCurrentPage,
         pdfPresentationMode,
         pdfTotalPages,
         pdfZoom,
         pdfZoomMode,
-        updatePdfReadingState,
     ]);
 
     const goTo = useCallback(async (target: string) => {
@@ -1459,9 +1460,9 @@ const BookReaderPage = memo(function BookReaderPage() {
             return;
         }
 
-        flushPendingProgressUpdate();
+        flushPendingPosition();
         setRoute("library");
-    }, [activePanel, showColorPicker, showNoteEditor, currentArticle, currentBookId, closeArticleViewer, setRoute, flushPendingProgressUpdate]);
+    }, [activePanel, showColorPicker, showNoteEditor, currentArticle, currentBookId, closeArticleViewer, setRoute, flushPendingPosition]);
 
     const handleNavBack = useCallback((): boolean => {
         if (showColorPicker) {

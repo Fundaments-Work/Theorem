@@ -38,7 +38,11 @@ source sizes remain indeterminate; revoked permissions and provider failures are
 reported per file. Force-stop does not promise continued execution.
 
 The checkpoint is versioned (`native-import-job:v1`, device-local `kv_store` key)
-and is never synced. Metadata and completion acknowledgment commit together;
+and is never synced. The queue is written once, when the job starts; each finished
+entry then adds one small row (`native-import-job:v1:<job id>:<index>`) that
+loading lays over the queue, so a book does not rewrite the whole queue. An older
+version ignores those rows, sees the entries as pending and skips the books it
+finds saved. Metadata and completion acknowledgment commit together;
 a failure rolls both back. Resume skips saved/duplicate entries, retains errors,
 and restarts the interrupted file under its original book ID. It never rewrites
 already completed books, so their reading progress and manual edits survive.
@@ -64,7 +68,7 @@ materialization and `import_book_path` also retain their real-result lifetime:
 a JavaScript timeout would not cancel their native work.
 
 **Dedup logic:**
-- Books with the same `contentHash` (SHA-256 of file contents) are treated as duplicates
+- Books with the same `contentHash` (SHA-256 of file contents) are treated as duplicates, except a book that synced without its file: importing that file gives it to the book, which keeps its synced title, progress and tags (`attach_file` in `import_jobs/mod.rs`; the `theorem` CLI does not do this yet)
 - The first import wins — subsequent imports are skipped
 - Re-importing the same file path updates the file path but preserves annotations and progress
 

@@ -113,6 +113,11 @@ async function consumeJob(
                         if (existing && JSON.stringify(existing.sourceFolders) !== JSON.stringify(book.sourceFolders)) {
                             useLibraryStore.getState().updateBook(book.id, { sourceFolders: book.sourceFolders });
                         }
+                        // The job gave a book that synced without its file this one.
+                        if (existing?.syncedWithoutFile && book.syncedWithoutFile === false) {
+                            const { filePath, storagePath, format, fileSize } = book;
+                            useLibraryStore.getState().updateBook(book.id, { filePath, storagePath, format, fileSize, syncedWithoutFile: false });
+                        }
                     } else {
                         books.push(book);
                         if (onBook) onBook(book);

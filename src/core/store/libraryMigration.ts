@@ -2,6 +2,7 @@ import { normalizeShelfHierarchy } from "../lib/shelf-hierarchy";
 import { writeAllReportingFailures } from "../lib/legacy-sqlite-move";
 import { loadStoredAnnotations } from "../lib/annotation-load";
 import { isTauri } from "../lib/env";
+import { normalizeTombstone } from "../lib/tombstone-format";
 import { coverDisplayUrl, getCoverImage, INLINE_COVER_MAX_CHARS } from "../lib/storage";
 import {
     sqliteDeleteAnnotation,
@@ -357,9 +358,9 @@ export function handleLibraryRehydrate(
         const cutoff = new Date();
         cutoff.setDate(cutoff.getDate() - 90);
         const cutoffStr = cutoff.toISOString();
-        state.deletionTombstones = state.deletionTombstones.filter(
-            (t: { deletedAt: string }) => t.deletedAt > cutoffStr,
-        );
+        state.deletionTombstones = state.deletionTombstones
+            .map(normalizeTombstone)
+            .filter((t: { deletedAt: string }) => t.deletedAt > cutoffStr);
     }
 
     if (isTauri()) {
@@ -374,6 +375,9 @@ export function handleLibraryRehydrate(
                         return null;
                     }
                 }).filter(Boolean) as Book[];
+                // A sync can store a book again that was deleted here.
+                const tombstones = store.getState().deletionTombstones;
+                loadedBooks = loadedBooks.filter((book) => !isTombstoned(tombstones, "book", book.id));
             }
             const legacyBooks = await moveMissingLegacyRecords<Book>(
                 "books",

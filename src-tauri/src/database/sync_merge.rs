@@ -557,10 +557,51 @@ fn merge_book_metadata_json(
     }
 }
 
-fn find_duplicate_book_by_hash(
-    connection: &Connection,
-    book_val: &serde_json::Value,
-) -> rusqlite::Result<Option<(String, String)>> {
+/// The library's books by content and file hash, for one merge. Read from
+/// SQLite when the first unknown book arrives, so a batch reads the library
+/// once instead of once per new book, and kept current as books are stored.
+#[derive(Default)]
+struct BookHashIndex(Option<HashMap<String, String>>);
+
+impl BookHashIndex {
+    fn find(&mut self, connection: &Connection, hash: &str) -> rusqlite::Result<Option<String>> {
+        if self.0.is_none() {
+            let mut books = HashMap::new();
+            let mut stmt = connection.prepare(
+                "SELECT book_id, json_extract(metadata_json, '$.contentHash'), json_extract(metadata_json, '$.blobHash')
+                 FROM book_metadata WHERE json_valid(metadata_json)",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                for column in [1, 2] {
+                    if let Ok(Some(hash)) = row.get::<_, Option<String>>(column) {
+                        books
+                            .entry(hash.to_lowercase())
+                            .or_insert_with(|| id.clone());
+                    }
+                }
+            }
+            self.0 = Some(books);
+        }
+        Ok(self
+            .0
+            .as_ref()
+            .and_then(|books| books.get(&hash.to_lowercase()).cloned()))
+    }
+
+    /// Records a book this merge stored.
+    fn add(&mut self, id: &str, book: &serde_json::Value) {
+        let Some(books) = &mut self.0 else { return };
+        for hash in book_hashes(book) {
+            books
+                .entry(hash.to_lowercase())
+                .or_insert_with(|| id.to_string());
+        }
+    }
+}
+
+fn book_hashes(book_val: &serde_json::Value) -> Vec<&str> {
     let mut candidates: Vec<&str> = Vec::new();
     if let Some(h) = book_val
         .get("contentHash")
@@ -580,16 +621,20 @@ fn find_duplicate_book_by_hash(
             candidates.push(b);
         }
     }
-    for hash in candidates {
-        if let Some(found) = connection
-            .query_row(
-                "SELECT book_id, metadata_json FROM book_metadata WHERE LOWER(json_extract(metadata_json, '$.contentHash')) = LOWER(?1) OR LOWER(json_extract(metadata_json, '$.blobHash')) = LOWER(?1) LIMIT 1",
-                params![hash],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?
-        {
-            return Ok(Some(found));
+    candidates
+}
+
+fn find_duplicate_book_by_hash(
+    connection: &Connection,
+    book_val: &serde_json::Value,
+    hashes: &mut BookHashIndex,
+) -> rusqlite::Result<Option<(String, String)>> {
+    for hash in book_hashes(book_val) {
+        let Some(id) = hashes.find(connection, hash)? else {
+            continue;
+        };
+        if let Some(json) = sqlite_get_book_metadata_inner(connection, &id)? {
+            return Ok(Some((id, json)));
         }
     }
     Ok(None)
@@ -605,6 +650,7 @@ fn merge_synced_book(
     book_val: &serde_json::Value,
     app_data_dir: Option<&Path>,
     tombstoned_books: &std::collections::HashSet<String>,
+    hashes: &mut BookHashIndex,
     conflicts: &mut usize,
 ) -> rusqlite::Result<Option<String>> {
     let title = book_val.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -620,7 +666,7 @@ fn merge_synced_book(
     let (target_id, existing_meta) = if by_id.is_some() {
         (book_id.to_string(), by_id)
     } else if let Some((existing_id, existing_json)) =
-        find_duplicate_book_by_hash(connection, book_val)?
+        find_duplicate_book_by_hash(connection, book_val, hashes)?
     {
         if tombstoned_books.contains(&existing_id) {
             return Ok(None);
@@ -676,6 +722,8 @@ fn merge_synced_book(
         "INSERT INTO book_metadata(book_id, metadata_json, updated_at) VALUES(?1, ?2, unixepoch()) ON CONFLICT(book_id) DO UPDATE SET metadata_json = excluded.metadata_json, updated_at = unixepoch()",
         params![target_id, final_json],
     )?;
+    let final_book = serde_json::from_str::<serde_json::Value>(&final_json).unwrap_or_default();
+    hashes.add(&target_id, &final_book);
 
     let has_fts: bool = connection
         .query_row(
@@ -685,19 +733,8 @@ fn merge_synced_book(
         )
         .unwrap_or(false);
     if has_fts {
-        connection.execute("DELETE FROM books_fts WHERE id = ?1", params![target_id])?;
-        let final_book = serde_json::from_str::<serde_json::Value>(&final_json).unwrap_or_default();
-        connection.execute(
-            "INSERT INTO books_fts(id, title, author) VALUES(?1, ?2, ?3)",
-            params![
-                target_id,
-                final_book
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(""),
-                final_book.get("author").and_then(|v| v.as_str())
-            ],
-        )?;
+        let text = |field: &str| final_book.get(field).and_then(|v| v.as_str()).unwrap_or("");
+        sqlite_index_book_fts_inner(connection, &target_id, text("title"), text("author"))?;
     }
     Ok(Some(target_id))
 }
@@ -753,6 +790,7 @@ fn merge_sync_entries_rows(
     let mut updated_rss_articles: Vec<String> = Vec::new();
     let mut deleted_rss_articles: Vec<String> = Vec::new();
     let mut conflicts = 0usize;
+    let mut book_hashes = BookHashIndex::default();
 
     // Tombstoned ids: entries for these must never be (re-)inserted below.
     // Per-entity doc keys (`anno:*`, `book:*`, `cover:*`) outlive the deletion,
@@ -860,6 +898,7 @@ fn merge_sync_entries_rows(
                 &book_val,
                 app_data_dir,
                 &tombstoned_books,
+                &mut book_hashes,
                 &mut conflicts,
             )? {
                 books_count += 1;
@@ -884,6 +923,7 @@ fn merge_sync_entries_rows(
                             b,
                             app_data_dir,
                             &tombstoned_books,
+                            &mut book_hashes,
                             &mut conflicts,
                         )? {
                             books_count += 1;

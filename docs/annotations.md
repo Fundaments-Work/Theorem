@@ -55,8 +55,14 @@ A highlight is one CFI range; the overlayer draws it as per-line rects, so a sen
   (`findAnnotationForSelection`, CFI containment, with an identical-text fallback in the same
   section for legacy CFIs that no longer resolve). Matching on text across the whole book made a
   repeated phrase edit a different highlight; that is gone.
+- **Reopening.** A highlight whose CFI no longer matches its text is looked up by that text, but it
+  only moves to another chapter when its own chapter does not contain the text
+  (`isAnchoredInOwnSection` in `foliate-engine.ts`). Jumping to a highlight uses its CFI first.
 
 ### Creating a Highlight (PDF)
+
+Rects are stored for the upright page. `pdf-rotation.ts` converts them to and from the page as shown,
+so marks made or viewed on a rotated page stay on their text.
 
 1. User selects text in PDF canvas view
 2. Text layer provides the selected string + bounding rects

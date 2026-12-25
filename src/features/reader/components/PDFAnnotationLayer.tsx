@@ -5,6 +5,7 @@ import {
 } from "../../../core/lib/design-tokens";
 import { cn } from "../../../core/lib/utils";
 import type { Annotation, HighlightColor } from "../../../core/types";
+import { toRotatedPoint, toRotatedRect, toUprightPoint, toUprightRect } from "../engines/pdf-rotation";
 
 interface Point {
     x: number;
@@ -23,6 +24,10 @@ interface PDFAnnotationLayerProps {
     annotations: Annotation[];
     mode: "none" | "highlight" | "pen" | "text" | "erase";
     scale: number;
+    /** The viewer's clockwise rotation. Marks are stored in upright page coordinates. */
+    rotation: number;
+    /** Size of the upright page at scale 1. */
+    pageSize: { width: number; height: number };
     highlightColor: HighlightColor;
     penColor: HighlightColor;
     penWidth: number;
@@ -41,6 +46,29 @@ function getAnnotationRects(annotation: Annotation): Array<{ x: number; y: numbe
         return [annotation.rect];
     }
     return [];
+}
+
+/** The mark as it appears on the page turned by `rotation`. */
+function toRotatedAnnotation(annotation: Annotation, rotation: number, pageSize: { width: number; height: number }): Annotation {
+    const turned = { ...annotation };
+    if (annotation.rects) {
+        turned.rects = annotation.rects.map((rect) => toRotatedRect(rect, rotation, pageSize));
+    }
+    if (annotation.rect) {
+        // A note's icon stays upright: only the point it hangs from turns.
+        turned.rect = annotation.pdfAnnotationType === "textNote"
+            ? { ...annotation.rect, ...toRotatedPoint(annotation.rect, rotation, pageSize) }
+            : toRotatedRect(annotation.rect, rotation, pageSize);
+    }
+    if (annotation.drawingData) {
+        try {
+            const points = JSON.parse(annotation.drawingData) as Point[];
+            turned.drawingData = JSON.stringify(points.map((point) => toRotatedPoint(point, rotation, pageSize)));
+        } catch {
+            // Unreadable strokes are skipped where they are drawn.
+        }
+    }
+    return turned;
 }
 
 function getHighlightFill(color?: HighlightColor): string {
@@ -88,6 +116,8 @@ export function PDFAnnotationLayer({
     annotations,
     mode,
     scale,
+    rotation,
+    pageSize,
     highlightColor,
     penColor,
     penWidth,
@@ -111,6 +141,18 @@ export function PDFAnnotationLayer({
     const pageAnnotations = useMemo(
         () => annotations.filter((annotation) => annotation.pageNumber === pageNumber),
         [annotations, pageNumber],
+    );
+    const { width: pageWidth, height: pageHeight } = pageSize;
+    // Everything on screen works with these; everything saved is turned back.
+    const shownAnnotations = useMemo(
+        () => rotation % 360 === 0
+            ? pageAnnotations
+            : pageAnnotations.map((annotation) => toRotatedAnnotation(annotation, rotation, { width: pageWidth, height: pageHeight })),
+        [pageAnnotations, rotation, pageWidth, pageHeight],
+    );
+    const toPage = useCallback(
+        (point: Point) => toUprightPoint(point, rotation, { width: pageWidth, height: pageHeight }),
+        [rotation, pageWidth, pageHeight],
     );
 
     const syncCanvasSize = useCallback(() => {
@@ -254,7 +296,7 @@ export function PDFAnnotationLayer({
             onAnnotationAdd({
                 type: "note",
                 pdfAnnotationType: "drawing",
-                drawingData: JSON.stringify(currentPathRef.current),
+                drawingData: JSON.stringify(currentPathRef.current.map(toPage)),
                 pageNumber,
                 location: `pdf:page:${pageNumber}`,
                 selectedText: "Freehand annotation",
@@ -265,19 +307,15 @@ export function PDFAnnotationLayer({
 
         currentPathRef.current = [];
         clearTempCanvas();
-    }, [clearTempCanvas, isDrawing, onAnnotationAdd, pageNumber, penColor, penWidth]);
+    }, [clearTempCanvas, isDrawing, onAnnotationAdd, pageNumber, penColor, penWidth, toPage]);
 
     const openTextNoteEditor = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
         const localPoint = getLocalPoint(event);
         if (!localPoint) {
             return;
         }
-        setTextNoteEditor({
-            x: localPoint.x,
-            y: localPoint.y,
-            value: "",
-        });
-    }, [getLocalPoint]);
+        setTextNoteEditor({ ...toPage(localPoint), value: "" });
+    }, [getLocalPoint, toPage]);
 
     const openExistingTextNoteEditor = useCallback((annotation: Annotation) => {
         if (!annotation.rect) {
@@ -285,11 +323,10 @@ export function PDFAnnotationLayer({
         }
         setTextNoteEditor({
             annotationId: annotation.id,
-            x: annotation.rect.x,
-            y: annotation.rect.y,
+            ...toPage(annotation.rect),
             value: annotation.textNoteContent || annotation.noteContent || "",
         });
-    }, []);
+    }, [toPage]);
 
     const saveTextNoteEditor = useCallback(() => {
         if (!textNoteEditor) {
@@ -360,8 +397,8 @@ export function PDFAnnotationLayer({
     const eraseAnnotationAtPoint = useCallback((point: Point) => {
         const padding = 4 / Math.max(scale, 0.01);
 
-        for (let index = pageAnnotations.length - 1; index >= 0; index -= 1) {
-            const annotation = pageAnnotations[index];
+        for (let index = shownAnnotations.length - 1; index >= 0; index -= 1) {
+            const annotation = shownAnnotations[index];
 
             if (annotation.pdfAnnotationType === "highlight" || annotation.type === "highlight") {
                 const rects = getAnnotationRects(annotation);
@@ -402,7 +439,7 @@ export function PDFAnnotationLayer({
                 }
             }
         }
-    }, [onAnnotationRemove, pageAnnotations, scale]);
+    }, [onAnnotationRemove, shownAnnotations, scale]);
 
     const captureHighlightFromSelection = useCallback(() => {
         if (mode !== "highlight") {
@@ -496,7 +533,7 @@ export function PDFAnnotationLayer({
             location: `pdf:page:${pageNumber}`,
             selectedText,
             color: highlightColor,
-            rects,
+            rects: rects.map((rect) => toUprightRect(rect, rotation, { width: pageWidth, height: pageHeight })),
         });
 
         // Defer clearing selection so adjacent pages can capture their portion of a cross-page selection
@@ -506,7 +543,7 @@ export function PDFAnnotationLayer({
                 currentSel.removeAllRanges();
             }
         }, 80);
-    }, [highlightColor, mode, onAnnotationAdd, pageNumber, scale]);
+    }, [highlightColor, mode, onAnnotationAdd, pageHeight, pageNumber, pageWidth, rotation, scale]);
 
     useEffect(() => {
         if (mode !== "highlight") {
@@ -601,8 +638,9 @@ export function PDFAnnotationLayer({
         const editorWidth = Math.min(300, Math.max(190, Math.round(canvasSize.width * 0.28)));
         const editorHeight = 132;
         const margin = 8;
-        const desiredLeft = (textNoteEditor.x * scale) + 14;
-        const desiredTop = (textNoteEditor.y * scale) + 18;
+        const anchor = toRotatedPoint(textNoteEditor, rotation, { width: pageWidth, height: pageHeight });
+        const desiredLeft = (anchor.x * scale) + 14;
+        const desiredTop = (anchor.y * scale) + 18;
         const maxLeft = Math.max(margin, canvasSize.width - editorWidth - margin);
         const maxTop = Math.max(margin, canvasSize.height - editorHeight - margin);
 
@@ -611,7 +649,7 @@ export function PDFAnnotationLayer({
             top: Math.min(Math.max(margin, desiredTop), maxTop),
             width: editorWidth,
         };
-    }, [canvasSize.height, canvasSize.width, scale, textNoteEditor]);
+    }, [canvasSize.height, canvasSize.width, pageHeight, pageWidth, rotation, scale, textNoteEditor]);
 
     return (
         <div
@@ -639,7 +677,7 @@ export function PDFAnnotationLayer({
                 height={canvasSize.height}
             />
 
-            {pageAnnotations.map((annotation) => {
+            {shownAnnotations.map((annotation) => {
                 if (annotation.pdfAnnotationType === "highlight") {
                     const rects = getAnnotationRects(annotation);
                     return rects.map((rect, index) => (

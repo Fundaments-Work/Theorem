@@ -71,6 +71,20 @@ export {
     reconcileHydratedAnnotations,
 };
 
+/** The completion fields a bulk mark changes, as they were before it. */
+export type BookCompletionSnapshot = Pick<
+    Book,
+    "id" | "progress" | "completedAt" | "manualCompletionState" | "progressBeforeFinish"
+>;
+
+const completionSnapshot = (book: Book): BookCompletionSnapshot => ({
+    id: book.id,
+    progress: book.progress,
+    completedAt: book.completedAt,
+    manualCompletionState: book.manualCompletionState,
+    progressBeforeFinish: book.progressBeforeFinish,
+});
+
 interface LibraryStore {
     books: Book[];
     collections: Collection[];
@@ -108,8 +122,11 @@ interface LibraryStore {
         source?: CompletionUpdateSource,
     ) => { wasAlreadyCompleted: boolean; completedYear: number } | null;
     markBookUnread: (bookId: string) => boolean;
-    markBooksCompleted: (bookIds: string[]) => void;
-    markBooksUnread: (bookIds: string[]) => void;
+    /** Both return what the changed books looked like before, for `restoreBooksCompletion`. */
+    markBooksCompleted: (bookIds: string[]) => BookCompletionSnapshot[];
+    markBooksUnread: (bookIds: string[]) => BookCompletionSnapshot[];
+    /** Undo of the two bulk marks. Books deleted since then are skipped. */
+    restoreBooksCompletion: (snapshots: BookCompletionSnapshot[]) => void;
 
     addCollection: (collection: Collection) => void;
     removeCollection: (collectionId: string) => void;
@@ -844,7 +861,8 @@ export const useLibraryStore = create<LibraryStore>()(
             // Batch completion toggles in a single set + single sync so
             // multi-select actions don't freeze the UI with N persists.
             markBooksCompleted: (bookIds) => {
-                if (bookIds.length === 0) return;
+                const snapshots: BookCompletionSnapshot[] = [];
+                if (bookIds.length === 0) return snapshots;
                 const idSet = new Set(bookIds);
                 const now = new Date();
                 let changed = false;
@@ -854,6 +872,7 @@ export const useLibraryStore = create<LibraryStore>()(
                         if (!idSet.has(book.id)) return book;
                         if (book.completedAt && book.manualCompletionState === "read") return book;
                         changed = true;
+                        snapshots.push(completionSnapshot(book));
                         return withMetadataStamp(book, {
                             ...book,
                             progress: 1.0,
@@ -879,10 +898,12 @@ export const useLibraryStore = create<LibraryStore>()(
                     for (const b of touchedBooks) persistBookToSqlite(b);
                     scheduleMutationSync();
                 }
+                return snapshots;
             },
 
             markBooksUnread: (bookIds) => {
-                if (bookIds.length === 0) return;
+                const snapshots: BookCompletionSnapshot[] = [];
+                if (bookIds.length === 0) return snapshots;
                 const idSet = new Set(bookIds);
                 let changed = false;
                 let touchedBooks: Book[] = [];
@@ -891,6 +912,7 @@ export const useLibraryStore = create<LibraryStore>()(
                         if (!idSet.has(book.id)) return book;
                         if (!book.completedAt && book.manualCompletionState === "unread") return book;
                         changed = true;
+                        snapshots.push(completionSnapshot(book));
                         return withMetadataStamp(book, {
                             ...book,
                             completedAt: undefined,
@@ -914,6 +936,28 @@ export const useLibraryStore = create<LibraryStore>()(
                     for (const b of touchedBooks) persistBookToSqlite(b);
                     scheduleMutationSync();
                 }
+                return snapshots;
+            },
+
+            restoreBooksCompletion: (snapshots) => {
+                const byId = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot]));
+                const restored: Book[] = [];
+                const now = new Date();
+                set((state) => {
+                    let recentBooksCache = state.recentBooksCache;
+                    const books = state.books.map((book) => {
+                        const snapshot = byId.get(book.id);
+                        if (!snapshot) return book;
+                        const next = withMetadataStamp(book, { ...book, ...snapshot }, now);
+                        restored.push(next);
+                        recentBooksCache = syncRecentBooksCacheWithBook(recentBooksCache, next);
+                        return next;
+                    });
+                    return restored.length > 0 ? { books, recentBooksCache } : state;
+                });
+                if (restored.length === 0) return;
+                for (const book of restored) persistBookToSqlite(book);
+                scheduleMutationSync();
             },
 
             addCollection: (collection) => {

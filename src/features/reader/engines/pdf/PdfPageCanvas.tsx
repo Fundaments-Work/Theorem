@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TextLayer, type PDFPageProxy } from "pdfjs-dist";
 import type { Annotation, HighlightColor } from "../../../../core/types";
 import { PDFAnnotationLayer } from "../../components/PDFAnnotationLayer";
@@ -69,6 +69,11 @@ export const PageCanvas = memo(function PageCanvas({
     const hasRenderedCanvasRef = useRef(false);
     const [isNearViewport, setIsNearViewport] = useState(() => isRenderActive || forceRenderActive || page.pageNumber <= 3);
     const shouldRenderAnnotationLayer = annotationMode !== "none" || annotations.length > 0;
+    // In the annotation layer's units: CSS pixels at scale 1.
+    const uprightPageSize = useMemo(() => {
+        const { width, height } = page.getViewport({ scale: PDF_TO_CSS_UNITS, rotation: viewRotation(page, 0) });
+        return { width, height };
+    }, [page]);
     const shouldRender = isNearViewport || isRenderActive || forceRenderActive;
 
     useLayoutEffect(() => {
@@ -383,7 +388,7 @@ export const PageCanvas = memo(function PageCanvas({
             {shouldRender && shouldRenderAnnotationLayer && (
                 <PDFAnnotationLayer
                     pageNumber={page.pageNumber} annotations={annotations} mode={annotationMode}
-                    scale={scale} highlightColor={highlightColor} penColor={penColor} penWidth={penWidth}
+                    scale={scale} rotation={rotation} pageSize={uprightPageSize} highlightColor={highlightColor} penColor={penColor} penWidth={penWidth}
                     onAnnotationAdd={(ann) => onAnnotationAdd?.(ann)}
                     onAnnotationChange={(annotation) => onAnnotationChange?.(annotation)}
                     onAnnotationRemove={(id) => onAnnotationRemove?.(id)}

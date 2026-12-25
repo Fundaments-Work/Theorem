@@ -250,11 +250,11 @@ fn run(app: &AppHandle, mut checkpoint: Checkpoint) -> Result<(), AppError> {
         if state().cancel.load(Ordering::Acquire) {
             break;
         }
+        // Not saved: after a restart a running entry is a pending one.
         let entry = &mut checkpoint.entries[index];
         entry.outcome = Outcome::Running {};
         let request = entry.request.clone();
         let id = entry.book_id.clone();
-        connection(app, |connection| checkpoint.save(connection))?;
         *state()
             .current
             .lock()
@@ -267,7 +267,7 @@ fn run(app: &AppHandle, mut checkpoint: Checkpoint) -> Result<(), AppError> {
         crate::e2e_hooks::wait_for_import_gate(index, &state().cancel);
         if state().cancel.load(Ordering::Acquire) {
             checkpoint.entries[index].outcome = Outcome::Pending {};
-            connection(app, |connection| checkpoint.save(connection))?;
+            connection(app, |connection| checkpoint.save_outcome(connection, index))?;
             break;
         }
         let result = import_one(
@@ -292,14 +292,14 @@ fn run(app: &AppHandle, mut checkpoint: Checkpoint) -> Result<(), AppError> {
             )
         {
             checkpoint.entries[index].outcome = Outcome::Pending {};
-            connection(app, |connection| checkpoint.save(connection))?;
+            connection(app, |connection| checkpoint.save_outcome(connection, index))?;
             break;
         }
         match result {
             Ok(true) => {}
             Ok(false) => {
                 checkpoint.entries[index].outcome = Outcome::Pending {};
-                connection(app, |connection| checkpoint.save(connection))?;
+                connection(app, |connection| checkpoint.save_outcome(connection, index))?;
                 break;
             }
             Err(error) => {
@@ -307,7 +307,7 @@ fn run(app: &AppHandle, mut checkpoint: Checkpoint) -> Result<(), AppError> {
                 checkpoint.entries[index].outcome = Outcome::Failed {
                     message: error.to_string().into_boxed_str(),
                 };
-                connection(app, |connection| checkpoint.save(connection))?;
+                connection(app, |connection| checkpoint.save_outcome(connection, index))?;
             }
         }
     }
@@ -315,18 +315,65 @@ fn run(app: &AppHandle, mut checkpoint: Checkpoint) -> Result<(), AppError> {
 }
 
 fn load_known_books(app: &AppHandle) -> Result<Vec<KnownBook>, AppError> {
-    crate::database::with_connection(app, |connection| {
-        let mut statement = connection.prepare("SELECT COALESCE(json_extract(metadata_json,'$.fileSize'),0), json_extract(metadata_json,'$.contentHash') FROM book_metadata WHERE json_extract(metadata_json,'$.contentHash') IS NOT NULL")?;
-        let known = statement
-            .query_map([], |row| {
-                Ok(KnownBook {
-                    size: row.get(0)?,
-                    hash: row.get::<_, String>(1)?.into_boxed_str(),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>();
-        known
-    })
+    crate::database::with_connection(app, known_books)
+}
+
+/// The books whose file this device has. One that synced without its file is
+/// not a duplicate of that file: the import gives it to the book.
+fn known_books(connection: &Connection) -> rusqlite::Result<Vec<KnownBook>> {
+    let mut statement = connection.prepare("SELECT COALESCE(json_extract(metadata_json,'$.fileSize'),0), json_extract(metadata_json,'$.contentHash') FROM book_metadata WHERE json_extract(metadata_json,'$.contentHash') IS NOT NULL AND json_extract(metadata_json,'$.syncedWithoutFile') IS NOT 1")?;
+    let known = statement
+        .query_map([], |row| {
+            Ok(KnownBook {
+                size: row.get(0)?,
+                hash: row.get::<_, String>(1)?.into_boxed_str(),
+            })
+        })?
+        .collect();
+    known
+}
+
+/// The book that synced without this file, if there is one.
+fn book_missing_file(connection: &Connection, hash: &str) -> rusqlite::Result<Option<String>> {
+    connection
+        .query_row(
+            "SELECT book_id FROM book_metadata WHERE json_extract(metadata_json,'$.contentHash') = ?1 AND json_extract(metadata_json,'$.syncedWithoutFile') = 1 LIMIT 1",
+            [hash],
+            |row| row.get(0),
+        )
+        .optional()
+}
+
+/// Gives the file just imported as `imported` to `book_id`, which had synced
+/// without one. If saving fails after the move, the startup repair of
+/// `syncedWithoutFile` finds the file under the book's name.
+fn attach_file(
+    connection: &Connection,
+    checkpoint: &mut Checkpoint,
+    index: usize,
+    imported: &crate::batch_ingest::NativeBookRecord,
+    book_id: &str,
+) -> Result<(), AppError> {
+    let source = imported
+        .storage_path
+        .as_deref()
+        .map(std::path::Path::new)
+        .ok_or_else(|| AppError::internal("The imported file has no location"))?;
+    let destination = source.with_file_name(format!("{book_id}.book"));
+    std::fs::rename(source, &destination)?;
+    let file = serde_json::json!({
+        "filePath": imported.file_path,
+        "storagePath": destination.to_string_lossy(),
+        "format": imported.format,
+        "fileSize": imported.file_size,
+    });
+    let empty = serde_json::Map::new();
+    checkpoint.acknowledge_attached(
+        connection,
+        index,
+        book_id,
+        file.as_object().unwrap_or(&empty),
+    )
 }
 
 fn import_one(
@@ -401,6 +448,21 @@ fn import_one(
                 .content_hash
                 .as_deref()
                 .map(|hash| (book.file_size, hash.to_string().into_boxed_str()));
+            let missing_file = match &newly_known {
+                Some((_, hash)) => crate::database::with_connection(app, |connection| {
+                    book_missing_file(connection, hash)
+                })?,
+                None => None,
+            };
+            if let Some(book_id) = missing_file {
+                connection(app, |connection| {
+                    attach_file(connection, checkpoint, index, &book, &book_id)
+                })?;
+                if let Some((size, hash)) = newly_known {
+                    known.push(KnownBook { size, hash });
+                }
+                return Ok(true);
+            }
             let mut metadata = serde_json::to_value(book)
                 .map_err(|error| AppError::internal(error.to_string()))?;
             metadata["readingTime"] = 0.into();
@@ -566,9 +628,7 @@ pub fn discard(app: &AppHandle, job_id: &str) -> Result<(), AppError> {
                 }
                 remove_uncommitted_files(app, &directory, &entry.book_id)?;
             }
-            crate::database::with_connection(app, |connection| {
-                crate::database::sqlite_delete_kv_inner(connection, checkpoint::KEY)
-            })?;
+            connection(app, Checkpoint::delete)?;
         }
         sweep_abandoned_import_temp_files(app);
         *state()
@@ -720,5 +780,84 @@ mod tests {
         let value = serde_json::to_value(&current).unwrap();
         assert_eq!(value["completedBytes"].as_u64(), Some(large_completed));
         assert_eq!(value["totalBytes"].as_u64(), Some(large_total));
+    }
+
+    #[test]
+    fn importing_the_file_of_a_book_that_synced_without_it_attaches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::database::run_startup_migrations_in(dir.path()).unwrap();
+        let store = crate::database::DataStore::open(dir.path()).unwrap();
+        let source = dir.path().join("Dune.fb2");
+        std::fs::write(&source, "<FictionBook></FictionBook>").unwrap();
+        let hash = crate::batch_ingest::compute_file_sha256(&source).unwrap();
+        let size = std::fs::metadata(&source).unwrap().len();
+        let cache = dir.path().join("book-cache");
+        let request = Request {
+            source: source.to_string_lossy().into(),
+            name: "Dune.fb2".into(),
+            format: "fb2".into(),
+            source_folder: None,
+        };
+        let meta = |id: &str, without_file: bool| {
+            serde_json::json!({
+                "id": id, "title": "My title", "progress": 0.5,
+                "contentHash": hash, "fileSize": size, "syncedWithoutFile": without_file,
+            })
+            .to_string()
+        };
+        store
+            .with_connection(|c| {
+                crate::database::sqlite_save_book_metadata_inner(c, "synced", &meta("synced", true))
+            })
+            .unwrap();
+
+        let known = store.with_connection(known_books).unwrap();
+        assert!(known.is_empty());
+        let mut checkpoint = Checkpoint::new(vec![request]).unwrap();
+        let id = checkpoint.entries[0].book_id.clone();
+        let item = crate::batch_ingest::ingest_job_file_with_hint(
+            &source.to_string_lossy(),
+            &cache,
+            &id,
+            &known,
+            false,
+            Some("fb2"),
+            &Arc::new(AtomicBool::new(false)),
+            &|_, _, _| {},
+        )
+        .unwrap();
+        let Some(IngestItem::Imported { book, .. }) = item else {
+            panic!("the file was not imported: {item:?}");
+        };
+        let target = store
+            .with_connection(|c| book_missing_file(c, &hash))
+            .unwrap();
+        assert_eq!(target.as_deref(), Some("synced"));
+        store
+            .with_connection(|c| {
+                attach_file(c, &mut checkpoint, 0, &book, "synced").unwrap();
+                Ok(())
+            })
+            .unwrap();
+
+        let files: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(files, ["synced.book"]);
+        let books = store
+            .with_connection(crate::database::sqlite_load_all_books_inner)
+            .unwrap();
+        assert_eq!(books.len(), 1);
+        let saved: serde_json::Value = serde_json::from_str(&books[0]).unwrap();
+        assert_eq!(saved["title"], "My title");
+        assert_eq!(saved["progress"], 0.5);
+        assert_eq!(saved["syncedWithoutFile"], false);
+
+        // The same file again is a duplicate now.
+        let known = store.with_connection(known_books).unwrap();
+        assert_eq!(known.len(), 1);
+        let again = store.with_connection(|c| book_missing_file(c, &hash));
+        assert_eq!(again.unwrap(), None);
     }
 }

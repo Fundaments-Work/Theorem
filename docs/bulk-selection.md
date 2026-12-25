@@ -8,4 +8,6 @@ Choose **Select Books** in the library toolbar. The selection bar appears even b
 - Changing filters clears the selection. Sorting keeps it. Books that disappear from the results are removed from the selection; newly added books are not selected automatically.
 - Bulk actions remain disabled until at least one book is selected and search results have finished updating.
 
+**Undo** after a bulk read or unread returns every changed book to its earlier progress, finish date, and read state (`restoreBooksCompletion` in `libraryStore.ts`); books that already had the chosen state are not touched.
+
 The existing bulk read/unread, shelf, export, and delete actions use this filtered selection. Delete confirmation is limited to the books selected when the dialog opened and still selected when confirmed.

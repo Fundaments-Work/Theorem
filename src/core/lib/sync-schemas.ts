@@ -1,5 +1,7 @@
 
 import { z } from "zod";
+import { normalizeTombstone } from "./tombstone-format";
+import type { DeletionTombstone } from "../types";
 
 const highlightColor = z.enum(["yellow", "green", "blue", "red", "orange", "purple"]);
 
@@ -136,7 +138,9 @@ export const CollectionSchema = z.object({
 
 export const CollectionsArraySchema = z.array(CollectionSchema);
 
-export const DeletionTombstoneSchema = z.object({
+export const DeletionTombstoneSchema = z.preprocess((value) => (
+    value && typeof value === "object" ? normalizeTombstone(value as DeletionTombstone) : value
+), z.object({
     entityId: z.string().min(1),
     entityType: z.enum([
         "book",
@@ -148,9 +152,14 @@ export const DeletionTombstoneSchema = z.object({
         "collection_book",
     ]),
     deletedAt: z.string().min(1),
-}).passthrough();
+}).passthrough());
 
-export const TombstonesArraySchema = z.array(DeletionTombstoneSchema);
+/** Checked one by one: a record this version cannot read must not hide the other deletions. */
+export const TombstonesArraySchema = z.array(z.unknown()).transform((records) =>
+    records.flatMap((record) => {
+        const result = DeletionTombstoneSchema.safeParse(record);
+        return result.success ? [result.data] : [];
+    }));
 
 export const VocabularyMeaningSchema = z.object({
     partOfSpeech: z.string().optional(),

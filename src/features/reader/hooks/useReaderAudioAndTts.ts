@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { toast } from "sonner";
 import { isAndroid, isTauriDesktop } from "../../../core/lib/env";
 import { useLibraryStore, useSettingsStore } from "../../../core/store";
-import type { AppRoute, AudioChapter } from "../../../core/types";
+import type { AppRoute } from "../../../core/types";
 import { getNeuralStatus, immersionPlayer, resolveNeuralVoice } from "../audio/ImmersionPlayer";
+import {
+    getAudiobookGeneration,
+    isGeneratingAudiobook,
+    startAudiobookGeneration,
+    watchAudiobookGeneration,
+} from "../audio/audiobook-generation";
 import { showTtsError } from "../audio/tts-errors";
 import type { ReaderViewportHandle } from "../components/ReaderViewport";
 import type { MediaOverlayPlayer } from "../engines/foliate-engine";
@@ -197,8 +203,6 @@ export function useReaderAudioAndTts({
         );
     }, [immersionMode, neuralReady]);
 
-    const audioGenUnlistenersRef = useRef<Array<() => void>>([]);
-    const audioGenActiveRef = useRef(false);
     const readerUnmountedRef = useRef(false);
 
     // When leaving the reader, ensure any loaded neural models are unloaded unless audiobook generation is active.
@@ -206,11 +210,7 @@ export function useReaderAudioAndTts({
         readerUnmountedRef.current = false;
         return () => {
             readerUnmountedRef.current = true;
-            for (const unlisten of audioGenUnlistenersRef.current) {
-                unlisten();
-            }
-            audioGenUnlistenersRef.current = [];
-            if (isTauriDesktop() && !audioGenActiveRef.current) {
+            if (isTauriDesktop() && !isGeneratingAudiobook()) {
                 // Memory is trimmed by the cleanup above (sqliteShrinkMemory -> trim_memory);
                 // a second request here only raced it.
                 import("@tauri-apps/api/core").then(({ invoke }) => {
@@ -235,7 +235,10 @@ export function useReaderAudioAndTts({
         setRoute("settings");
     }, [setRoute, setTtsState]);
 
-    const [audioGenProgress, setAudioGenProgress] = useState<{ current: number; total: number } | null>(null);
+    const audioGenProgress = useSyncExternalStore(
+        watchAudiobookGeneration,
+        () => getAudiobookGeneration(currentBookId),
+    );
 
     const handleGenerateAudiobook = useCallback(async () => {
         if (!currentBookId || audioGenProgress) return;
@@ -244,78 +247,14 @@ export function useReaderAudioAndTts({
             toast.error("No extractable text to narrate");
             return;
         }
-        audioGenActiveRef.current = true;
-        setAudioGenProgress({ current: 0, total: sections.length });
-        const { listen } = await import("@tauri-apps/api/event");
-        const { invoke } = await import("@tauri-apps/api/core");
-        if (readerUnmountedRef.current) {
-            audioGenActiveRef.current = false;
-            return;
-        }
-        // Events are broadcast app-wide: only react to this book's generation.
-        const unlistenProgress = await listen<{ bookId?: string; current: number; total: number }>(
-            "audiobook-gen-progress",
-            (e) => {
-                if (e.payload.bookId === currentBookId) {
-                    setAudioGenProgress({ current: e.payload.current, total: e.payload.total });
-                }
-            },
-        );
-        const unlistenDone = await listen<{
-            bookId: string;
-            path: string | null;
-            durationSec: number;
-            chapters: AudioChapter[];
-            error: string | null;
-        }>("audiobook-gen-done", (e) => {
-            if (e.payload.bookId !== currentBookId) return;
-            unlistenProgress();
-            unlistenDone();
-            audioGenUnlistenersRef.current = [];
-            audioGenActiveRef.current = false;
-            setAudioGenProgress(null);
-            if (e.payload.error) {
-                if (e.payload.error === "cancelled") {
-                    toast("Audiobook generation cancelled");
-                } else {
-                    toast.error(`Audiobook generation failed: ${e.payload.error}`);
-                }
-                return;
-            }
-            if (e.payload.path && e.payload.bookId === currentBookId) {
-                useLibraryStore.getState().attachAudiobook(e.payload.bookId, {
-                    filePath: e.payload.path,
-                    format: "opus",
-                    durationSec: e.payload.durationSec,
-                    currentPositionSec: 0,
-                    playbackSpeed: 1,
-                    chapters: e.payload.chapters,
-                });
-                toast.success("Audiobook ready — open immersion mode to listen");
-            }
+        if (readerUnmountedRef.current) return;
+        await startAudiobookGeneration({
+            bookId: currentBookId,
+            sections,
+            voice: resolveNeuralVoice(ttsVoice),
+            speed: ttsSpeed,
+            lang: ttsSpeakOptions().lang,
         });
-        if (readerUnmountedRef.current) {
-            unlistenProgress();
-            unlistenDone();
-            return;
-        }
-        audioGenUnlistenersRef.current = [unlistenProgress, unlistenDone];
-        try {
-            await invoke("generate_audiobook", {
-                bookId: currentBookId,
-                sections,
-                voice: resolveNeuralVoice(ttsVoice),
-                speed: ttsSpeed,
-                lang: ttsSpeakOptions().lang,
-            });
-        } catch (err) {
-            unlistenProgress();
-            unlistenDone();
-            audioGenUnlistenersRef.current = [];
-            audioGenActiveRef.current = false;
-            setAudioGenProgress(null);
-            toast.error(`Audiobook generation failed: ${err}`);
-        }
     }, [currentBookId, audioGenProgress, readerRef, ttsVoice, ttsSpeed, ttsSpeakOptions]);
 
     const handleCancelAudiobook = useCallback(() => {
