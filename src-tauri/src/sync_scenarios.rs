@@ -120,7 +120,7 @@ async fn node(
             .ca_tls_config(iroh_relay::tls::CaTlsConfig::insecure_skip_verify())
             .clear_ip_transports()
             .transport_config(crate::iroh_sync::transport_config()),
-        None => builder,
+        None => builder.relay_mode(iroh::RelayMode::Disabled),
     };
     let ep = builder.bind().await.unwrap();
     let blobs: iroh_blobs::api::Store = iroh_blobs::store::fs::FsStore::load(dir.join("blobs"))
