@@ -40,7 +40,7 @@ Per-book JSON metadata snapshot. Written with the full serialized `Book` on meta
 Per-book annotation records. Each row is one annotation. The `annotation_json` column stores the full annotation object. Indexed by `book_id` for fast per-book queries.
 
 ### Table: `books_fts`
-FTS5 virtual table for full-text search across book titles and authors. Updated on import and re-indexed on batch operations.
+FTS5 virtual table for full-text search across book titles and authors. Updated on import and re-indexed on batch operations. FTS5 cannot index the `id` column, so `WHERE id = ?` reads the whole table; each row therefore has a rowid derived from its book id (`fts_rowid` in `database/books.rs`) and is replaced or deleted by that. `reconcile_books_fts` moves rows from older versions to their rowid at the next start.
 
 ## Connection Management
 
@@ -138,7 +138,7 @@ Attached audiobooks that live outside the app folder (`audioTrack` pointing at t
 2. Extract `theorem.db` to `restore-staging/`, run `quick_check`, require the Theorem tables, and compare book and annotation counts with the manifest.
 3. Extract staged files whose names map to `book-cache/<safe-name>.book`, `audiobooks/...` or `dictionaries/...` into `restore-staging/` (anything else, `..` components, absolute paths and drive letters are skipped). The book file count must match the manifest.
 4. Keep the current database as `theorem.db.pre-restore` (backup API checkpointed before snapshot, or a raw copy when too damaged to read).
-5. Copy this device's own `deviceSync` and catalog credentials into the incoming database, and drop its provisioned flag so the restored library is pushed to the sync document again.
+5. Copy this device's own `deviceSync` and catalog credentials into the incoming database, and drop its provisioned flag so the restored library is pushed to the sync document again. The Cloud Sync account is kept too, but its cursor starts at 0 and its upload markers are cleared: the restored library lacks whatever was pulled after the backup.
 6. Replace the live database **first** (`replace_live_database` via backup API so pool connections stay valid and see the new data without restarting, falling back to disk replacement only if no pool has opened the file yet).
 7. Install staged media files into `book-cache/`, `audiobooks/`, and `dictionaries/` only **after** the database replacement succeeds (`apply_restored_dir`), preventing partial restores from leaving unreferenced files.
 8. Run migrations (for an older backup) and reload the webview.

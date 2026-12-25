@@ -245,13 +245,12 @@ pub(crate) fn delete_book_rows(connection: &Connection, id: &str) -> rusqlite::R
         "DELETE FROM materialized_books WHERE book_id = ?1",
         "DELETE FROM book_metadata WHERE book_id = ?1",
         "DELETE FROM book_annotations WHERE book_id = ?1",
-        // Deleted books must leave library search too.
-        "DELETE FROM books_fts WHERE id = ?1",
         "DELETE FROM books WHERE id = ?1",
     ] {
         connection.execute(sql, params![id])?;
     }
-    Ok(())
+    // Deleted books must leave library search too.
+    remove_book_from_index(connection, id)
 }
 
 pub fn sqlite_get_materialized_book_path(
@@ -321,17 +320,36 @@ pub struct SqliteBookSearchResult {
     pub title: String,
 }
 
+/// The `books_fts` rowid of book `id`. FTS5 can only look a row up by rowid
+/// or by its text: `WHERE id = ?` reads the whole index. So the rowid is
+/// derived from the id. Rows written before 1.6.5 have other rowids until
+/// `reconcile_books_fts` moves them at the next start.
+fn fts_rowid(id: &str) -> i64 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(id.as_bytes());
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    i64::from_be_bytes(bytes)
+}
+
+fn remove_book_from_index(connection: &Connection, id: &str) -> rusqlite::Result<()> {
+    connection
+        .prepare_cached("DELETE FROM books_fts WHERE rowid = ?1")?
+        .execute(params![fts_rowid(id)])?;
+    Ok(())
+}
+
+/// Adds book `book_id` to the search index, replacing its earlier row.
 pub fn sqlite_index_book_fts_inner(
     connection: &Connection,
     book_id: &str,
     title: &str,
     author: &str,
 ) -> rusqlite::Result<()> {
-    connection.execute("DELETE FROM books_fts WHERE id = ?1", params![book_id])?;
-    connection.execute(
-        "INSERT INTO books_fts(id, title, author) VALUES(?1, ?2, ?3)",
-        params![book_id, title, author],
-    )?;
+    remove_book_from_index(connection, book_id)?;
+    connection
+        .prepare_cached("INSERT INTO books_fts(rowid, id, title, author) VALUES(?1, ?2, ?3, ?4)")?
+        .execute(params![fts_rowid(book_id), book_id, title, author])?;
     Ok(())
 }
 
@@ -352,11 +370,7 @@ pub fn sqlite_index_books_fts_batch_inner(
 ) -> rusqlite::Result<()> {
     let tx = connection.unchecked_transaction()?;
     for (id, title, author) in entries {
-        tx.execute("DELETE FROM books_fts WHERE id = ?1", params![id])?;
-        tx.execute(
-            "INSERT INTO books_fts(id, title, author) VALUES(?1, ?2, ?3)",
-            params![id, title, author],
-        )?;
+        sqlite_index_book_fts_inner(&tx, id, title, author)?;
     }
     tx.commit()?;
     Ok(())
@@ -424,12 +438,8 @@ pub fn sqlite_save_book_metadata_inner(
             )?;
             if has_fts {
                 let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                let author = val.get("author").and_then(|v| v.as_str());
-                connection.execute("DELETE FROM books_fts WHERE id = ?1", params![book_id])?;
-                connection.execute(
-                    "INSERT INTO books_fts(id, title, author) VALUES(?1, ?2, ?3)",
-                    params![book_id, title, author],
-                )?;
+                let author = val.get("author").and_then(|v| v.as_str()).unwrap_or("");
+                sqlite_index_book_fts_inner(connection, book_id, title, author)?;
             }
         }
         Ok(())
@@ -454,8 +464,7 @@ pub fn sqlite_delete_book_metadata_inner(
         "DELETE FROM book_metadata WHERE book_id = ?1",
         params![book_id],
     )?;
-    connection.execute("DELETE FROM books_fts WHERE id = ?1", params![book_id])?;
-    Ok(())
+    remove_book_from_index(connection, book_id)
 }
 
 pub fn sqlite_delete_book_metadata(app: AppHandle, book_id: String) -> Result<(), AppError> {
@@ -581,7 +590,7 @@ fn count_indexed_books(connection: &Connection) -> rusqlite::Result<u32> {
 }
 
 /// One page of the indexed books, in index order (FTS rowid: the order the
-/// scan reads anyway, so no sort; a re-indexed book moves to the end), with
+/// scan reads anyway, so no sort; it says nothing about title or age), with
 /// the total. Without an ORDER BY, pages could overlap or skip books.
 pub fn sqlite_query_books_window_inner(
     connection: &Connection,
@@ -671,9 +680,11 @@ pub(crate) fn reconcile_books_fts(connection: &Connection) -> rusqlite::Result<u
     }
 
     let mut existing: HashMap<String, (String, String)> = HashMap::new();
-    let mut duplicates: HashSet<String> = HashSet::new();
+    // Books with a second row, or with one from before rowids were derived
+    // from the id: every row they have, to be written again as one.
+    let mut misplaced: HashMap<String, Vec<i64>> = HashMap::new();
     {
-        let mut stmt = tx.prepare("SELECT id, title, author FROM books_fts")?;
+        let mut stmt = tx.prepare("SELECT id, title, author, rowid FROM books_fts")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -681,35 +692,39 @@ pub(crate) fn reconcile_books_fts(connection: &Connection) -> rusqlite::Result<u
                     row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                     row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 ),
+                row.get::<_, i64>(3)?,
             ))
         })?;
         for row in rows {
-            let (id, fields) = row?;
-            if existing.insert(id.clone(), fields).is_some() {
-                duplicates.insert(id);
+            let (id, fields, rowid) = row?;
+            if rowid != fts_rowid(&id) {
+                misplaced.entry(id.clone()).or_default().push(rowid);
             }
+            existing.insert(id, fields);
         }
     }
 
+    let remove_misplaced = |id: &str| -> rusqlite::Result<()> {
+        for rowid in misplaced.get(id).into_iter().flatten() {
+            tx.execute("DELETE FROM books_fts WHERE rowid = ?1", params![rowid])?;
+        }
+        Ok(())
+    };
     let mut changed = 0;
     for id in existing.keys() {
         if !wanted.contains_key(id) && !unparsable.contains(id) {
-            tx.execute("DELETE FROM books_fts WHERE id = ?1", params![id])?;
+            remove_misplaced(id)?;
+            remove_book_from_index(&tx, id)?;
             changed += 1;
         }
     }
     for (id, (title, author)) in &wanted {
         let current = existing.get(id);
-        if !duplicates.contains(id) && current.is_some_and(|(t, a)| t == title && a == author) {
+        if !misplaced.contains_key(id) && current.is_some_and(|(t, a)| t == title && a == author) {
             continue;
         }
-        if current.is_some() || duplicates.contains(id) {
-            tx.execute("DELETE FROM books_fts WHERE id = ?1", params![id])?;
-        }
-        tx.execute(
-            "INSERT INTO books_fts(id, title, author) VALUES(?1, ?2, ?3)",
-            params![id, title, author],
-        )?;
+        remove_misplaced(id)?;
+        sqlite_index_book_fts_inner(&tx, id, title, author)?;
         changed += 1;
     }
     if changed > 0 {
@@ -1142,5 +1157,42 @@ mod tests {
             saved.is_none(),
             "book_metadata write must roll back when books_fts insert fails"
         );
+    }
+
+    #[test]
+    fn rows_from_older_versions_move_to_the_rowid_of_their_book() {
+        let conn = setup_db();
+        let save = |title: &str| {
+            let meta = format!(r#"{{"id":"b","title":"{title}","author":"Herbert"}}"#);
+            sqlite_save_book_metadata_inner(&conn, "b", &meta).unwrap();
+        };
+        let rowids = || -> Vec<i64> {
+            let mut stmt = conn
+                .prepare("SELECT rowid FROM books_fts WHERE id = 'b'")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        conn.execute(
+            "INSERT INTO books_fts(id, title, author) VALUES ('b', 'Dune', 'Herbert')",
+            [],
+        )
+        .unwrap();
+        // Edited before the startup repair has run: both rows exist for now.
+        save("Dune Messiah");
+        assert_eq!(rowids().len(), 2);
+
+        assert_eq!(reconcile_books_fts(&conn).unwrap(), 1);
+        assert_eq!(rowids(), [fts_rowid("b")]);
+        assert!(sqlite_search_books_inner(&conn, "Dune NOT Messiah", 10)
+            .unwrap()
+            .is_empty());
+
+        // From here on every edit and the deletion find that one row.
+        save("Children of Dune");
+        assert_eq!(rowids(), [fts_rowid("b")]);
+        assert_eq!(reconcile_books_fts(&conn).unwrap(), 0);
+        sqlite_delete_book_inner(&conn, "b").unwrap();
+        assert!(rowids().is_empty());
     }
 }
