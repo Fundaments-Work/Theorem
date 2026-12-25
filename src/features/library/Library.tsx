@@ -878,6 +878,8 @@ export function LibraryPage() {
                             }
                             setIsSelecting((prev) => !prev);
                         }}
+                        tabIndex={isSelecting ? 0 : -1}
+                        aria-hidden={!isSelecting || undefined}
                          className={cn(
                             "h-11 w-11 px-0 sm:h-10 sm:w-auto sm:px-4 border-2 flex items-center justify-center sm:gap-2 transition-colors",
                             isSelecting ? FILTER_CHIP_SELECTED : "sr-only"
@@ -1064,7 +1066,7 @@ export function LibraryPage() {
 
                     <section aria-label="Library books" ref={assignScrollRef} onScroll={(event) => {
                         if (currentRoute === "library") savedScrollOffset.current = event.currentTarget.scrollTop;
-                    }} className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-solid [content-visibility:auto] pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-lg))] md:pb-0">
+                    }} className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-solid [content-visibility:auto] pb-4 md:pb-0">
                         <div ref={scrollHeaderRef} className="flow-root">
                         <LibraryDailyReviewDeck
                             showDailyHighlight={!!settings.showDailyHighlight}
@@ -1157,8 +1159,8 @@ export function LibraryPage() {
 
                 {showFilterDropdown && (
                     <>
-                        <div className="hidden md:block fixed inset-0 z-30" onClick={() => setShowFilterDropdown(false)} />
-                        <aside className="hidden md:block w-72 absolute right-0 top-0 z-40 border-2 border-[var(--color-border)] bg-[var(--color-surface)] animate-in slide-in-from-right-4 duration-200 max-h-[80vh] overflow-y-auto [content-visibility:auto] overscroll-contain">
+                        <div className="hidden md:block fixed inset-0 z-[var(--z-backdrop)]" onClick={() => setShowFilterDropdown(false)} />
+                        <aside className="hidden md:block w-72 absolute right-0 top-0 z-[var(--z-popover)] border-2 border-[var(--color-border)] bg-[var(--color-surface)] animate-in slide-in-from-right-4 duration-200 max-h-[80dvh] overflow-y-auto [content-visibility:auto] overscroll-contain">
                             <LibraryFilterPanel
                                 variant="popover"
                                 {...filterPanelProps}

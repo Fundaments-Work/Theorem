@@ -91,7 +91,7 @@ function Notice({ text, action, onAction }: { text: string; action: string; onAc
             <p className="text-xs leading-relaxed text-[color:var(--color-text-secondary)]">{text}</p>
             <button
                 type="button"
-                className="text-xs text-[color:var(--color-accent)] transition-opacity duration-200 hover:opacity-80"
+                className="min-h-11 sm:min-h-0 px-2 text-xs text-[color:var(--color-accent)] transition-opacity duration-200 hover:opacity-80"
                 onClick={() => void onAction().catch(() => undefined)}
             >
                 {action}

@@ -210,7 +210,7 @@ export function MediaOverlayBar({ overlay, onStart, bookTitle, bookAuthor, bookC
                         <IconButton label="Close player" icon={<X className="w-3.5 h-3.5" />} onClick={onClose} />
                     </div>
 
-                    <div className="mt-1 flex items-center justify-center gap-2">
+                    <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                         <IconButton
                             label="Previous phrase"
                             disabled={!started}

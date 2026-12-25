@@ -488,11 +488,32 @@ export const ReaderNavbar = memo(function ReaderNavbar({
             {!immersionMode && (
                 <div
                     ref={trackRef}
+                    role="slider"
+                    tabIndex={0}
+                    aria-label="Reading progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(displayFraction * 100)}
                     className={cn(
-                        "relative h-3.5 cursor-pointer select-none",
+                        "relative h-8 -my-2 cursor-pointer select-none",
                         "flex items-center",
                         isDragging && "cursor-grabbing"
                     )}
+                    onKeyDown={(e) => {
+                        if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                            e.preventDefault();
+                            onSeek(Math.max(0, displayFraction - 0.02));
+                        } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                            e.preventDefault();
+                            onSeek(Math.min(1, displayFraction + 0.02));
+                        } else if (e.key === "Home") {
+                            e.preventDefault();
+                            onSeek(0);
+                        } else if (e.key === "End") {
+                            e.preventDefault();
+                            onSeek(1);
+                        }
+                    }}
                     onClick={handleClick}
                     onPointerDown={handlePointerDown}
                     onPointerMove={handlePointerMove}
@@ -539,10 +560,10 @@ export const ReaderNavbar = memo(function ReaderNavbar({
                                 "px-2 py-1",
                                 "bg-[var(--color-surface)] border border-[var(--color-border)]",
                                 "text-xs",
-                                "pointer-events-none z-50",
+                                "pointer-events-none z-[var(--z-tooltip)]",
                                 "whitespace-nowrap"
                             )}
-                            style={{ left: `${tooltipPosition * 100}%` }}
+                            style={{ left: `clamp(3rem, ${tooltipPosition * 100}%, calc(100% - 3rem))` }}
                         >
                             {tooltipContent}
                         </div>

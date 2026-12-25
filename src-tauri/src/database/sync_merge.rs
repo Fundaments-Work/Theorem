@@ -796,6 +796,8 @@ fn merge_sync_entries_rows(
     // Per-entity doc keys (`anno:*`, `book:*`, `cover:*`) outlive the deletion,
     // so the same batch routinely carries both the tombstone and the stale entry.
     let mut tombstoned_books: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut tombstoned_book_hashes: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     let mut tombstoned_annotations: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let mut tombstoned_vocabulary: std::collections::HashSet<String> =
@@ -830,6 +832,22 @@ fn merge_sync_entries_rows(
         match entity_type {
             "book" => {
                 tombstoned_books.insert(id.to_string());
+                let tombstone_hash = ts
+                    .get("contentHash")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        connection
+                            .query_row(
+                                "SELECT content_hash FROM books WHERE id = ?1",
+                                params![id],
+                                |row| row.get::<_, Option<String>>(0),
+                            )
+                            .ok()
+                            .flatten()
+                            .filter(|s| !s.is_empty())
+                    });
                 // Errors propagate so the merge transaction rolls back.
                 delete_book_rows(connection, id)?;
                 connection.execute(
@@ -837,6 +855,24 @@ fn merge_sync_entries_rows(
                     params![format!("cover:{id}")],
                 )?;
                 deleted_books.push(id.to_string());
+                if let Some(hash) = tombstone_hash {
+                    tombstoned_book_hashes.insert(hash.clone());
+                    let mut stmt =
+                        connection.prepare("SELECT id FROM books WHERE content_hash = ?1")?;
+                    let dup_ids: Vec<String> = stmt
+                        .query_map(params![hash], |row| row.get::<_, String>(0))?
+                        .filter_map(Result::ok)
+                        .collect();
+                    for dup_id in dup_ids {
+                        tombstoned_books.insert(dup_id.clone());
+                        delete_book_rows(connection, &dup_id)?;
+                        connection.execute(
+                            "DELETE FROM kv_store WHERE key = ?1",
+                            params![format!("cover:{dup_id}")],
+                        )?;
+                        deleted_books.push(dup_id);
+                    }
+                }
             }
             "annotation" => {
                 tombstoned_annotations.insert(id.to_string());
@@ -892,6 +928,13 @@ fn merge_sync_entries_rows(
             let Ok(book_val) = serde_json::from_str::<serde_json::Value>(value) else {
                 continue;
             };
+            if book_val
+                .get("contentHash")
+                .and_then(|v| v.as_str())
+                .is_some_and(|h| tombstoned_book_hashes.contains(h))
+            {
+                continue;
+            }
             if let Some(target_id) = merge_synced_book(
                 connection,
                 book_id,
@@ -914,6 +957,9 @@ fn merge_sync_entries_rows(
                     if let Some(book_id) = b.get("id").and_then(|v| v.as_str()) {
                         if tombstoned_books.contains(book_id)
                             || !crate::sync_access::is_valid_book_id(book_id)
+                            || b.get("contentHash")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|h| tombstoned_book_hashes.contains(h))
                         {
                             continue;
                         }

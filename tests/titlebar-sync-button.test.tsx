@@ -22,6 +22,7 @@ vi.mock("../src/core/lib/env", () => ({
     isTauri: () => tauri.value,
     isTauriMobile: () => false,
     isTauriDesktop: () => false,
+    useAndroidBackButton: () => () => {},
 }));
 vi.mock("../src/core/lib/device-sync", () => ({
     getPairedDevices: async () => paired.value,

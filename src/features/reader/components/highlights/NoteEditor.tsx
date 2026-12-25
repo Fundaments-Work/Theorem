@@ -143,7 +143,7 @@ export function NoteEditor({
                 "bg-[var(--color-surface)]",
                 "border border-[var(--color-border)]",
                 
-                "p-4 w-[var(--layout-note-editor-width)]"
+                "p-4 w-[var(--layout-note-editor-width)] max-w-[calc(100vw-2rem)]"
             )}
             style={{
                 left: adjustedPosition.x,
@@ -157,9 +157,12 @@ export function NoteEditor({
                     {initialNote ? 'Edit Note' : 'Add Note'}
                 </span>
                 <button
+                    type="button"
                     onClick={onClose}
+                    aria-label="Close"
+                    title="Close"
                     className={cn(
-                        "p-1",
+                        "inline-flex min-h-10 min-w-10 sm:min-h-7 sm:min-w-7 items-center justify-center",
                         "text-[color:var(--color-text-muted)]",
                         "hover:bg-[var(--color-surface-muted)]",
                         "transition-colors"

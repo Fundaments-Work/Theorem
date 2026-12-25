@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Eye, EyeOff, Lock } from "lucide-react";
 import type { OpdsAuthFlow, OpdsCredentials, OpdsOutcome } from "../../../core/types";
+import { Button, Checkbox, IconButton, TextInput } from "../../../ui";
 
 /** Sign-in methods the app can do. OPDS servers in practice use HTTP Basic. */
 const BASIC = "http://opds-spec.org/auth/basic";
@@ -43,9 +44,6 @@ export function OpdsAuthPanel({
         onSubmit({ username: username.trim(), password }, remember);
     };
 
-    const input =
-        "h-9 w-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[color:var(--color-text-primary)] placeholder-[color:var(--color-text-muted)] focus:border-[var(--color-text-primary)] focus:outline-none";
-
     return (
         <div className="mx-auto flex w-full max-w-[24rem] flex-col items-center py-16 text-center">
             <div className="mb-4 flex h-14 w-14 items-center justify-center border border-[var(--color-border)] bg-[var(--color-surface)]">
@@ -64,8 +62,7 @@ export function OpdsAuthPanel({
                 <form onSubmit={submit} className="w-full space-y-3 text-left">
                     <label className="block space-y-1">
                         <span className="text-xs text-[color:var(--color-text-secondary)]">{basic?.loginLabel ?? "Username"}</span>
-                        <input
-                            className={input}
+                        <TextInput
                             value={username}
                             onChange={(e) => setUsername(e.target.value)}
                             autoComplete="username"
@@ -78,39 +75,35 @@ export function OpdsAuthPanel({
                     <label className="block space-y-1">
                         <span className="text-xs text-[color:var(--color-text-secondary)]">{basic?.passwordLabel ?? "Password"}</span>
                         <span className="relative block">
-                            <input
-                                className={`${input} pr-9`}
+                            <TextInput
+                                className="pr-11"
                                 type={show ? "text" : "password"}
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
                                 autoComplete="current-password"
                                 autoFocus={Boolean(initialUsername)}
                             />
-                            <button
-                                type="button"
+                            <IconButton
                                 onClick={() => setShow((v) => !v)}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 text-[color:var(--color-text-muted)] transition-colors hover:text-[color:var(--color-accent)]"
-                                aria-label={show ? "Hide password" : "Show password"}
-                            >
-                                {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                            </button>
+                                className="absolute right-0 top-1/2 -translate-y-1/2"
+                                label={show ? "Hide password" : "Show password"}
+                                icon={show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            />
                         </span>
                     </label>
-                    <label className="flex items-center gap-2 text-xs text-[color:var(--color-text-secondary)]">
-                        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-                        Remember on this device
-                    </label>
+                    <Checkbox
+                        label="Remember on this device"
+                        checked={remember}
+                        onChange={(e) => setRemember(e.target.checked)}
+                    />
                     {failed && (
                         <p role="alert" className="text-xs text-[color:var(--color-error)]">
                             The catalog did not accept those details. Check them and try again.
                         </p>
                     )}
-                    <button
-                        type="submit"
-                        className="h-9 w-full bg-[var(--color-accent)] text-sm text-[color:var(--color-accent-contrast)] transition-opacity hover:opacity-90"
-                    >
+                    <Button type="submit" variant="primary" className="w-full">
                         Sign in
-                    </button>
+                    </Button>
                 </form>
             )}
         </div>

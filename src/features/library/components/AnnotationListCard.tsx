@@ -116,9 +116,10 @@ export const AnnotationListCard = memo(function AnnotationListCard({
         >
             <div className="flex h-[44px] items-start justify-between mb-4">
                 <div className="min-w-0 flex flex-col justify-center">
-                    <div
+                    <button
+                        type="button"
                         onClick={onOpen}
-                        className="font-sans text-xs text-[color:var(--color-text-primary)] truncate cursor-pointer hover:underline"
+                        className="font-sans text-xs text-left text-[color:var(--color-text-primary)] truncate cursor-pointer hover:underline"
                         title={openTitle}
                     >
                         <HighlightMatch text={sourceTitle} query={searchQuery} />
@@ -130,7 +131,7 @@ export const AnnotationListCard = memo(function AnnotationListCard({
                                 </span>
                             </>
                         )}
-                    </div>
+                    </button>
                     <div className="mt-1 flex items-center gap-2 font-mono text-[10px] text-[color:var(--color-text-muted)]">
                         <span>{dateLabel}</span>
                     </div>
@@ -142,26 +143,28 @@ export const AnnotationListCard = memo(function AnnotationListCard({
                     }}
                 >
                     <button
+                        type="button"
                         onClick={() => onMenuOpenChange(menuOpen ? null : id)}
                         aria-label="Actions"
                         aria-haspopup="menu"
                         aria-expanded={menuOpen}
-                        className="p-1.5 text-[color:var(--color-text-muted)] transition-opacity hover:text-[color:var(--color-text-primary)]"
+                        className="inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 items-center justify-center text-[color:var(--color-text-muted)] transition-opacity hover:text-[color:var(--color-text-primary)]"
                     >
                         <MoreVertical className="w-4 h-4" />
                     </button>
                     {menuOpen && (
-                        <div role="menu" className="absolute right-0 top-full z-20 mt-1 w-40 border border-[var(--color-border)] bg-[var(--color-surface)] py-1">
+                        <div role="menu" className="absolute right-0 top-full z-[var(--z-dropdown)] mt-1 w-40 border border-[var(--color-border)] bg-[var(--color-surface)] py-1">
                             {menuItems.map((item) => (
                                 <button
                                     key={item.label}
+                                    type="button"
                                     role="menuitem"
                                     onClick={() => {
                                         onMenuOpenChange(null);
                                         item.onSelect();
                                     }}
                                     className={cn(
-                                        "w-full whitespace-nowrap px-3 py-2 text-left font-sans text-[11px] hover:bg-[var(--color-surface-muted)]",
+                                        "w-full min-h-10 sm:min-h-0 whitespace-nowrap px-3 py-2 text-left font-sans text-[11px] hover:bg-[var(--color-surface-muted)]",
                                         item.danger
                                             ? "text-[color:var(--color-error)]"
                                             : "text-[color:var(--color-text-primary)]",
@@ -176,8 +179,9 @@ export const AnnotationListCard = memo(function AnnotationListCard({
                 </div>
             </div>
 
-            <div
-                className="space-y-3 cursor-pointer"
+            <button
+                type="button"
+                className="block w-full space-y-3 text-left cursor-pointer"
                 onClick={onOpen}
                 title={openTitle}
             >
@@ -202,9 +206,10 @@ export const AnnotationListCard = memo(function AnnotationListCard({
                         {meta}
                     </p>
                 )}
-            </div>
+            </button>
             {layout.expandable && (
                 <button
+                    type="button"
                     onClick={() => onToggleExpanded(id)}
                     aria-expanded={layout.expanded}
                     className="mt-3 h-[20px] font-sans text-[11px] leading-[20px] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] hover:underline"

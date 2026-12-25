@@ -3,6 +3,7 @@ import { FileText } from "lucide-react";
 import { toast } from "sonner";
 import { isTauri } from "../../core/lib/env";
 import { exportLogs } from "../../core/lib/log-export";
+import { Button } from "../../ui";
 import { HELP_ACTION_CLASS } from "./help-action-styles";
 
 /**
@@ -28,8 +29,7 @@ export function ExportLogsButton() {
     };
 
     return (
-        <button
-            type="button"
+        <Button
             onClick={() => void handleClick()}
             disabled={busy}
             title="Save the app's log files to attach to a bug report. They hold no books or notes."
@@ -37,6 +37,6 @@ export function ExportLogsButton() {
         >
             <FileText className="w-4 h-4" />
             <span>{busy ? "Exporting logs..." : "Export Logs"}</span>
-        </button>
+        </Button>
     );
 }

@@ -90,6 +90,7 @@ class PlaybackMediaService : MediaSessionService() {
     private var focusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var noisyReceiverRegistered = false
+    private var pendingStartPositionMs: Long? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -149,7 +150,13 @@ class PlaybackMediaService : MediaSessionService() {
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
+                if (playbackState == Player.STATE_READY) {
+                    val pendingMs = pendingStartPositionMs
+                    if (pendingMs != null) {
+                        pendingStartPositionMs = null
+                        seekAudiobookMs(pendingMs)
+                    }
+                } else if (playbackState == Player.STATE_ENDED) {
                     queueController.setPlaying(false)
                     releaseWakeLock()
                     activeCallbacks?.onAudiobookEnded()
@@ -265,8 +272,15 @@ class PlaybackMediaService : MediaSessionService() {
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { (it.coerceAtMost(7.0 * 24 * 3600) * 1000.0).toLong() }
         if (startMs != null && startMs > 0L) {
-            exoPlayer.setMediaItems(items, 0, startMs)
+            if (items.size > 1) {
+                pendingStartPositionMs = startMs
+                exoPlayer.setMediaItems(items)
+            } else {
+                pendingStartPositionMs = null
+                exoPlayer.setMediaItems(items, 0, startMs)
+            }
         } else {
+            pendingStartPositionMs = null
             exoPlayer.setMediaItems(items)
         }
         exoPlayer.prepare()
@@ -288,9 +302,30 @@ class PlaybackMediaService : MediaSessionService() {
         syncNotification()
     }
 
+    private fun seekAudiobookMs(targetMs: Long) {
+        val clampedMs = targetMs.coerceAtLeast(0L)
+        val timeline = exoPlayer.currentTimeline
+        val count = timeline.windowCount
+        if (count <= 1) {
+            exoPlayer.seekTo(clampedMs)
+            return
+        }
+        val window = androidx.media3.common.Timeline.Window()
+        var remaining = clampedMs
+        for (i in 0 until count) {
+            timeline.getWindow(i, window)
+            val dur = window.durationMs
+            if (dur == C.TIME_UNSET || dur <= 0L || i == count - 1 || remaining < dur) {
+                exoPlayer.seekTo(i, remaining.coerceAtLeast(0L))
+                return
+            }
+            remaining -= dur
+        }
+    }
+
     fun seekAudiobookSeconds(seconds: Double) {
         val ms = (seconds.coerceAtLeast(0.0) * 1000.0).toLong()
-        exoPlayer.seekTo(ms)
+        seekAudiobookMs(ms)
     }
 
     fun setAudiobookRate(rate: Double) {
@@ -299,6 +334,7 @@ class PlaybackMediaService : MediaSessionService() {
     }
 
     fun closeAudiobook() {
+        pendingStartPositionMs = null
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         queueController.clearAll()
@@ -310,9 +346,33 @@ class PlaybackMediaService : MediaSessionService() {
     fun audiobookSnapshot(): Map<String, Any> {
         val state = exoPlayer.playbackState
         val ready = state == Player.STATE_READY || state == Player.STATE_ENDED
-        val posSec = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000.0
-        val durMs = exoPlayer.duration
-        val durSec = if (durMs != C.TIME_UNSET && durMs > 0L) durMs / 1000.0 else 0.0
+        val timeline = exoPlayer.currentTimeline
+        val count = timeline.windowCount
+        val currentIdx = exoPlayer.currentMediaItemIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
+        var offsetMs = 0L
+        var totalMs = 0L
+        var allDurationsKnown = count > 0
+        if (count > 1) {
+            val window = androidx.media3.common.Timeline.Window()
+            for (i in 0 until count) {
+                timeline.getWindow(i, window)
+                val dur = window.durationMs
+                if (dur == C.TIME_UNSET || dur < 0L) {
+                    allDurationsKnown = false
+                } else {
+                    totalMs += dur
+                    if (i < currentIdx) offsetMs += dur
+                }
+            }
+        }
+        val posMs = offsetMs + exoPlayer.currentPosition.coerceAtLeast(0L)
+        val posSec = posMs / 1000.0
+        val durSec = if (count > 1 && allDurationsKnown && totalMs > 0L) {
+            totalMs / 1000.0
+        } else {
+            val durMs = exoPlayer.duration
+            if (durMs != C.TIME_UNSET && durMs > 0L) durMs / 1000.0 else 0.0
+        }
         return mapOf(
             "ready" to ready,
             // playWhenReady reflects the play intent while ExoPlayer is still

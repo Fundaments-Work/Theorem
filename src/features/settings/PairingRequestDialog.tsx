@@ -1,4 +1,4 @@
-import { Modal, ModalBody, ModalFooter, ModalHeader } from "../../ui";
+import { Button, Modal, ModalBody, ModalFooter, ModalHeader } from "../../ui";
 
 export interface PairingRequest {
     requestId: string;
@@ -39,12 +39,12 @@ export function PairingRequestDialog({
                 </p>
             </ModalBody>
             <ModalFooter>
-                <button type="button" onClick={() => onAnswer(false)} className="ui-btn-ghost">
+                <Button variant="ghost" onClick={() => onAnswer(false)}>
                     Decline
-                </button>
-                <button type="button" onClick={() => onAnswer(true)} className="ui-btn-primary">
+                </Button>
+                <Button variant="primary" onClick={() => onAnswer(true)}>
                     Accept
-                </button>
+                </Button>
             </ModalFooter>
         </Modal>
     );

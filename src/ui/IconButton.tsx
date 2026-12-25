@@ -18,7 +18,7 @@ export function IconButton({ label, icon, className, type = "button", title, ...
             type={type}
             aria-label={label}
             title={title ?? label}
-            className={cn("ui-icon-btn", className)}
+            className={cn("ui-icon-btn min-h-11 min-w-11 sm:min-h-0 sm:min-w-0", className)}
             {...props}
         >
             {icon}

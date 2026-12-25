@@ -48,7 +48,7 @@ export const Sidebar = memo(function Sidebar() {
                 {isActive && <span className="absolute inset-y-0 left-0 w-0.5 bg-[color:var(--color-accent)]" aria-hidden="true" />}
                 {icon}
                 <span
-                    className="pointer-events-none absolute left-full top-1/2 z-30 ml-1 hidden -translate-y-1/2 whitespace-nowrap border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2 py-1 text-xs text-[color:var(--color-text-primary)] group-hover:flex group-focus-visible:flex"
+                    className="pointer-events-none absolute left-full top-1/2 z-[var(--z-tooltip)] ml-1 hidden -translate-y-1/2 whitespace-nowrap border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2 py-1 text-xs text-[color:var(--color-text-primary)] group-hover:flex group-focus-visible:flex"
                     aria-hidden="true"
                 >
                     {label}
@@ -60,7 +60,7 @@ export const Sidebar = memo(function Sidebar() {
     return (
         <aside
             aria-label="Application sidebar"
-            className="relative z-30 flex h-full w-[var(--layout-sidebar-width)] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-background)]"
+            className="relative z-[var(--z-nav)] flex h-full w-[var(--layout-sidebar-width)] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-background)]"
         >
             <div className="flex h-[var(--layout-sidebar-header-height)] items-center justify-center border-b border-[var(--color-border)]">
                 <TheoremLogo size={24} className="shrink-0" />
@@ -72,9 +72,12 @@ export const Sidebar = memo(function Sidebar() {
             </nav>
             <div className="mt-auto flex flex-col">
                 {displayStreak && (
-                    <div className="flex flex-col items-center gap-0.5 py-2" title={`${currentStreak} day streak`}>
-                        <Flame className={cn(NAV_CONTROL_ICON, "text-[color:var(--color-accent)]")} />
-                        <span className="font-mono text-[10px] text-[color:var(--color-text-primary)]">{currentStreak}</span>
+                    <div className="flex flex-col items-center gap-0.5 py-2" aria-label={`${currentStreak} day streak`} title={`${currentStreak} day streak`}>
+                        <Flame className={cn(NAV_CONTROL_ICON, "text-[color:var(--color-accent)]")} aria-hidden="true" />
+                        <span className="font-mono text-[var(--font-size-2xs)] text-[color:var(--color-text-primary)]">
+                            {currentStreak}
+                            <span className="sr-only"> day streak</span>
+                        </span>
                     </div>
                 )}
                 {showSupport && (
@@ -86,7 +89,7 @@ export const Sidebar = memo(function Sidebar() {
                     >
                         <MomoIcon className={NAV_CONTROL_ICON} />
                         <span
-                            className="pointer-events-none absolute left-full top-1/2 z-30 ml-1 hidden -translate-y-1/2 whitespace-nowrap border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2 py-1 text-xs text-[color:var(--color-text-primary)] group-hover:flex group-focus-visible:flex"
+                            className="pointer-events-none absolute left-full top-1/2 z-[var(--z-tooltip)] ml-1 hidden -translate-y-1/2 whitespace-nowrap border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2 py-1 text-xs text-[color:var(--color-text-primary)] group-hover:flex group-focus-visible:flex"
                             aria-hidden="true"
                         >
                             Support Theorem on Buy Me Momo
@@ -94,8 +97,8 @@ export const Sidebar = memo(function Sidebar() {
                     </button>
                 )}
                 {/* Utilities, apart from the destinations: the same pair phones keep in the top bar. */}
-                {railButton("statistics", "Statistics", <BarChart3 className={NAV_CONTROL_ICON} />, () => setRoute("statistics"))}
-                {railButton("settings", "Settings", <Settings className={NAV_CONTROL_ICON} />, () => setRoute("settings"))}
+                {railButton("statistics", "Statistics", <BarChart3 className={NAV_CONTROL_ICON} />, () => select("statistics"))}
+                {railButton("settings", "Settings", <Settings className={NAV_CONTROL_ICON} />, () => select("settings"))}
             </div>
         </aside>
     );

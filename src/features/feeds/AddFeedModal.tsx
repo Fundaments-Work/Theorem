@@ -1,6 +1,6 @@
 
 import { useState, useCallback, useRef, useEffect } from "react";
-import { Button, Modal, ModalBody, ModalFooter, TextInput } from "../../ui";
+import { Button, Modal, ModalHeader, ModalBody, ModalFooter, TextInput } from "../../ui";
 import { Loader2, Rss, AlertCircle } from "lucide-react";
 
 interface AddFeedModalProps {
@@ -43,20 +43,16 @@ export function AddFeedModal({ isOpen, onClose, onSubmit, isLoading, error }: Ad
 
     return (
         <Modal isOpen={isOpen} onClose={onClose} size="sm" showCloseButton={true}>
+            <ModalHeader title="Add Feed" onClose={onClose} />
             <ModalBody className="p-0">
                 <div className="p-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="w-10 h-10 bg-[var(--color-accent)]/10 flex items-center justify-center">
                             <Rss className="w-5 h-5 text-[color:var(--color-accent)]" />
                         </div>
-                        <div>
-                            <h2 className="text-lg text-[color:var(--color-text-primary)]">
-                                Add Feed
-                            </h2>
-                            <p className="text-xs text-[color:var(--color-text-muted)]">
-                                Subscribe to an RSS or Atom feed
-                            </p>
-                        </div>
+                        <p className="text-xs text-[color:var(--color-text-muted)]">
+                            Subscribe to an RSS or Atom feed
+                        </p>
                     </div>
 
                     <div className="space-y-3">

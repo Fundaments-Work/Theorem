@@ -124,7 +124,7 @@ export default defineConfig(async () => ({
                     if (/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react-vendor";
                     // Tiny helpers used by everything (isTauri, cn): pin them so no vendor group absorbs
                     // them and becomes a dependency of every chunk.
-                    if (/\/src\/core\/lib\/(?:env|utils|keyboard-shortcuts)\.ts$/.test(id)) return "shared-utils";
+                    if (/\/src\/core\/lib\/(?:env|utils|keyboard-shortcuts)\.ts$/.test(id) || /\/src\/ui\/(?:Button|IconButton)\.tsx$/.test(id)) return "shared-utils";
                     // Radix-based overlays + their libraries load only when a menu or dialog is used.
                     if (/\/src\/ui\/(?:ContextMenu|Dropdown|Modal|ConfirmDialog|KeyboardShortcutsHelp)\.tsx$/.test(id) || id.includes("@radix-ui") || id.includes("@floating-ui") || id.includes("react-remove-scroll")) return "ui-overlays";
                     // Separate icon library and error reporting to keep main app chunk lean

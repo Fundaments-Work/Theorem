@@ -1,5 +1,6 @@
 import { Component, ReactNode } from "react";
 import { reportCaughtError } from "../core/lib/debug";
+import { Button } from "../ui/Button";
 
 interface Props {
     children: ReactNode;
@@ -29,8 +30,8 @@ export class ErrorBoundary extends Component<Props, State> {
     render() {
         if (this.state.hasError) {
             return (
-                <div className="min-h-screen flex items-center justify-center bg-[var(--color-background)] p-8">
-                    <div className="border border-[var(--color-border)] bg-[var(--color-surface)] w-full max-w-[56rem] p-8">
+                <div className="min-h-[100dvh] flex items-center justify-center bg-[var(--color-background)] p-4 sm:p-8">
+                    <div className="border border-[var(--color-border)] bg-[var(--color-surface)] w-full max-w-[var(--container-width-lg)] p-6 sm:p-8">
                         <h1 className="text-2xl text-[color:var(--color-error)] mb-4">
                             Application Error
                         </h1>
@@ -39,7 +40,7 @@ export class ErrorBoundary extends Component<Props, State> {
                         </p>
                         <div className="border border-[color-mix(in_srgb,var(--color-error)_26%,var(--color-border))] bg-[color-mix(in_srgb,var(--color-error)_8%,var(--color-surface))] p-4 mb-4 overflow-auto">
                             <p className="font-mono text-sm text-[color:var(--color-error)] whitespace-pre-wrap break-words">
-                                <strong>Error:</strong> {this.state.error?.message}
+                                <span>Error:</span> {this.state.error?.message}
                             </p>
                         </div>
                         {this.state.error?.stack && (
@@ -55,12 +56,12 @@ export class ErrorBoundary extends Component<Props, State> {
                                 </pre>
                             </div>
                         )}
-                        <button
+                        <Button
+                            variant="primary"
                             onClick={() => window.location.reload()}
-                            className="ui-btn-primary"
                         >
                             Reload Page
-                        </button>
+                        </Button>
                     </div>
                 </div>
             );

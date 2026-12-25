@@ -119,7 +119,6 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                         <TheoremBookCover title={shown.title} author={author || undefined} coverUrl={shown.cover || shown.thumbnail} />
                     </div>
                     <div className="min-w-0 space-y-2 py-0.5">
-                        <h3 className="text-base leading-tight text-[color:var(--color-text-primary)]">{shown.title}</h3>
                         {shown.subtitle && <p className="text-xs text-[color:var(--color-text-secondary)]">{shown.subtitle}</p>}
                         {author && <p className="text-xs text-[color:var(--color-accent)]">{author}</p>}
                         {metaChips.length > 0 && (
@@ -329,7 +328,7 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                                 setRoute("reader", existingBook.id);
                                 onClose();
                             }}
-                            className="flex items-center gap-1.5 bg-[var(--color-text-primary)] px-4 py-2 text-xs text-[var(--color-background)] transition-opacity hover:opacity-90"
+                            className="ui-btn-primary"
                         >
                             <BookOpen className="h-3.5 w-3.5" /> {existingBook.format === "audiobook" ? "Listen Now" : "Read Now"}
                         </button>
@@ -339,7 +338,7 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                         <button
                             type="button"
                             onClick={() => openWebsite(action.url!)}
-                            className="flex items-center gap-1.5 bg-[var(--color-text-primary)] px-4 py-2 text-xs text-[var(--color-background)] transition-opacity hover:opacity-90"
+                            className="ui-btn-primary"
                         >
                             <ExternalLink className="h-3.5 w-3.5" /> Open website
                         </button>
@@ -356,8 +355,8 @@ export function OpdsEntrySheet({ entry, auth, originUrl, onClose, onOpenFeed }: 
                             className={cn(
                                 "flex items-center gap-1.5 px-4 py-2 text-xs transition-opacity hover:opacity-90 disabled:opacity-50",
                                 audiobook
-                                    ? "border border-[var(--color-border)] text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]"
-                                    : "bg-[var(--color-text-primary)] text-[var(--color-background)]",
+                                    ? "ui-btn"
+                                    : "ui-btn-primary",
                             )}
                         >
                             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}

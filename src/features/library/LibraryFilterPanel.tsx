@@ -72,7 +72,7 @@ export function LibraryFilterPanel(props: LibraryFilterPanelProps) {
     const unselected = props.variant === "sheet" ? FILTER_CHIP_UNSELECTED : FILTER_CHIP_UNSELECTED_ON_SURFACE;
     const chip = (selected: boolean, extra?: string) =>
         cn(
-            "h-8 w-full px-2 text-xs font-sans whitespace-nowrap border flex items-center justify-center text-center transition-colors touch-manipulation",
+            "min-h-10 sm:min-h-8 w-full px-2 text-xs font-sans whitespace-nowrap border flex items-center justify-center text-center transition-colors touch-manipulation",
             selected ? FILTER_CHIP_SELECTED : unselected,
             extra
         );

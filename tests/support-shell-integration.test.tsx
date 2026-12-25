@@ -28,6 +28,7 @@ vi.mock("../src/core/lib/env", () => ({
     isTauri: () => false,
     isTauriMobile: () => false,
     isTauriDesktop: () => false,
+    useAndroidBackButton: () => () => {},
 }));
 
 const mounted: Root[] = [];

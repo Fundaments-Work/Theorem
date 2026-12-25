@@ -427,7 +427,7 @@ export function HighlightColorPicker({
                 ref={popupRef}
                 onMouseDownCapture={handlePopupMouseDownCapture}
                 className={cn(
-                    "fixed",
+                    "fixed max-h-[calc(100dvh-2rem)] overflow-y-auto",
                     PICKER_PANEL_CLASS,
                     isDictionaryView && "w-[20rem] max-w-[calc(100vw-2rem)]",
                     isClosing ? "picker-animate-out" : "picker-animate-in"

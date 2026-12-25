@@ -203,7 +203,7 @@ export const LibraryDailyReviewDeck = memo(function LibraryDailyReviewDeck({
                     type="button"
                     onClick={handleDismiss}
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute top-3 right-3 sm:top-4 sm:right-4 z-20 p-2 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] transition-colors touch-manipulation cursor-pointer"
+                    className="absolute top-2 right-2 sm:top-3 sm:right-3 z-[var(--z-sticky)] inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] transition-colors touch-manipulation cursor-pointer"
                     title="Dismiss for today (Esc)"
                     aria-label="Dismiss for today"
                 >

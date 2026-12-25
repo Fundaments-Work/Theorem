@@ -6,12 +6,16 @@ import { FolderImportModal } from "../src/features/library/components/modals/Fol
 import { SourceFolderBrowser } from "../src/features/library/components/SourceFolderBrowser";
 import { FolderImportStatus } from "../src/features/library/components/FolderImportStatus";
 
-vi.mock("../src/ui", () => ({
-    Modal: ({ isOpen, children }: { isOpen: boolean; children: React.ReactNode }) => isOpen ? <div role="dialog">{children}</div> : null,
-    ModalHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
-    ModalBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-    ModalFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}));
+vi.mock("../src/ui", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../src/ui")>();
+    return {
+        ...actual,
+        Modal: ({ isOpen, children }: { isOpen: boolean; children: React.ReactNode }) => isOpen ? <div role="dialog">{children}</div> : null,
+        ModalHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
+        ModalBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+        ModalFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    };
+});
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {

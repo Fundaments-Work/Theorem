@@ -37,8 +37,11 @@ export function ReaderBookmarks({
                         <h2 className="text-sm text-[color:var(--color-text-primary)]">Bookmarks</h2>
                     </div>
                     <button
+                        type="button"
                         onClick={onClose}
-                        className="p-1.5 transition-colors text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)]"
+                        aria-label="Close bookmarks"
+                        title="Close bookmarks"
+                        className="inline-flex min-h-10 min-w-10 sm:min-h-8 sm:min-w-8 items-center justify-center transition-colors text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-accent)]"
                     >
                         <X className="w-4 h-4" />
                     </button>
@@ -73,11 +76,14 @@ export function ReaderBookmarks({
                                             </p>
                                         </div>
                                         <button
+                                            type="button"
                                             onClick={(e) => {
                                                 e.stopPropagation();
                                                 removeAnnotation(bookmark.id);
                                             }}
-                                            className="reader-danger-action p-1.5 text-[color:var(--color-text-muted)] transition-colors"
+                                            aria-label="Delete bookmark"
+                                            title="Delete bookmark"
+                                            className="reader-danger-action inline-flex min-h-10 min-w-10 sm:min-h-8 sm:min-w-8 items-center justify-center text-[color:var(--color-text-muted)] transition-colors"
                                         >
                                             <Trash2 className="w-3.5 h-3.5" />
                                         </button>

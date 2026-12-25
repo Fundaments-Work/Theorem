@@ -337,8 +337,12 @@ export const useLibraryStore = create<LibraryStore>()(
                 const now = new Date().toISOString();
 
                 const state = get();
+                const hashById = new Map<string, string>();
                 for (const book of state.books) {
-                    if (idSet.has(book.id)) deleteGeneratedAudiobookFile(book.audioTrack?.filePath);
+                    if (idSet.has(book.id)) {
+                        if (book.contentHash) hashById.set(book.id, book.contentHash);
+                        deleteGeneratedAudiobookFile(book.audioTrack?.filePath);
+                    }
                     if (!idSet.has(book.id) || book.syncedWithoutFile) continue;
                     if (isTauri()) {
                         deleteBookStorage(book.id).catch(e => console.error("[catch]", e));
@@ -350,11 +354,15 @@ export const useLibraryStore = create<LibraryStore>()(
                     .map((a) => a.id);
 
                 const newTombstones: DeletionTombstone[] = [
-                    ...bookIds.map((bookId) => ({
-                        entityId: bookId,
-                        entityType: "book" as const,
-                        deletedAt: now,
-                    })),
+                    ...bookIds.map((bookId) => {
+                        const contentHash = hashById.get(bookId);
+                        return {
+                            entityId: bookId,
+                            entityType: "book" as const,
+                            deletedAt: now,
+                            ...(contentHash ? { contentHash } : {}),
+                        };
+                    }),
                     ...annotationIds.map((id) => ({
                         entityId: id,
                         entityType: "annotation" as const,
@@ -436,14 +444,24 @@ export const useLibraryStore = create<LibraryStore>()(
             },
 
             recordBookOpened: (bookId) => set((state) => {
-                if (!state.getBook(bookId)) return state;
-                const { books, updatedBook } = updateBookById(state.books, bookId,
-                    book => ({ ...book, lastReadAt: new Date() }));
-                if (!updatedBook) return state;
-                persistBookToSqlite(updatedBook);
-                const recentBooksCache = [createCacheEntry(updatedBook),
+                const existing = state.getBook(bookId);
+                if (!existing) return state;
+                // Only stamp `lastReadAt` on first-ever open; bumping it on every
+                // open would let an offline device overwrite newer remote progress.
+                let books = state.books;
+                let target = existing;
+                if (!existing.lastReadAt) {
+                    const res = updateBookById(state.books, bookId,
+                        book => ({ ...book, lastReadAt: new Date() }));
+                    books = res.books;
+                    if (res.updatedBook) {
+                        target = res.updatedBook;
+                        persistBookToSqlite(target);
+                        scheduleMutationSync("reading");
+                    }
+                }
+                const recentBooksCache = [createCacheEntry(target),
                     ...state.recentBooksCache.filter(entry => entry.id !== bookId)].slice(0, 20);
-                scheduleMutationSync("reading");
                 return { books, recentBooksCache };
             }),
 

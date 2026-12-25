@@ -35,9 +35,9 @@ const sizeClasses: Record<string, string> = {
 };
 
 const variantClasses: Record<string, string> = {
-    default: "bg-[var(--color-surface)] border-2 border-[var(--color-border)]",
-    filled: "bg-[var(--color-surface-muted)] border-2 border-[var(--color-border)]",
-    outlined: "bg-transparent border-2 border-[var(--color-border)]",
+    default: "bg-[var(--color-surface)] border border-[var(--color-border-strong)]",
+    filled: "bg-[var(--color-surface-muted)] border border-[var(--color-border-strong)]",
+    outlined: "bg-transparent border border-[var(--color-border-strong)]",
 };
 
 export function Dropdown<T extends string = string>({
@@ -69,8 +69,7 @@ export function Dropdown<T extends string = string>({
                     aria-label={ariaLabel}
                     type="button"
                     className={cn(
-                        "flex items-center justify-between gap-2 w-full cursor-pointer",
-                        "focus-visible:outline-2 focus-visible:outline-[color:var(--color-focus-ring)] focus-visible:outline-offset-2",
+                        "flex items-center justify-between gap-2 w-full min-h-11 sm:min-h-[var(--control-height-md)] cursor-pointer",
                         "text-[color:var(--color-text-primary)]",
                         "transition-colors duration-200",
                         "disabled:opacity-50 disabled:cursor-not-allowed",
@@ -93,8 +92,8 @@ export function Dropdown<T extends string = string>({
                     sideOffset={4}
                     collisionPadding={16}
                     className={cn(
-                        "z-[calc(var(--z-dropdown)+1)] min-w-[--radix-dropdown-menu-trigger-width]",
-                        "border border-[var(--color-border)] bg-[var(--color-surface)] shadow-md",
+                        "z-[var(--z-popover)] min-w-[--radix-dropdown-menu-trigger-width]",
+                        "border border-[var(--color-border-strong)] bg-[var(--color-surface)]",
                         "py-1 max-h-60 overflow-y-auto",
                         dropdownClassName,
                     )}
@@ -110,11 +109,11 @@ export function Dropdown<T extends string = string>({
                                     onChange?.(option.value);
                                 }}
                                 className={cn(
-                                    "flex items-center justify-between gap-3 px-3 py-2 text-left text-sm",
+                                    "flex items-center justify-between gap-3 px-3 py-2.5 min-h-11 sm:min-h-0 sm:py-2 text-left text-sm",
                                     "outline-none cursor-pointer transition-colors",
                                     "data-[disabled]:opacity-40 data-[disabled]:cursor-not-allowed",
                                     isSelected
-                                        ? "bg-[var(--color-accent-light)] text-[color:var(--color-accent)]"
+                                        ? "ui-selected"
                                         : "text-[color:var(--color-text-secondary)] data-[highlighted]:bg-[var(--color-surface-muted)] data-[highlighted]:text-[color:var(--color-text-primary)]",
                                 )}
                             >

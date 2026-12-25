@@ -9,7 +9,7 @@ import { pickLibraryFolderMobile, scanLibraryFolderMobileDetailed } from "../../
 import { showOpenDirectoryDialog } from "../../core/lib/dialogs";
 import { isMobile, isTauri } from "../../core/lib/env";
 import { cn } from "../../core/lib/utils";
-import { Modal, ModalHeader, ModalBody, ModalFooter } from "../../ui";
+import { Button, Checkbox, IconButton, Modal, ModalHeader, ModalBody, ModalFooter } from "../../ui";
 import { FolderImportModal } from "../library/components/modals/FolderImportModal";
 import { FolderImportStatus } from "../library/components/FolderImportStatus";
 import type { Book } from "../../core/types";
@@ -246,19 +246,17 @@ export const LibraryFoldersSection = memo(function LibraryFoldersSection() {
                                 <RefreshCw className={cn("w-3.5 h-3.5", isThisFolderScanning && "animate-spin")} />
                                 <span>Rescan</span>
                             </button>
-                            <button
-                                type="button"
+                            <IconButton
                                 onClick={() => {
                                     setRemoveFolderDeleteBooks(false);
                                     setFolderToRemove({ root, name, count: bookCount });
                                 }}
                                 disabled={isScanning}
-                                className="p-1.5 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-error)] transition-colors cursor-pointer disabled:opacity-50"
+                                className="hover:text-[color:var(--color-error)]"
                                 title={`Remove ${name} folder`}
-                                aria-label={`Remove ${name} folder`}
-                            >
-                                <Trash2 className="w-4 h-4" />
-                            </button>
+                                label={`Remove ${name} folder`}
+                                icon={<Trash2 className="w-4 h-4" />}
+                            />
                         </div>
                     </div>
                 );
@@ -316,25 +314,22 @@ export const LibraryFoldersSection = memo(function LibraryFoldersSection() {
                             Your original book files on your device will never be deleted.
                         </p>
                         {folderToRemove.count > 0 && (
-                            <label className="flex items-center gap-2 mt-4 text-xs text-[color:var(--color-text-primary)] cursor-pointer select-none">
-                                <input
-                                    type="checkbox"
+                            <div className="mt-4">
+                                <Checkbox
+                                    label={`Also remove ${folderToRemove.count} ${folderToRemove.count === 1 ? "book" : "books"} from Theorem library`}
                                     checked={removeFolderDeleteBooks}
                                     onChange={(e) => setRemoveFolderDeleteBooks(e.target.checked)}
-                                    className="border-[var(--color-border)] text-[color:var(--color-accent)]"
                                 />
-                                <span>Also remove {folderToRemove.count} {folderToRemove.count === 1 ? "book" : "books"} from Theorem library</span>
-                            </label>
+                            </div>
                         )}
                     </ModalBody>
                     <ModalFooter>
-                        <button
-                            type="button"
+                        <Button
+                            variant="ghost"
                             onClick={() => setFolderToRemove(null)}
-                            className="ui-btn-ghost"
                         >
                             Cancel
-                        </button>
+                        </Button>
                         <button
                             type="button"
                             onClick={() => {

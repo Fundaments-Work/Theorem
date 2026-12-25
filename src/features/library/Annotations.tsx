@@ -449,34 +449,7 @@ export function AnnotationsPage() {
     }, [annotationsVirtualizer, cardLayouts]);
 
     const [deleteAnnotationId, setDeleteAnnotationId] = useState<string | null>(null);
-
-    useEffect(() => {
-        if (viewMode !== "cards" || annotationGroups.length === 0) return;
-        const handler = (e: KeyboardEvent) => {
-            if (e.key === "ArrowLeft") {
-                if (cardIndex > 0) {
-                    setCardIndex(i => i - 1);
-                } else if (activeGroupIndex > 0) {
-                    const prevIndex = activeGroupIndex - 1;
-                    const prevGroup = annotationGroups[prevIndex];
-                    setGroupIndex(prevIndex);
-                    setCardIndex(prevGroup ? Math.max(0, prevGroup.annotations.length - 1) : 0);
-                }
-            }
-            if (e.key === "ArrowRight") {
-                const group = annotationGroups[activeGroupIndex];
-                if (!group) return;
-                if (cardIndex < group.annotations.length - 1) {
-                    setCardIndex(i => i + 1);
-                } else if (activeGroupIndex < annotationGroups.length - 1) {
-                    setGroupIndex(activeGroupIndex + 1);
-                    setCardIndex(0);
-                }
-            }
-        };
-        window.addEventListener("keydown", handler);
-        return () => window.removeEventListener("keydown", handler);
-    }, [viewMode, annotationGroups, activeGroupIndex, cardIndex]);
+    const [deleteVocabTermId, setDeleteVocabTermId] = useState<string | null>(null);
 
     const handleDelete = (id: string) => {
         setDeleteAnnotationId(id);
@@ -540,7 +513,7 @@ export function AnnotationsPage() {
 
     if (showBookmarks) {
         return (
-            <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-xl))] sm:px-6 md:pb-0 lg:px-8 lg:py-8 animate-fade-in">
+            <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 sm:px-6 md:pb-0 lg:px-8 lg:py-8 animate-fade-in">
                 <BookmarksPanel tabs={tabs} />
             </div>
         );
@@ -549,7 +522,13 @@ export function AnnotationsPage() {
     if (!hasAnyContent) {
         return (
             <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-                {tabs}
+                <PageHeader
+                    title="Workbench"
+                    description="0 annotations across 0 sources"
+                />
+                <div className="mb-6">
+                    {tabs}
+                </div>
                 <EmptyAnnotations type="all" />
             </div>
         );
@@ -557,7 +536,7 @@ export function AnnotationsPage() {
 
 
     return (
-        <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-xl))] sm:px-6 md:pb-0 lg:px-8 lg:py-8 animate-fade-in">
+        <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 sm:px-6 md:pb-0 lg:px-8 lg:py-8 animate-fade-in">
             <EditNoteModal
                 isOpen={!!editingId}
                 content={editContent}
@@ -609,7 +588,7 @@ export function AnnotationsPage() {
                             <button
                                 type="button"
                                 onClick={() => setViewMode((prev) => (prev === "list" ? "cards" : "list"))}
-                                className="inline-flex h-8 w-8 !p-0 shrink-0 items-center justify-center border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] transition-colors touch-manipulation cursor-pointer"
+                                className="inline-flex h-11 w-11 sm:h-8 sm:w-8 !p-0 shrink-0 items-center justify-center border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] transition-colors touch-manipulation cursor-pointer"
                                 title={viewMode === "list" ? "Cards view" : "List view"}
                                 aria-label={viewMode === "list" ? "Cards view" : "List view"}
                             >
@@ -671,8 +650,8 @@ export function AnnotationsPage() {
                                             </button>
                                             <button
                                                 type="button"
-                                                onClick={() => { deleteVocabularyTerm(term.id); setSelectedVocabTerm(null); }}
-                                                className="shrink-0 p-1 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-error)] transition-colors"
+                                                onClick={() => setDeleteVocabTermId(term.id)}
+                                                className="shrink-0 inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 items-center justify-center text-[color:var(--color-text-muted)] hover:text-[color:var(--color-error)] transition-colors"
                                                 aria-label={`Delete ${term.term}`}
                                             >
                                                 <Trash2 className="w-3.5 h-3.5" />
@@ -734,11 +713,8 @@ export function AnnotationsPage() {
                                             )}
                                             <button
                                                 type="button"
-                                                onClick={() => {
-                                                    deleteVocabularyTerm(term.id);
-                                                    setSelectedVocabTerm(null);
-                                                }}
-                                                className="p-1 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-error)] transition-colors opacity-70 group-hover:opacity-100"
+                                                onClick={() => setDeleteVocabTermId(term.id)}
+                                                className="inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 items-center justify-center text-[color:var(--color-text-muted)] hover:text-[color:var(--color-error)] transition-colors"
                                                 aria-label={`Delete ${term.term}`}
                                             >
                                                 <Trash2 className="w-3.5 h-3.5" />
@@ -873,7 +849,7 @@ export function AnnotationsPage() {
                             ))}
                             <hr className="border-[var(--color-border-subtle)]" />
                             <Button variant="danger"
-                                onClick={() => { deleteVocabularyTerm(selectedVocabTerm.id); setSelectedVocabTerm(null); }}
+                                onClick={() => setDeleteVocabTermId(selectedVocabTerm.id)}
                                  className="py-2.5 px-5 text-[11px]"
                             >
                                 <Trash2 className="w-4 h-4" />
@@ -883,6 +859,25 @@ export function AnnotationsPage() {
                     </ModalBody>
                 </Modal>
             )}
+
+            <ConfirmDialog
+                isOpen={!!deleteVocabTermId}
+                title="Delete Vocabulary Term"
+                message="Are you sure you want to delete this vocabulary term?"
+                confirmLabel="Delete"
+                cancelLabel="Cancel"
+                variant="danger"
+                onConfirm={() => {
+                    if (deleteVocabTermId) {
+                        deleteVocabularyTerm(deleteVocabTermId);
+                        if (selectedVocabTerm?.id === deleteVocabTermId) {
+                            setSelectedVocabTerm(null);
+                        }
+                    }
+                    setDeleteVocabTermId(null);
+                }}
+                onCancel={() => setDeleteVocabTermId(null)}
+            />
         </div>
     );
 }

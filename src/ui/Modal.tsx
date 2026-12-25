@@ -24,7 +24,7 @@ const sizeClasses: Record<string, string> = {
     md: "",
     lg: "max-w-[var(--layout-modal-width-lg)]",
     xl: "max-w-[var(--layout-modal-width-xl)]",
-    fullscreen: "h-screen max-h-none w-screen max-w-none border-0",
+    fullscreen: "h-[100dvh] max-h-none w-screen max-w-none border-0 pt-[var(--safe-area-top)] pb-[var(--safe-area-bottom)] pl-[var(--safe-area-left)] pr-[var(--safe-area-right)]",
 };
 
 export function Modal({
@@ -75,7 +75,7 @@ export function Modal({
                         <Dialog.Close asChild>
                             <button
                                 type="button"
-                                className="absolute right-3 top-3 z-10 inline-flex h-9 w-9 items-center justify-center text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-out hover:text-[color:var(--color-accent)]"
+                                className="absolute right-3 top-3 z-10 inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-out hover:text-[color:var(--color-accent)]"
                                 aria-label="Close"
                             >
                                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -111,7 +111,8 @@ export function ModalHeader({ title, onClose, showCloseButton = true }: ModalHea
             {showCloseButton && onClose && (
                 <Dialog.Close asChild>
                     <button
-                        className="inline-flex h-9 w-9 items-center justify-center text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-out hover:text-[color:var(--color-accent)]"
+                        type="button"
+                        className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-out hover:text-[color:var(--color-accent)]"
                         aria-label="Close"
                     >
                         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">

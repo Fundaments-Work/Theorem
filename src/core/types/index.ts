@@ -218,6 +218,9 @@ export interface DeletionTombstone {
     entityType: TombstoneEntity;
     
     deletedAt: string;
+
+    /** Content hash of a deleted book so duplicate offline imports stay deleted. */
+    contentHash?: string;
 }
 
 export type ReaderTheme = "light" | "sepia" | "dark";

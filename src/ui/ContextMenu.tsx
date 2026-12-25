@@ -15,7 +15,7 @@ export interface ContextMenuItem {
     items?: ContextMenuItem[];
 }
 
-interface ContextMenuProps {
+export interface ContextMenuProps {
     items: ContextMenuItem[];
     children: React.ReactNode;
     className?: string;
@@ -49,7 +49,7 @@ const CONTENT_CLASS =
  * never grows tall enough to need a cap.
  */
 const ITEM_CLASS =
-    "flex w-full items-center gap-2 px-4 py-2 text-left text-xs text-[color:var(--color-text-primary)] outline-none cursor-pointer data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-[var(--color-surface-muted)] aria-[current]:bg-[var(--color-surface-muted)]";
+    "flex w-full items-center gap-2 px-4 py-2.5 min-h-11 sm:min-h-0 sm:py-2 text-left text-xs text-[color:var(--color-text-primary)] outline-none cursor-pointer data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-[var(--color-surface-muted)] aria-[current]:bg-[var(--color-surface-muted)]";
 
 /**
  * Portalled context menu.
@@ -120,7 +120,9 @@ function MenuItems({
 
                 const shared = {
                     disabled: item.disabled,
-                    className: ITEM_CLASS,
+                    className: item.danger
+                        ? `${ITEM_CLASS} text-[color:var(--color-error)]`
+                        : ITEM_CLASS,
                 };
 
                 if (item.items?.length) {

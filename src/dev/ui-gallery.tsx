@@ -13,17 +13,23 @@ import "../index.css";
 import { applyAppTheme, DEFAULT_ACCENT_COLOR } from "../core/lib/design-tokens";
 import {
     AlertDialog,
+    Backdrop,
     Button,
     Card,
     Checkbox,
     Chip,
     ConfirmDialog,
+    ContextMenu,
     Dropdown,
+    FloatingPanel,
+    HighlightMatch,
     IconButton,
     Modal,
     ModalBody,
     ModalFooter,
     ModalHeader,
+    PageHeader,
+    PageLoader,
     Select,
     Spinner,
     Switch,
@@ -36,18 +42,27 @@ import {
 const COLOR_TOKENS = [
     "--color-background",
     "--color-surface",
+    "--color-surface-elevated",
     "--color-surface-muted",
     "--color-surface-variant",
+    "--color-surface-hover",
     "--color-text-primary",
     "--color-text-secondary",
     "--color-text-muted",
+    "--color-text-disabled",
+    "--color-text-inverse",
     "--color-border",
+    "--color-border-subtle",
     "--color-border-strong",
     "--color-accent",
+    "--color-accent-hover",
+    "--color-accent-light",
     "--color-accent-contrast",
     "--color-success",
     "--color-warning",
     "--color-error",
+    "--color-info",
+    "--color-focus-ring",
 ] as const;
 
 function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
@@ -87,7 +102,7 @@ export function Gallery() {
                 {COLOR_TOKENS.map((token) => (
                     <div key={token} className="w-36">
                         <div className="h-10 border border-[var(--color-border)]" style={{ background: `var(${token})` }} />
-                        <code className="mt-1 block break-all text-[10px] text-[color:var(--color-text-muted)]">{token}</code>
+                        <code className="mt-1 block break-all text-[var(--font-size-2xs)] text-[color:var(--color-text-muted)]">{token}</code>
                     </div>
                 ))}
             </Section>
@@ -108,7 +123,7 @@ export function Gallery() {
 
             <Section title="Chip" note="Selected is a tonal step with an accent rule, not a lime fill.">
                 {["all", "unread", "finished"].map((id) => (
-                    <Chip key={id} active={chip === id} onClick={() => setChip(id)} className="!w-auto">
+                    <Chip key={id} active={chip === id} onClick={() => setChip(id)}>
                         {id}
                     </Chip>
                 ))}
@@ -204,6 +219,38 @@ export function Gallery() {
             <Section title="TheoremBookCover" note="The deterministic fallback cover for books without artwork.">
                 <TheoremBookCover title="Children of Dune" author="Frank Herbert" className="h-40 w-28" />
                 <TheoremBookCover title="A very long book title that has to truncate somewhere" className="h-40 w-28" />
+            </Section>
+
+            <Section title="ContextMenu & HighlightMatch" note="Right-click context menu with danger item and fuzzy match highlighting.">
+                <ContextMenu
+                    items={[
+                        { id: "open", label: "Open" },
+                        { id: "sep", label: "", separator: true },
+                        { id: "delete", label: "Delete", danger: true },
+                    ]}
+                >
+                    <Card className="p-4 text-xs text-[color:var(--color-text-secondary)]">
+                        Right-click here to open ContextMenu
+                    </Card>
+                </ContextMenu>
+                <div className="p-4 border border-[var(--color-border)] text-sm">
+                    <HighlightMatch text="Theorem Design System" indices={[0, 1, 2, 8, 9]} />
+                </div>
+            </Section>
+
+            <Section title="PageHeader & PageLoader" note="Standard page chrome and route loading state.">
+                <div className="w-full border border-[var(--color-border)] p-4">
+                    <PageHeader title="Sample Page" description="Consistent page header across routes">
+                        <Button variant="primary">Action</Button>
+                    </PageHeader>
+                </div>
+                <div className="w-full border border-[var(--color-border)] p-4">
+                    <PageLoader message="Loading view..." />
+                </div>
+                <Backdrop visible={false} />
+                <FloatingPanel visible={false} label="Hidden preview panel">
+                    <div />
+                </FloatingPanel>
             </Section>
 
             <Modal isOpen={modal === "modal"} onClose={() => setModal("none")} size="sm">
