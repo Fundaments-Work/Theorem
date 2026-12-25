@@ -1439,249 +1439,45 @@ async fn cloud_sync_round(
             )
         });
 
-        // 2. Upload any local cached book blobs not yet marked 'ready' so their
-        // `blobHash` is included in the metadata diff below.
-        if attempt == 0 {
-            upload_missing_book_blobs(data_dir, store, api_origin, api_client, r2_client, progress)
-                .await;
-        }
-
-        // 3. Collect local SQLite diff + deduplicated tombstones and push if anything changed.
-        let (candidates, known_hashes, tombstones, existing_deleted_by_hmac) = store
-            .with_connection(|conn| {
-                let c = collect_sqlite_sync_entries_inner(conn, false)?;
-                let pulled = markers_of_pulled_entries(&c, &report.pulled_entries);
-                save_cloud_provision_hashes_inner(conn, &pulled)?;
-                let h = load_cloud_provision_hashes_inner(conn)?;
-                let t = collect_sqlite_tombstones_inner(conn)?;
-                let mut stmt =
-                    conn.prepare("SELECT entity_hmac, deleted_at_ms FROM cloud_deleted_markers")?;
-                let rows = stmt.query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })?;
-                let mut existing: HashMap<String, i64> = HashMap::new();
-                for row in rows {
-                    let (hmac, ts) = row?;
-                    existing
-                        .entry(hmac)
-                        .and_modify(|cur| *cur = (*cur).max(ts))
-                        .or_insert(ts);
-                }
-                Ok((c, h, t, existing))
-            })?;
-        let raw_pairs: Vec<(String, String, String)> = candidates
-            .into_iter()
-            .map(|c| (c.key, c.value, c.marker))
-            .collect();
-        let changed = sync_engine::filter_changed_entries(raw_pairs, &known_hashes);
-
-        let mut deleted_markers = Vec::new();
-        let mut deleted_keys = Vec::new();
-        for tomb in &tombstones {
-            let entity_key = format!("{}:{}", tomb.entity_type, tomb.entity_id);
-            let deleted_at_ms = serde_json::from_str::<serde_json::Value>(&tomb.raw_json)
-                .ok()
-                .and_then(|v| parse_sync_date(v.get("deletedAt")))
-                .unwrap_or_else(now_ms);
-            let hmac = cloud_crypto::blinded_entity_hmac(&subkeys.index_key, &entity_key)
-                .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-            if existing_deleted_by_hmac.get(&hmac).copied().unwrap_or(0) >= deleted_at_ms {
-                continue;
-            }
-            deleted_keys.push(entity_key);
-            deleted_markers.push(DeletedMarkerWire {
-                entity_hmac: hmac,
-                deleted_at_ms,
-            });
-        }
-
-        if changed.is_empty() && deleted_markers.is_empty() {
-            break;
-        }
-        report_phase(progress, CloudSyncPhase::Pushing);
-
-        for (index, delta) in split_into_deltas(changed, MAX_DELTA_INLINE_BYTES)
-            .into_iter()
-            .enumerate()
+        // 2. Push local metadata diff + deletions FIRST so books, progress, and
+        // highlights appear in Cloud immediately rather than waiting for all
+        // book-file blob uploads to finish.
+        match push_local_delta(
+            store,
+            api_origin,
+            api_client,
+            r2_client,
+            &creds,
+            &subkeys,
+            key_epoch,
+            &mut last_cloud_seq,
+            report,
+            progress,
+            attempt < MAX_SEQ_CONFLICT_RETRIES,
+        )
+        .await?
         {
-            // The first delta carries every deletion.
-            if index > 0 {
-                deleted_keys.clear();
-                deleted_markers.clear();
-            }
-            let mut inline_entries = HashMap::new();
-            let mut external_objects = HashMap::new();
-            let mut ext_ciphertexts: Vec<(String, String, Vec<u8>)> = Vec::new();
-            let mut obj_specs = Vec::new();
-            let mut marker_updates = Vec::new();
-
-            for (key, value, marker) in delta {
-                if !marker.is_empty() {
-                    marker_updates.push((key.clone(), marker));
-                }
-                if value.len() > EXTERNAL_OBJECT_THRESHOLD_BYTES {
-                    let obj_hmac =
-                        cloud_crypto::blinded_object_hmac(&subkeys.index_key, value.as_bytes())
-                            .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-                    let obj_ct = cloud_crypto::encrypt_external_object(
-                        &subkeys.batch_key,
-                        &creds.uid,
-                        key_epoch,
-                        &obj_hmac,
-                        value.as_bytes(),
-                    )
-                    .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-                    obj_specs.push(ObjectUploadSpec {
-                        obj_hmac: obj_hmac.clone(),
-                        size_bytes: u64::try_from(obj_ct.len()).unwrap_or(0),
-                    });
-                    external_objects.insert(key.clone(), obj_hmac.clone());
-                    ext_ciphertexts.push((key, obj_hmac, obj_ct));
-                } else {
-                    inline_entries.insert(key, value);
-                }
-            }
-
-            let envelope = DeltaEnvelopePayload {
-                format_version: 1,
-                protocol: sync_protocol::SYNC_PROTOCOL,
-                uid: creds.uid.clone(),
-                device_id: creds.device_id.clone(),
-                key_epoch,
-                sent_at_ms: now_ms(),
-                entries: inline_entries,
-                external_objects,
-                deleted_keys: deleted_keys.clone(),
-            };
-            let env_json = serde_json::to_vec(&envelope)
-                .map_err(|e| AppError::internal(format!("serialize delta envelope: {e}")))?;
-            let compressed = compress_zstd(&env_json)?;
-            let delta_ct = cloud_crypto::encrypt_delta_payload(
-                &subkeys.batch_key,
-                &creds.uid,
-                key_epoch,
-                &creds.device_id,
-                &compressed,
-            )
-            .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-
-            let prep_resp = api_client
-                .post(format!("{api_origin}/v1/sync/push/prepare"))
-                .bearer_auth(&creds.access_token)
-                .timeout(CLOUD_REQUEST_TIMEOUT)
-                .json(&serde_json::json!({
-                    "keyEpoch": key_epoch,
-                    "deltaSizeBytes": delta_ct.len(),
-                    "objects": obj_specs,
-                }))
-                .send()
-                .await
-                .map_err(|e| AppError::network(format!("push prepare failed: {e}")))?;
-            let prep_status = prep_resp.status();
-            let prep_bytes = crate::http::read_response_bytes_bounded(prep_resp, 1024 * 1024)
-                .await
-                .map_err(AppError::network)?;
-            if !prep_status.is_success() {
-                return Err(map_http_error(prep_status, &prep_bytes));
-            }
-            let prep: PushPrepareResponse = serde_json::from_slice(&prep_bytes)
-                .map_err(|e| AppError::network(format!("invalid push prepare response: {e}")))?;
-
-            // Direct R2 PUT without Authorization header.
-            for target in &prep.object_targets {
-                if let Some((_, _, ct)) = ext_ciphertexts
-                    .iter()
-                    .find(|(_, hmac, _)| target.key.contains(hmac))
-                {
-                    let put = r2_client
-                        .put(&target.upload_url)
-                        .header("content-length", ct.len().to_string())
-                        .timeout(OBJECT_TRANSFER_TIMEOUT)
-                        .body(ct.clone())
-                        .send()
-                        .await
-                        .map_err(|e| AppError::network(format!("object upload failed: {e}")))?;
-                    if !put.status().is_success() {
-                        return Err(AppError::network(format!(
-                            "R2 object PUT returned HTTP {}",
-                            put.status().as_u16()
-                        )));
-                    }
-                }
-            }
-            let delta_put = r2_client
-                .put(&prep.delta_target.upload_url)
-                .header("content-length", delta_ct.len().to_string())
-                .timeout(OBJECT_TRANSFER_TIMEOUT)
-                .body(delta_ct)
-                .send()
-                .await
-                .map_err(|e| AppError::network(format!("delta upload failed: {e}")))?;
-            if !delta_put.status().is_success() {
-                return Err(AppError::network(format!(
-                    "R2 delta PUT returned HTTP {}",
-                    delta_put.status().as_u16()
-                )));
-            }
-
-            let commit_resp = api_client
-                .post(format!("{api_origin}/v1/sync/push/commit"))
-                .bearer_auth(&creds.access_token)
-                .timeout(CLOUD_REQUEST_TIMEOUT)
-                .json(&serde_json::json!({
-                    "reservationId": prep.reservation_id,
-                    "keyEpoch": key_epoch,
-                    "baseSeq": last_cloud_seq,
-                    "deletedMarkers": deleted_markers,
-                }))
-                .send()
-                .await
-                .map_err(|e| AppError::network(format!("push commit failed: {e}")))?;
-            let commit_status = commit_resp.status();
-            let commit_bytes = crate::http::read_response_bytes_bounded(commit_resp, 64 * 1024)
-                .await
-                .map_err(AppError::network)?;
-            if !commit_status.is_success() {
-                let err = map_http_error(commit_status, &commit_bytes);
-                if commit_status.as_u16() == 409
-                    && err.kind() == ErrorKind::Conflict
-                    && attempt < MAX_SEQ_CONFLICT_RETRIES
-                {
-                    let code = serde_json::from_slice::<ProblemBody>(&commit_bytes)
-                        .ok()
-                        .and_then(|p| p.code)
-                        .unwrap_or_default();
-                    if code != "key_epoch_mismatch" {
-                        log::info!(
-                            "[cloud-sync] seq_conflict on push commit (attempt {}), re-pulling...",
-                            attempt + 1
-                        );
-                        continue 'attempts;
-                    }
-                }
-                return Err(err);
-            }
-            let commit: PushCommitResponse = serde_json::from_slice(&commit_bytes)
-                .map_err(|e| AppError::network(format!("invalid push commit response: {e}")))?;
-            last_cloud_seq = commit.seq;
-            report.pushed_seq = Some(commit.seq);
-            report.last_cloud_seq = commit.seq;
-
-            store.with_connection(|conn| {
-                save_cloud_provision_hashes_inner(conn, &marker_updates)?;
-                for (entity_key, marker) in deleted_keys.iter().zip(&deleted_markers) {
-                    conn.execute(
-                        "INSERT INTO cloud_deleted_markers (entity_key, entity_hmac, deleted_at_ms)
-                         VALUES (?1, ?2, ?3)
-                         ON CONFLICT(entity_key) DO UPDATE SET
-                             entity_hmac = excluded.entity_hmac,
-                             deleted_at_ms = MAX(cloud_deleted_markers.deleted_at_ms, excluded.deleted_at_ms)",
-                        params![entity_key, marker.entity_hmac, marker.deleted_at_ms],
-                    )?;
-                }
-                Ok(())
-            })?;
+            PushOutcome::SeqConflict => continue 'attempts,
+            PushOutcome::Done => {}
         }
+
+        // 3. Upload local cached book blobs not yet marked 'ready', flushing updated
+        // `blobHash` metadata after every batch so uploaded books become readable
+        // in Cloud progressively.
+        upload_missing_book_blobs(
+            data_dir,
+            store,
+            api_origin,
+            api_client,
+            r2_client,
+            &creds,
+            &subkeys,
+            key_epoch,
+            &mut last_cloud_seq,
+            report,
+            progress,
+        )
+        .await;
         break;
     }
 
@@ -1700,12 +1496,272 @@ async fn cloud_sync_round(
     Ok(())
 }
 
+enum PushOutcome {
+    Done,
+    SeqConflict,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn push_local_delta(
+    store: &DataStore,
+    api_origin: &str,
+    api_client: &reqwest::Client,
+    r2_client: &reqwest::Client,
+    creds: &CloudCredentials,
+    subkeys: &theorem_sync_core::cloud_crypto::CloudSubkeys,
+    key_epoch: u32,
+    last_cloud_seq: &mut u64,
+    report: &mut CloudSyncReport,
+    progress: ProgressSink<'_>,
+    retry_on_conflict: bool,
+) -> Result<PushOutcome, AppError> {
+    let (candidates, known_hashes, tombstones, existing_deleted_by_hmac) =
+        store.with_connection(|conn| {
+            let c = collect_sqlite_sync_entries_inner(conn, false)?;
+            let pulled = markers_of_pulled_entries(&c, &report.pulled_entries);
+            save_cloud_provision_hashes_inner(conn, &pulled)?;
+            let h = load_cloud_provision_hashes_inner(conn)?;
+            let t = collect_sqlite_tombstones_inner(conn)?;
+            let mut stmt =
+                conn.prepare("SELECT entity_hmac, deleted_at_ms FROM cloud_deleted_markers")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            let mut existing: HashMap<String, i64> = HashMap::new();
+            for row in rows {
+                let (hmac, ts) = row?;
+                existing
+                    .entry(hmac)
+                    .and_modify(|cur| *cur = (*cur).max(ts))
+                    .or_insert(ts);
+            }
+            Ok((c, h, t, existing))
+        })?;
+    let raw_pairs: Vec<(String, String, String)> = candidates
+        .into_iter()
+        .map(|c| (c.key, c.value, c.marker))
+        .collect();
+    let changed = sync_engine::filter_changed_entries(raw_pairs, &known_hashes);
+
+    let mut deleted_markers = Vec::new();
+    let mut deleted_keys = Vec::new();
+    for tomb in &tombstones {
+        let entity_key = format!("{}:{}", tomb.entity_type, tomb.entity_id);
+        let deleted_at_ms = serde_json::from_str::<serde_json::Value>(&tomb.raw_json)
+            .ok()
+            .and_then(|v| parse_sync_date(v.get("deletedAt")))
+            .unwrap_or_else(now_ms);
+        let hmac = cloud_crypto::blinded_entity_hmac(&subkeys.index_key, &entity_key)
+            .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+        if existing_deleted_by_hmac.get(&hmac).copied().unwrap_or(0) >= deleted_at_ms {
+            continue;
+        }
+        deleted_keys.push(entity_key);
+        deleted_markers.push(DeletedMarkerWire {
+            entity_hmac: hmac,
+            deleted_at_ms,
+        });
+    }
+
+    if changed.is_empty() && deleted_markers.is_empty() {
+        return Ok(PushOutcome::Done);
+    }
+    report_phase(progress, CloudSyncPhase::Pushing);
+
+    for (index, delta) in split_into_deltas(changed, MAX_DELTA_INLINE_BYTES)
+        .into_iter()
+        .enumerate()
+    {
+        // The first delta carries every deletion.
+        if index > 0 {
+            deleted_keys.clear();
+            deleted_markers.clear();
+        }
+        let mut inline_entries = HashMap::new();
+        let mut external_objects = HashMap::new();
+        let mut ext_ciphertexts: Vec<(String, String, Vec<u8>)> = Vec::new();
+        let mut obj_specs = Vec::new();
+        let mut marker_updates = Vec::new();
+
+        for (key, value, marker) in delta {
+            if !marker.is_empty() {
+                marker_updates.push((key.clone(), marker));
+            }
+            if value.len() > EXTERNAL_OBJECT_THRESHOLD_BYTES {
+                let obj_hmac =
+                    cloud_crypto::blinded_object_hmac(&subkeys.index_key, value.as_bytes())
+                        .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+                let obj_ct = cloud_crypto::encrypt_external_object(
+                    &subkeys.batch_key,
+                    &creds.uid,
+                    key_epoch,
+                    &obj_hmac,
+                    value.as_bytes(),
+                )
+                .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+                obj_specs.push(ObjectUploadSpec {
+                    obj_hmac: obj_hmac.clone(),
+                    size_bytes: u64::try_from(obj_ct.len()).unwrap_or(0),
+                });
+                external_objects.insert(key.clone(), obj_hmac.clone());
+                ext_ciphertexts.push((key, obj_hmac, obj_ct));
+            } else {
+                inline_entries.insert(key, value);
+            }
+        }
+
+        let envelope = DeltaEnvelopePayload {
+            format_version: 1,
+            protocol: sync_protocol::SYNC_PROTOCOL,
+            uid: creds.uid.clone(),
+            device_id: creds.device_id.clone(),
+            key_epoch,
+            sent_at_ms: now_ms(),
+            entries: inline_entries,
+            external_objects,
+            deleted_keys: deleted_keys.clone(),
+        };
+        let env_json = serde_json::to_vec(&envelope)
+            .map_err(|e| AppError::internal(format!("serialize delta envelope: {e}")))?;
+        let compressed = compress_zstd(&env_json)?;
+        let delta_ct = cloud_crypto::encrypt_delta_payload(
+            &subkeys.batch_key,
+            &creds.uid,
+            key_epoch,
+            &creds.device_id,
+            &compressed,
+        )
+        .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+
+        let prep_resp = api_client
+            .post(format!("{api_origin}/v1/sync/push/prepare"))
+            .bearer_auth(&creds.access_token)
+            .timeout(CLOUD_REQUEST_TIMEOUT)
+            .json(&serde_json::json!({
+                "keyEpoch": key_epoch,
+                "deltaSizeBytes": delta_ct.len(),
+                "objects": obj_specs,
+            }))
+            .send()
+            .await
+            .map_err(|e| AppError::network(format!("push prepare failed: {e}")))?;
+        let prep_status = prep_resp.status();
+        let prep_bytes = crate::http::read_response_bytes_bounded(prep_resp, 1024 * 1024)
+            .await
+            .map_err(AppError::network)?;
+        if !prep_status.is_success() {
+            return Err(map_http_error(prep_status, &prep_bytes));
+        }
+        let prep: PushPrepareResponse = serde_json::from_slice(&prep_bytes)
+            .map_err(|e| AppError::network(format!("invalid push prepare response: {e}")))?;
+
+        // Direct R2 PUT without Authorization header.
+        for target in &prep.object_targets {
+            if let Some((_, _, ct)) = ext_ciphertexts
+                .iter()
+                .find(|(_, hmac, _)| target.key.contains(hmac))
+            {
+                let put = r2_client
+                    .put(&target.upload_url)
+                    .header("content-length", ct.len().to_string())
+                    .timeout(OBJECT_TRANSFER_TIMEOUT)
+                    .body(ct.clone())
+                    .send()
+                    .await
+                    .map_err(|e| AppError::network(format!("object upload failed: {e}")))?;
+                if !put.status().is_success() {
+                    return Err(AppError::network(format!(
+                        "R2 object PUT returned HTTP {}",
+                        put.status().as_u16()
+                    )));
+                }
+            }
+        }
+        let delta_put = r2_client
+            .put(&prep.delta_target.upload_url)
+            .header("content-length", delta_ct.len().to_string())
+            .timeout(OBJECT_TRANSFER_TIMEOUT)
+            .body(delta_ct)
+            .send()
+            .await
+            .map_err(|e| AppError::network(format!("delta upload failed: {e}")))?;
+        if !delta_put.status().is_success() {
+            return Err(AppError::network(format!(
+                "R2 delta PUT returned HTTP {}",
+                delta_put.status().as_u16()
+            )));
+        }
+
+        let commit_resp = api_client
+            .post(format!("{api_origin}/v1/sync/push/commit"))
+            .bearer_auth(&creds.access_token)
+            .timeout(CLOUD_REQUEST_TIMEOUT)
+            .json(&serde_json::json!({
+                    "reservationId": prep.reservation_id,
+                    "keyEpoch": key_epoch,
+                "baseSeq": *last_cloud_seq,
+                "deletedMarkers": deleted_markers,
+            }))
+            .send()
+            .await
+            .map_err(|e| AppError::network(format!("push commit failed: {e}")))?;
+        let commit_status = commit_resp.status();
+        let commit_bytes = crate::http::read_response_bytes_bounded(commit_resp, 64 * 1024)
+            .await
+            .map_err(AppError::network)?;
+        if !commit_status.is_success() {
+            let err = map_http_error(commit_status, &commit_bytes);
+            if commit_status.as_u16() == 409
+                && err.kind() == ErrorKind::Conflict
+                && retry_on_conflict
+            {
+                let code = serde_json::from_slice::<ProblemBody>(&commit_bytes)
+                    .ok()
+                    .and_then(|p| p.code)
+                    .unwrap_or_default();
+                if code != "key_epoch_mismatch" {
+                    log::info!("[cloud-sync] seq_conflict on push commit, re-pulling...");
+                    return Ok(PushOutcome::SeqConflict);
+                }
+            }
+            return Err(err);
+        }
+        let commit: PushCommitResponse = serde_json::from_slice(&commit_bytes)
+            .map_err(|e| AppError::network(format!("invalid push commit response: {e}")))?;
+        *last_cloud_seq = commit.seq;
+        report.pushed_seq = Some(commit.seq);
+        report.last_cloud_seq = commit.seq;
+
+        store.with_connection(|conn| {
+                save_cloud_provision_hashes_inner(conn, &marker_updates)?;
+                for (entity_key, marker) in deleted_keys.iter().zip(&deleted_markers) {
+                    conn.execute(
+                        "INSERT INTO cloud_deleted_markers (entity_key, entity_hmac, deleted_at_ms)
+                         VALUES (?1, ?2, ?3)
+                         ON CONFLICT(entity_key) DO UPDATE SET
+                             entity_hmac = excluded.entity_hmac,
+                             deleted_at_ms = MAX(cloud_deleted_markers.deleted_at_ms, excluded.deleted_at_ms)",
+                        params![entity_key, marker.entity_hmac, marker.deleted_at_ms],
+                    )?;
+                }
+                Ok(())
+            })?;
+    }
+    Ok(PushOutcome::Done)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn upload_missing_book_blobs(
     data_dir: &Path,
     store: &DataStore,
     api_origin: &str,
     api_client: &reqwest::Client,
     r2_client: &reqwest::Client,
+    creds: &CloudCredentials,
+    subkeys: &theorem_sync_core::cloud_crypto::CloudSubkeys,
+    key_epoch: u32,
+    last_cloud_seq: &mut u64,
+    report: &mut CloudSyncReport,
     progress: ProgressSink<'_>,
 ) {
     let pending: Vec<(String, String)> = match store.with_connection(|conn| {
@@ -1767,6 +1823,8 @@ async fn upload_missing_book_blobs(
 
     let total = uploads.len();
     let mut network_failures = 0;
+    let mut uploaded_since_flush = 0usize;
+    const BLOB_METADATA_FLUSH_INTERVAL: usize = 10;
     for (index, (book_id, meta_json, file_path)) in uploads.into_iter().enumerate() {
         progress(CloudSyncProgress {
             phase: CloudSyncPhase::UploadingBooks,
@@ -1780,6 +1838,7 @@ async fn upload_missing_book_blobs(
         {
             Ok(()) => {
                 network_failures = 0;
+                uploaded_since_flush += 1;
                 let _ = store.with_connection(|conn| {
                     let blob_hash: Option<String> = conn
                         .query_row(
@@ -1801,6 +1860,23 @@ async fn upload_missing_book_blobs(
                     }
                     Ok(())
                 });
+                if uploaded_since_flush >= BLOB_METADATA_FLUSH_INTERVAL {
+                    uploaded_since_flush = 0;
+                    let _ = push_local_delta(
+                        store,
+                        api_origin,
+                        api_client,
+                        r2_client,
+                        creds,
+                        subkeys,
+                        key_epoch,
+                        last_cloud_seq,
+                        report,
+                        progress,
+                        false,
+                    )
+                    .await;
+                }
             }
             Err(e) if e.kind() == ErrorKind::QuotaExceeded => {
                 log::info!("[cloud-sync] blob storage quota reached; skipping remaining uploads");
@@ -1823,6 +1899,22 @@ async fn upload_missing_book_blobs(
                 }
             }
         }
+    }
+    if uploaded_since_flush > 0 {
+        let _ = push_local_delta(
+            store,
+            api_origin,
+            api_client,
+            r2_client,
+            creds,
+            subkeys,
+            key_epoch,
+            last_cloud_seq,
+            report,
+            progress,
+            false,
+        )
+        .await;
     }
 }
 

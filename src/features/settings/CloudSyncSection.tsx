@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Cloud, KeyRound, Lock, RefreshCw, LogOut, ShieldCheck, ExternalLink } from "lucide-react";
 import { Button, TextInput } from "../../ui";
 import { isMobile, isTauri } from "../../core/lib/env";
@@ -158,6 +159,12 @@ function WebCloudAccountCard() {
     const unlocked = Boolean(status?.keyUnlocked);
     const keyInitialized = (status?.keyEpoch ?? 0) > 0;
 
+    useEffect(() => {
+        if (!notice) return;
+        const timer = window.setTimeout(() => setNotice(null), 5000);
+        return () => window.clearTimeout(timer);
+    }, [notice]);
+
     return (
         <div className="space-y-4">
             <div className="flex items-start gap-3">
@@ -202,7 +209,7 @@ function WebCloudAccountCard() {
                             onClick={() => {
                                 if (typeof navigator !== "undefined" && navigator.clipboard) {
                                     void navigator.clipboard.writeText(recoveryReveal).then(() => {
-                                        setNotice("Backup words copied to clipboard.");
+                                        toast.success("Backup words copied to clipboard");
                                     }).catch(() => {
                                         setError("Could not copy to clipboard — please download or write down the 24 words.");
                                     });
@@ -681,6 +688,12 @@ export function CloudSyncSection() {
             ? "Checking your account…"
             : "Sync is not set up yet";
 
+    useEffect(() => {
+        if (!notice) return;
+        const timer = window.setTimeout(() => setNotice(null), 5000);
+        return () => window.clearTimeout(timer);
+    }, [notice]);
+
     return (
         <div className="space-y-4">
             <div className="flex items-start gap-3">
@@ -722,7 +735,7 @@ export function CloudSyncSection() {
                             onClick={() => {
                                 if (typeof navigator !== "undefined" && navigator.clipboard) {
                                     void navigator.clipboard.writeText(recoveryReveal).then(() => {
-                                        setNotice("Backup words copied to clipboard.");
+                                        toast.success("Backup words copied to clipboard");
                                     }).catch(() => {
                                         setError("Could not copy to clipboard — please download or write down the 24 words.");
                                     });
@@ -880,8 +893,8 @@ export function CloudSyncSection() {
                                                 }}
                                                 className={
                                                     unlockMode === mode
-                                                        ? "px-3 py-1.5 text-xs bg-[var(--color-surface-muted)] text-[color:var(--color-text-primary)] border-b-2 border-b-[var(--color-accent)]"
-                                                        : "px-3 py-1.5 text-xs text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
+                                                        ? "min-h-10 px-3 py-1.5 text-xs bg-[var(--color-surface-muted)] text-[color:var(--color-text-primary)] border-b-2 border-b-[var(--color-accent)]"
+                                                        : "min-h-10 px-3 py-1.5 text-xs text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
                                                 }
                                             >
                                                 {mode === "passphrase" ? "Passphrase" : "24 words"}
