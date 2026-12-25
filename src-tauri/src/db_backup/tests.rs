@@ -298,6 +298,51 @@ fn restore_keeps_this_devices_identity_and_catalog_sign_ins() {
 }
 
 #[test]
+fn restore_stays_signed_in_and_pulls_the_cloud_library_from_the_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    crate::database::run_startup_migrations_in(tmp.path()).unwrap();
+    let live_db = tmp.path().join("theorem.db");
+    let snapshot = tmp.path().join("snapshot.db");
+    let set_cloud_state = |seq: u32| {
+        let conn = Connection::open(&live_db).unwrap();
+        conn.execute_batch(&format!(
+            "INSERT OR REPLACE INTO cloud_sync_state (id, uid, email, portal_origin, api_origin, key_epoch, last_cloud_seq)
+                 VALUES (1, 'u1', 'a@example.com', 'https://portal', 'https://api', 3, {seq});
+             INSERT OR REPLACE INTO cloud_provision_state (entity_key, content_hash) VALUES ('book:b', 'h');
+             INSERT OR REPLACE INTO cloud_deleted_markers (entity_key, entity_hmac, deleted_at_ms) VALUES ('book:c', 'h', 1);
+             INSERT OR REPLACE INTO cloud_blob_state (book_id, blob_hash, blob_hmac, remote_status) VALUES ('b', 'h', 'h', 'uploaded');"
+        ))
+        .unwrap();
+        conn
+    };
+    snapshot_connection(&set_cloud_state(4), &snapshot).unwrap();
+    // Two more rounds run after the snapshot.
+    drop(set_cloud_state(6));
+
+    replace_live_database(&snapshot, &live_db, true, false).unwrap();
+
+    let conn = Connection::open(&live_db).unwrap();
+    let account: (String, u32, u32) = conn
+        .query_row(
+            "SELECT uid, key_epoch, last_cloud_seq FROM cloud_sync_state",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(account, ("u1".into(), 3, 0));
+    for table in [
+        "cloud_provision_state",
+        "cloud_deleted_markers",
+        "cloud_blob_state",
+    ] {
+        let rows: u32 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "{table}");
+    }
+}
+
+#[test]
 fn restore_into_a_database_held_open_by_other_connections() {
     let tmp = tempfile::tempdir().unwrap();
     let a = tmp.path().join("a");

@@ -416,8 +416,19 @@ pub fn carry_device_identity(live: &Connection, incoming: &Connection) -> Result
         )
         .map_err(|e| e.to_string())?;
     let _ = incoming.execute("DELETE FROM sync_provision_state", []);
+    // Same for the cloud: these describe the library being replaced. The
+    // cursor is not carried either, or the next round would skip the changes
+    // it pulled since the backup, and the restored library would lack them.
+    for table in [
+        "cloud_sync_state",
+        "cloud_provision_state",
+        "cloud_deleted_markers",
+        "cloud_blob_state",
+    ] {
+        let _ = incoming.execute(&format!("DELETE FROM {table}"), []);
+    }
     if let Ok(mut stmt) = live.prepare(
-        "SELECT uid, email, portal_origin, api_origin, key_epoch, last_cloud_seq, last_cloud_sync_at, server_clock_offset_ms
+        "SELECT uid, email, portal_origin, api_origin, key_epoch, last_cloud_sync_at, server_clock_offset_ms
          FROM cloud_sync_state WHERE id = 1",
     ) {
         if let Ok(row) = stmt.query_row([], |r| {
@@ -427,15 +438,14 @@ pub fn carry_device_identity(live: &Connection, incoming: &Connection) -> Result
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, u32>(4)?,
-                r.get::<_, u64>(5)?,
-                r.get::<_, Option<String>>(6)?,
-                r.get::<_, i64>(7)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, i64>(6)?,
             ))
         }) {
             let _ = incoming.execute(
                 "INSERT OR REPLACE INTO cloud_sync_state (id, uid, email, portal_origin, api_origin, key_epoch, last_cloud_seq, last_cloud_sync_at, server_clock_offset_ms)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7],
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
+                params![row.0, row.1, row.2, row.3, row.4, row.5, row.6],
             );
         }
     }
