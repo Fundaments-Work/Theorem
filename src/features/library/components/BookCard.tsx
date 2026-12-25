@@ -330,104 +330,105 @@ export const BookCard = memo(function BookCard({
     if (viewMode === "grid") {
         return (
             <ContextMenu items={contextMenuItems} drilldown={!isWideViewport}>
-                <div
-                    className="group flex flex-col text-left w-full select-none"
-                    role={isSelecting ? "checkbox" : "button"}
-                    aria-checked={isSelecting ? !!isSelected : undefined}
-                    tabIndex={0}
-                    aria-label={`${isSelecting ? "Select" : "Open"} ${book.title}`}
-                    aria-description={isResume && !isSelecting ? "Continue reading" : undefined}
-                    onClick={handleCardClick}
-                    onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            if (isSelecting) onToggleSelect?.(book.id, e);
-                            else onOpenBook(book);
-                        }
-                    }}
-                >
-                    
+                <div className="relative group">
                     <div
-                        className={cn(
-                            "relative aspect-[2/3] bg-[var(--color-surface-muted)] mb-3 overflow-hidden",
-                            "border",
-                            isSelected
-                                ? "border-[var(--color-accent)] ring-1 ring-[var(--color-accent)]"
-                                : "border-[var(--color-border)]",
-                            "transition-colors duration-300 group-hover:-translate-y-1 cursor-pointer"
-                        )}
+                        className="flex flex-col text-left w-full select-none"
+                        role={isSelecting ? "checkbox" : "button"}
+                        aria-checked={isSelecting ? !!isSelected : undefined}
+                        tabIndex={0}
+                        aria-label={`${isSelecting ? "Select" : "Open"} ${book.title}`}
+                        aria-description={isResume && !isSelecting ? "Continue reading" : undefined}
+                        onClick={handleCardClick}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                if (isSelecting) onToggleSelect?.(book.id, e);
+                                else onOpenBook(book);
+                            }
+                        }}
                     >
-                        <TheoremBookCover
-                            title={book.title}
-                            author={book.author}
-                            coverUrl={book.coverPath}
-                        />
-
-                        {resumeIndicator}
-                        {isSelecting && (
-                            <div aria-hidden="true" data-selection-indicator className={cn(
-                                "absolute top-2 left-2 z-10 flex h-5 w-5 items-center justify-center transition-[background-color,color,transform,box-shadow] duration-200",
-                                "ring-1",
-                                isSelected
-                                    ? "bg-[var(--color-accent)] text-[color:var(--color-accent-contrast)] ring-[var(--color-accent)] scale-100"
-                                    : "bg-black/40 text-white ring-white/70 scale-90"
-                            )}>
-                                {isSelected && <Check className="h-3 w-3" strokeWidth={3} />}
-                            </div>
-                        )}
-
-                        {book.progress > 0 && (
-                            <div className="absolute bottom-0 left-0 right-0 h-1 bg-[var(--color-overlay-subtle)] z-10">
-                                <div
-                                    className="h-full bg-[var(--color-accent)] transition-colors duration-500"
-                                    style={{ width: `${book.progress * 100}%` }}
-                                />
-                            </div>
-                        )}
-
                         <div
                             className={cn(
-                                "absolute top-2 right-2 w-6 h-6 flex items-center justify-center transition-colors duration-300 pointer-events-none z-10",
-                                book.isFavorite
-                                    ? "bg-[var(--color-accent)] text-[color:var(--color-accent-contrast)] scale-100"
-                                    : "bg-white/90 text-[color:var(--color-text-secondary)] scale-0 opacity-0 group-hover:scale-100 group-hover:opacity-100"
+                                "relative aspect-[2/3] bg-[var(--color-surface-muted)] mb-3 overflow-hidden",
+                                "border",
+                                isSelected
+                                    ? "border-[var(--color-accent)] ring-1 ring-[var(--color-accent)]"
+                                    : "border-[var(--color-border)]",
+                                "transition-colors duration-300 group-hover:-translate-y-1 cursor-pointer"
                             )}
                         >
-                            <Heart className={cn("w-3 h-3", book.isFavorite ? "fill-current" : "")} />
+                            <TheoremBookCover
+                                title={book.title}
+                                author={book.author}
+                                coverUrl={book.coverPath}
+                            />
+
+                            {resumeIndicator}
+                            {isSelecting && (
+                                <div aria-hidden="true" data-selection-indicator className={cn(
+                                    "pointer-events-none absolute top-2 left-2 z-[var(--z-sticky)] flex h-5 w-5 items-center justify-center transition-[background-color,color,transform,box-shadow] duration-200",
+                                    "ring-1",
+                                    isSelected
+                                        ? "bg-[var(--color-accent)] text-[color:var(--color-accent-contrast)] ring-[var(--color-accent)] scale-100"
+                                        : "bg-[var(--color-overlay-medium)] text-[color:var(--color-text-primary)] ring-[var(--color-border-strong)] scale-90"
+                                )}>
+                                    {isSelected && <Check className="h-3 w-3" strokeWidth={3} />}
+                                </div>
+                            )}
+
+                            {book.progress > 0 && (
+                                <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-1 bg-[var(--color-overlay-subtle)] z-[var(--z-sticky)]">
+                                    <div
+                                        className="h-full bg-[var(--color-accent)] transition-colors duration-500"
+                                        style={{ width: `${book.progress * 100}%` }}
+                                    />
+                                </div>
+                            )}
+
+                            <div
+                                className={cn(
+                                    "absolute top-2 right-2 w-6 h-6 flex items-center justify-center transition-colors duration-300 pointer-events-none z-[var(--z-sticky)]",
+                                    book.isFavorite
+                                        ? "bg-[var(--color-accent)] text-[color:var(--color-accent-contrast)] scale-100"
+                                        : "bg-[var(--color-surface)] text-[color:var(--color-text-secondary)] scale-0 opacity-0 [@media(hover:hover)]:group-hover:scale-100 [@media(hover:hover)]:group-hover:opacity-100"
+                                )}
+                            >
+                                <Heart className={cn("w-3 h-3", book.isFavorite ? "fill-current" : "")} />
+                            </div>
+
+                            {book.syncedWithoutFile && !isSelecting && (
+                                <div className="absolute top-2 left-2 w-6 h-6 flex items-center justify-center text-[color:var(--color-accent-contrast)] pointer-events-none z-[var(--z-sticky)]" style={{ backgroundColor: 'color-mix(in srgb, var(--color-warning) 90%, transparent)' }} title="Book file not available locally">
+                                    <CloudOff className="w-3 h-3" />
+                                </div>
+                            )}
                         </div>
 
-                        {book.syncedWithoutFile && !isSelecting && (
-                            <div className="absolute top-2 left-2 w-6 h-6 flex items-center justify-center text-[color:var(--color-accent-contrast)] pointer-events-none z-10" style={{ backgroundColor: 'color-mix(in srgb, var(--color-warning) 90%, transparent)' }} title="Book file not available locally">
-                                <CloudOff className="w-3 h-3" />
-                            </div>
-                        )}
-
-                        {book.audioTrack?.filePath && book.format !== "audiobook" && !isSelecting && (
-                            <button
-                                type="button"
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    useUIStore.getState().setPendingReaderListen(true);
-                                    onOpenBook(book);
-                                }}
-                                className="absolute bottom-2 right-2 z-20 flex h-6 items-center gap-1 border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 text-[9px] text-[color:var(--color-text-primary)] transition-colors hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)]"
-                                title="Listen to attached audiobook"
-                                aria-label={`Listen to ${book.title} audiobook`}
-                            >
-                                <Headphones className="h-3 w-3 text-[color:var(--color-accent)]" />
-                                <span>Audio</span>
-                            </button>
-                        )}
+                        <div className="px-0.5">
+                            <h3 className="text-[11px] text-[color:var(--color-text-primary)] line-clamp-3 mb-0.5 transition-colors group-hover:text-[color:var(--color-accent)] break-words">
+                                <HighlightMatch text={book.title} indices={titleHighlightIndices} />
+                            </h3>
+                            <p className="text-[var(--font-size-2xs)] text-[color:var(--color-text-secondary)] line-clamp-2 opacity-60">
+                                <HighlightMatch text={normalizeAuthor(book.author) || "Unknown Author"} indices={authorHighlightIndices} />
+                            </p>
+                        </div>
                     </div>
 
-                    <div className="px-0.5">
-                        <h3 className="text-[11px] text-[color:var(--color-text-primary)] line-clamp-3 mb-0.5 transition-colors group-hover:text-[color:var(--color-accent)] break-words">
-                            <HighlightMatch text={book.title} indices={titleHighlightIndices} />
-                        </h3>
-                        <p className="text-[10px] text-[color:var(--color-text-secondary)] line-clamp-2 opacity-60">
-                            <HighlightMatch text={normalizeAuthor(book.author) || "Unknown Author"} indices={authorHighlightIndices} />
-                        </p>
-                    </div>
+                    {book.audioTrack?.filePath && book.format !== "audiobook" && !isSelecting && (
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                useUIStore.getState().setPendingReaderListen(true);
+                                onOpenBook(book);
+                            }}
+                            className="absolute top-2 left-2 z-[var(--z-sticky)] flex min-h-7 items-center gap-1 border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 text-[var(--font-size-2xs)] text-[color:var(--color-text-primary)] transition-colors hover:border-[var(--color-accent)] hover:text-[color:var(--color-accent)]"
+                            title="Listen to attached audiobook"
+                            aria-label={`Listen to ${book.title} audiobook`}
+                        >
+                            <Headphones className="h-3 w-3 text-[color:var(--color-accent)]" />
+                            <span>Audio</span>
+                        </button>
+                    )}
                 </div>
             </ContextMenu>
         );
@@ -613,7 +614,6 @@ export const BookCard = memo(function BookCard({
                 }}
             >
                 {resumeIndicator}
-                {isSelecting && <span className="absolute top-1 left-1 z-20">{selectionIndicator}</span>}
                 <TheoremBookCover
                     title={book.title}
                     author={book.author}
@@ -622,11 +622,11 @@ export const BookCard = memo(function BookCard({
 
                 {isSelecting && (
                     <div aria-hidden="true" data-selection-indicator className={cn(
-                        "absolute top-1 left-1 z-10 flex h-5 w-5 items-center justify-center transition-[background-color,color,transform,box-shadow] duration-200",
+                        "absolute top-1 left-1 z-[var(--z-sticky)] flex h-5 w-5 items-center justify-center transition-[background-color,color,transform,box-shadow] duration-200",
                         "ring-1",
                         isSelected
                             ? "bg-[var(--color-accent)] text-[color:var(--color-accent-contrast)] ring-[var(--color-accent)] scale-100"
-                            : "bg-black/40 text-white ring-white/70 scale-90"
+                            : "bg-[var(--color-overlay-medium)] text-[color:var(--color-text-primary)] ring-[var(--color-border-strong)] scale-90"
                     )}>
                         {isSelected && <Check className="h-3 w-3" strokeWidth={3} />}
                     </div>
@@ -674,6 +674,12 @@ export const MemoizedBookCard = memo(BookCard, (prev, next) => {
         prev.book.syncedWithoutFile === next.book.syncedWithoutFile &&
         prev.book.audioTrack === next.book.audioTrack &&
         prev.book.rating === next.book.rating &&
+        prev.book.completedAt === next.book.completedAt &&
+        prev.book.lastReadAt === next.book.lastReadAt &&
+        prev.book.series === next.book.series &&
+        prev.book.seriesIndex === next.book.seriesIndex &&
+        prev.book.format === next.book.format &&
+        prev.book.fileSize === next.book.fileSize &&
         prev.viewMode === next.viewMode &&
         prev.isSelecting === next.isSelecting &&
         prev.isSelected === next.isSelected &&

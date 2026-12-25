@@ -395,6 +395,7 @@ export const SettingsPage = memo(function SettingsPage() {
     // Phones and tablets have no keyboard to press shortcuts on, so the tab is desktop and
     // desktop-web only.
     const showShortcuts = !isMobile();
+    const currentRoute = useUIStore((s) => s.currentRoute);
     const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
         if (typeof window === "undefined") {
             return "general";
@@ -541,7 +542,25 @@ export const SettingsPage = memo(function SettingsPage() {
     }, []);
 
     useEffect(() => {
-        if (typeof window === "undefined" || activeTab !== "integrations") {
+        if (typeof window === "undefined" || currentRoute !== "settings") {
+            return;
+        }
+        const persisted = window.sessionStorage.getItem(SETTINGS_TAB_SESSION_KEY);
+        if (
+            persisted === "general" ||
+            persisted === "dictionary" ||
+            persisted === "integrations" ||
+            persisted === "storage" ||
+            (persisted === "shortcuts" && showShortcuts) ||
+            persisted === "about" ||
+            persisted === "help"
+        ) {
+            setActiveTab(persisted);
+        }
+    }, [currentRoute, showShortcuts]);
+
+    useEffect(() => {
+        if (typeof window === "undefined" || activeTab !== "integrations" || currentRoute !== "settings") {
             return;
         }
 
@@ -752,7 +771,7 @@ export const SettingsPage = memo(function SettingsPage() {
 
     return (
         <>
-        <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-xl))] sm:px-6 md:pb-0 lg:px-8 lg:py-8 animate-fade-in">
+        <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 sm:px-6 md:pb-0 lg:px-8 lg:py-8 animate-fade-in">
             
             <PageHeader
                 title="Settings"
@@ -766,6 +785,7 @@ export const SettingsPage = memo(function SettingsPage() {
                         {tabButtons.map((tab) => (
                             <button
                                 key={tab.id}
+                                type="button"
                                 aria-pressed={activeTab === tab.id}
                                 onClick={() => setActiveTab(tab.id)}
                                 className={cn(
@@ -785,6 +805,7 @@ export const SettingsPage = memo(function SettingsPage() {
                     {tabButtons.map((tab) => (
                         <button
                             key={tab.id}
+                            type="button"
                             aria-pressed={activeTab === tab.id}
                             onClick={() => setActiveTab(tab.id)}
                             className={cn(
@@ -965,8 +986,9 @@ export const SettingsPage = memo(function SettingsPage() {
                                     {ACCENT_PRESET_COLORS.map((color) => (
                                         <button
                                             key={color}
+                                            type="button"
                                             onClick={() => updateSettings({ accentColor: color })}
-                                            className="h-7 w-7 border transition-colors duration-100 sm:h-6 sm:w-6"
+                                            className="h-9 w-9 border transition-colors duration-100 sm:h-6 sm:w-6"
                                             style={{
                                                 backgroundColor: color,
                                                 borderColor: settings.accentColor === color ? "var(--color-accent-contrast)" : "var(--color-border)",
@@ -1372,12 +1394,11 @@ export const SettingsPage = memo(function SettingsPage() {
                                 </summary>
                                 <div className="space-y-3 border-t border-[var(--color-border)] p-3">
                                     <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-                                        <div>
-                                            <p className="font-sans text-[12px] text-[color:var(--color-text-primary)]">
-                                                Highlights folder
-                                            </p>
-                                        </div>
+                                        <label htmlFor="vault-highlights-folder" className="font-sans text-[12px] text-[color:var(--color-text-primary)]">
+                                            Highlights folder
+                                        </label>
                                         <TextInput
+                                            id="vault-highlights-folder"
                                             type="text"
                                             value={highlightsNameDraft}
                                             onChange={(e) => setHighlightsNameDraft(e.target.value)}
@@ -1391,12 +1412,11 @@ export const SettingsPage = memo(function SettingsPage() {
                                         />
                                     </div>
                                     <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-                                        <div>
-                                            <p className="font-sans text-[12px] text-[color:var(--color-text-primary)]">
-                                                Vocabulary file
-                                            </p>
-                                        </div>
+                                        <label htmlFor="vault-vocabulary-file" className="font-sans text-[12px] text-[color:var(--color-text-primary)]">
+                                            Vocabulary file
+                                        </label>
                                         <TextInput
+                                            id="vault-vocabulary-file"
                                             type="text"
                                             value={vocabularyNameDraft}
                                             onChange={(e) => setVocabularyNameDraft(e.target.value)}

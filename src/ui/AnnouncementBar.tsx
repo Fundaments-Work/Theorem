@@ -11,6 +11,8 @@ import {
 } from "../core/lib/announcements";
 import { openExternalUrl } from "../core/lib/open-external-url";
 import { cn } from "../core/lib/utils";
+import { Button } from "./Button";
+import { IconButton } from "./IconButton";
 
 interface AnnouncementBarProps {
     className?: string;
@@ -170,7 +172,7 @@ export function AnnouncementBar({ className, announcement: overrideAnnouncement,
             role="status"
             aria-live="polite"
             className={cn(
-                "relative z-[40] w-full border-b transition-colors duration-150 animate-fade-in text-xs",
+                "relative z-[var(--z-sticky)] w-full border-b transition-colors duration-150 animate-fade-in text-xs",
                 severityStyles(),
                 className
             )}
@@ -186,7 +188,7 @@ export function AnnouncementBar({ className, announcement: overrideAnnouncement,
                             <div className="flex items-baseline gap-2 flex-wrap">
                                 <span
                                     className={cn(
-                                        "font-mono text-[10px] tracking-[0.06em] uppercase select-none shrink-0",
+                                        "font-mono text-[var(--font-size-2xs)] tracking-[0.06em] uppercase select-none shrink-0",
                                         badge.styles
                                     )}
                                 >
@@ -209,28 +211,21 @@ export function AnnouncementBar({ className, announcement: overrideAnnouncement,
 
                     <div className="flex items-center gap-2 shrink-0 pl-6.5 sm:pl-0">
                         {active.link && (
-                            <button
-                                type="button"
+                            <Button
                                 onClick={() => void openExternalUrl(active.link!)}
-                                className={cn(
-                                    "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border transition-colors shrink-0 cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]",
-                                    ctaButtonStyles()
-                                )}
+                                className={cn("min-h-8 px-3 py-1.5 text-xs shrink-0", ctaButtonStyles())}
                             >
                                 <span>{active.linkLabel || "Details"}</span>{" "}
                                 <span aria-hidden="true">&rarr;</span>
-                            </button>
+                            </Button>
                         )}
 
-                        <button
-                            type="button"
+                        <IconButton
                             onClick={handleDismiss}
-                            aria-label="Dismiss announcement"
-                            title="Dismiss announcement"
-                            className="absolute right-3 top-2.5 sm:static p-1.5 text-[color:var(--color-text-secondary)] transition-colors shrink-0 cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] hover:text-[color:var(--color-text-primary)]"
-                        >
-                            <X className="w-3.5 h-3.5" />
-                        </button>
+                            label="Dismiss announcement"
+                            icon={<X className="w-3.5 h-3.5" />}
+                            className="absolute right-2 top-1.5 sm:static shrink-0"
+                        />
                     </div>
                 </div>
             </div>

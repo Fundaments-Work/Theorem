@@ -162,10 +162,10 @@
     --layout-reader-toolbar-height: 2.75rem;
     --layout-reader-panel-width: 22rem;
     --layout-reader-panel-width-mobile: calc(100vw - 2.5rem);
-    --layout-reader-panel-max-height: calc(100vh - 6rem);
+    --layout-reader-panel-max-height: calc(100dvh - 6rem);
     --layout-reader-panel-max-width-mobile: 85vw;
-    --layout-reader-panel-mobile-height: 78vh;
-    --layout-reader-list-max-height: 60vh;
+    --layout-reader-panel-mobile-height: 78dvh;
+    --layout-reader-list-max-height: 60dvh;
     --layout-modal-max-height: min(90dvh, calc(100dvh - 2rem - var(--safe-area-top) - var(--safe-area-bottom)));
     --layout-modal-width-fluid: 92vw;
     --layout-modal-width-sm: 24rem;
@@ -183,9 +183,9 @@
     --layout-inline-title-max-width: 9.375rem;
     --layout-error-stack-max-height: 18.75rem;
     --layout-error-component-stack-max-height: 13.75rem;
-    --layout-floating-panel-max-height: min(82vh, 42.5rem);
+    --layout-floating-panel-max-height: min(82dvh, 42.5rem);
     --layout-floating-panel-top-offset: calc(var(--safe-area-top) + var(--layout-titlebar-height) + var(--spacing-xl));
-    --layout-floating-panel-max-height-desktop: calc(100vh - 6rem);
+    --layout-floating-panel-max-height-desktop: calc(100dvh - 6rem);
     --layout-floating-panel-width: min(var(--layout-reader-panel-width), calc(100vw - 2.5rem));
     --effect-backdrop-blur-sm: 1px;
 
@@ -244,7 +244,7 @@
     --app-accent-contrast: #293500;
     --app-success: #4ade80;
     --app-warning: #fbbf24;
-    --app-error: #ef5350;
+    --app-error: #f08a8a;
     --app-info: #8b8b8b;
     --app-focus-ring: color-mix(in srgb, #c6f135 58%, transparent);
     --app-overlay-subtle: color-mix(in srgb, #ffffff 8%, transparent);
@@ -467,8 +467,16 @@
     transition: background-color var(--transition-normal), border-color var(--transition-normal), color var(--transition-normal);
 }
 
-/* An icon button is a bare icon: no box, no fill. Hover and the pressed state
-   are the accent colour, never a background or a border. */
+@media (pointer: coarse) {
+    :root {
+        --ui-icon-button-size: var(--control-touch-min);
+        --control-height-md: var(--control-touch-min);
+    }
+
+    .ui-reader-slider {
+        padding: 18px 0;
+    }
+}
 .ui-icon-btn {
     display: inline-flex;
     width: var(--ui-icon-button-size);
@@ -490,7 +498,6 @@
 }
 
 .ui-chip-btn {
-    width: 100%;
     border: var(--border-width-interactive) solid var(--color-border);
     background: var(--color-surface);
     padding: var(--ui-chip-padding-y) var(--ui-chip-padding-x);
@@ -725,21 +732,6 @@
 .ui-section {
     border: var(--border-width-interactive) solid var(--color-border);
     background: var(--color-surface);
-}
-
-.ui-card {
-    border: var(--border-width-interactive) solid var(--color-border);
-    background: var(--color-surface);
-}
-
-.ui-error-toast {
-    background: var(--color-error);
-    color: var(--color-text-inverse);
-}
-
-.ui-success-toast {
-    background: var(--color-success);
-    color: var(--color-text-inverse);
 }
 
 

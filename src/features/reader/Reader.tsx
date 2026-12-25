@@ -2176,10 +2176,11 @@ const BookReaderPage = memo(function BookReaderPage() {
             {isBookReady && isPdfFormat && (
                 <>
                     <button
+                        type="button"
                         onClick={() => togglePanel('toc')}
                         className={cn(
                             "fixed z-[var(--z-sticky)]",
-                            immersionMode ? "bottom-20" : "bottom-6",
+                            immersionMode ? "bottom-[calc(5rem+var(--safe-area-bottom))]" : "bottom-[calc(1.5rem+var(--safe-area-bottom))]",
                             isMobileViewport ? "left-4" : "left-8",
                             "flex items-center justify-center w-11 h-11 transition-[transform,opacity] duration-150 ease-out",
                             "bg-[var(--color-surface)] text-[color:var(--color-text-primary)] border border-[var(--color-border)]",
@@ -2198,7 +2199,7 @@ const BookReaderPage = memo(function BookReaderPage() {
                         onHighlightColorChange={setPdfHighlightColor}
                         onPenColorChange={setPdfBrushColor}
                         className={cn(
-                            immersionMode ? "bottom-20" : "bottom-6",
+                            immersionMode ? "bottom-[calc(5rem+var(--safe-area-bottom))]" : "bottom-[calc(1.5rem+var(--safe-area-bottom))]",
                             "transition-[transform,opacity] duration-150 ease-out",
                             isMobileViewport ? "right-4" : "right-8",
                             (shouldShowReaderChrome || pdfAnnotationMode !== 'none') ? "translate-y-0 opacity-100" : "translate-y-20 opacity-0 pointer-events-none"

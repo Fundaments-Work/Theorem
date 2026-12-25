@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
-import { Modal, ModalHeader, ModalBody, ModalFooter } from "../../ui";
-import { Download, Share2, CheckCircle, AlertCircle, Loader2 } from "lucide-react";
+import { Modal, ModalHeader, ModalBody, ModalFooter, Button, Chip, Checkbox, Spinner } from "../../ui";
+import { Download, Share2, CheckCircle, AlertCircle } from "lucide-react";
 import { downloadImage, shareImageNative, buildImageFilename, shareOnX, buildShareText } from "../../core/lib/share";
 import { ShareCard, type CardFormat, type CardTheme, type BookInfo, type StatsData } from "./ShareCard";
 import type { Annotation } from "../../core/types";
@@ -129,18 +129,18 @@ export function ShareCardModal(props: ShareCardModalProps) {
     }, [kind, annotation, book, onClose]);
 
     return (
-        <Modal isOpen={true} onClose={onClose} size="xl" className="max-w-[52rem]">
+        <Modal isOpen={true} onClose={onClose} size="xl">
             <ModalHeader title={kind === "annotation" ? "Share Highlight" : "Share Reading Stats"} onClose={onClose} />
             <ModalBody className="flex flex-col md:flex-row gap-6 p-4 sm:p-6 items-stretch">
                 {/* Real-time Live Scaled Preview Container */}
                 <div
                     ref={containerRef}
-                    className="flex-1 flex items-center justify-center bg-[var(--color-surface-muted)] border border-[var(--color-border)] p-4 relative min-h-[320px] max-h-[50vh] md:max-h-[460px] overflow-hidden"
+                    className="flex-1 flex items-center justify-center bg-[var(--color-surface-muted)] border border-[var(--color-border)] p-4 relative min-h-[200px] sm:min-h-[320px] max-h-[45dvh] md:max-h-[460px] overflow-hidden"
                 >
                     {isGenerating && (
-                        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--color-surface)]/80 backdrop-blur-sm">
-                            <div className="flex items-center gap-2 font-sans text-sm text-[var(--color-text-primary)]">
-                                <Loader2 className="w-4 h-4 animate-spin text-[var(--color-accent)]" />
+                        <div className="absolute inset-0 z-[var(--z-popover)] flex items-center justify-center bg-[var(--color-overlay-medium)]">
+                            <div className="flex items-center gap-2 font-sans text-sm text-[color:var(--color-text-primary)] bg-[var(--color-surface)] border border-[var(--color-border)] px-3 py-2">
+                                <Spinner size="sm" />
                                 Exporting high-res image...
                             </div>
                         </div>
@@ -194,15 +194,14 @@ export function ShareCardModal(props: ShareCardModalProps) {
                         </h3>
                         <div className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
                             {([["square", "Square (1:1)"], ["story", "Story (9:16)"]] as const).map(([val, label]) => (
-                                <button
+                                <Chip
                                     key={val}
-                                    type="button"
-                                    aria-pressed={format === val}
+                                    active={format === val}
                                     onClick={() => setFormat(val)}
-                                    className={`ui-btn w-full justify-center md:justify-start text-xs ${format === val ? "ui-btn-primary" : ""}`}
+                                    className="w-full justify-center md:justify-start text-xs"
                                 >
                                     {label}
-                                </button>
+                                </Chip>
                             ))}
                         </div>
                     </div>
@@ -213,15 +212,14 @@ export function ShareCardModal(props: ShareCardModalProps) {
                         </h3>
                         <div className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
                             {([["match", "App Theme"], ["dark", "Dark"], ["tinted", "Tinted"], ["sepia", "Sepia"]] as const).map(([val, label]) => (
-                                <button
+                                <Chip
                                     key={val}
-                                    type="button"
-                                    aria-pressed={theme === val}
+                                    active={theme === val}
                                     onClick={() => setTheme(val)}
-                                    className={`ui-btn w-full justify-center md:justify-start text-xs ${theme === val ? "ui-btn-primary" : ""}`}
+                                    className="w-full justify-center md:justify-start text-xs"
                                 >
                                     {label}
-                                </button>
+                                </Chip>
                             ))}
                         </div>
                     </div>
@@ -231,44 +229,44 @@ export function ShareCardModal(props: ShareCardModalProps) {
                             <h3 className="text-[11px] text-[color:var(--color-text-secondary)] mb-2.5">
                                 Options
                             </h3>
-                            <label className="flex items-center gap-2 cursor-pointer text-xs font-sans text-[color:var(--color-text-primary)]">
-                                <input
-                                    type="checkbox"
-                                    checked={showNote}
-                                    onChange={(e) => setShowNote(e.target.checked)}
-                                    className="w-4 h-4"
-                                />
-                                Include my note
-                            </label>
+                            <Checkbox
+                                label="Include my note"
+                                checked={showNote}
+                                onChange={(e) => setShowNote(e.target.checked)}
+                            />
                         </div>
                     )}
                 </div>
             </ModalBody>
 
-            <ModalFooter>
+            <ModalFooter className="flex-wrap">
                 {toast && (
-                    <div className={`absolute bottom-full left-0 right-0 mb-2 flex items-center justify-center gap-1.5 text-xs py-2 bg-[var(--color-surface)] border border-[var(--color-border)] ${toast.type === "success" ? "text-[color:var(--color-success)]" : "text-[color:var(--color-error)]"}`}>
+                    <div
+                        role={toast.type === "error" ? "alert" : "status"}
+                        aria-live="polite"
+                        className={`absolute bottom-full left-0 right-0 mb-2 flex items-center justify-center gap-1.5 text-xs py-2 bg-[var(--color-surface)] border border-[var(--color-border)] ${toast.type === "success" ? "text-[color:var(--color-success)]" : "text-[color:var(--color-error)]"}`}
+                    >
                         {toast.type === "success" ? <CheckCircle className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5" />}
                         {toast.message}
                     </div>
                 )}
                 <div className="flex-1" />
                 {kind === "annotation" && (
-                    <button className="ui-btn-ghost shrink-0" onClick={handleShareOnX} disabled={isGenerating}>
+                    <Button variant="ghost" onClick={handleShareOnX} disabled={isGenerating}>
                         <Share2 className="w-4 h-4" />
                         Share on X
-                    </button>
+                    </Button>
                 )}
-                <button className="ui-btn-ghost shrink-0" onClick={onClose}>Cancel</button>
-                <button className="ui-btn-primary" onClick={handleDownload} disabled={isGenerating}>
+                <Button variant="ghost" onClick={onClose}>Cancel</Button>
+                <Button variant="primary" onClick={handleDownload} disabled={isGenerating}>
                     <Download className="w-4 h-4" />
                     Download
-                </button>
+                </Button>
                 {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
-                    <button className="ui-btn" onClick={handleNativeShare} disabled={isGenerating}>
+                    <Button onClick={handleNativeShare} disabled={isGenerating}>
                         <Share2 className="w-4 h-4" />
                         Share...
-                    </button>
+                    </Button>
                 )}
             </ModalFooter>
         </Modal>

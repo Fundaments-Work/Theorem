@@ -263,7 +263,7 @@ export function applyAppTheme(theme: "light" | "dark" | "system", accentColor: s
     if (isDark) {
         root.style.setProperty("--app-success", "#4ade80");
         root.style.setProperty("--app-warning", "#fbbf24");
-        root.style.setProperty("--app-error", "#ef5350");
+        root.style.setProperty("--app-error", "#f08a8a");
         root.style.setProperty("--app-info", "#8b8b8b");
         root.style.setProperty("--app-focus-ring", `color-mix(in srgb, ${variants.safe} 58%, transparent)`);
         root.style.setProperty("--app-overlay-subtle", `color-mix(in srgb, #ffffff 8%, transparent)`);

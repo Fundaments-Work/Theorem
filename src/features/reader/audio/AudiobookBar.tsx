@@ -616,7 +616,7 @@ export function AudiobookBar({
                         className="min-w-0 flex-1 text-left"
                         title={chapters.length > 0 ? "Jump to chapter" : undefined}
                     >
-                        <span className="block truncate text-[10px] sm:text-xs text-[color:var(--color-text-muted)]">
+                        <span className={cn("block text-[10px] sm:text-xs text-[color:var(--color-text-muted)]", !error && "truncate")}>
                             {error ? (
                                 <span role="alert" className="text-[color:var(--color-error)] whitespace-normal">{error}</span>
                             ) : buffering ? (
@@ -636,22 +636,24 @@ export function AudiobookBar({
                     <div className="flex items-center gap-1 ml-auto shrink-0">
                         <div className="relative">
                             <button
+                                type="button"
                                 onClick={() => setSettingsOpen(v => !v)}
                                 className={cn(
-                                    "flex items-center justify-center w-7 h-7 transition-colors active:scale-90",
+                                    "flex items-center justify-center w-10 h-10 sm:w-7 sm:h-7 transition-colors active:scale-90",
                                     settingsOpen || sleepDeadline !== null || sleepAtChapterEnd
                                         ? "ui-selected"
                                         : "bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)] hover:bg-[var(--color-overlay-subtle)]",
                                 )}
                                 title="Playback settings"
                                 aria-label="Audiobook settings"
+                                aria-expanded={settingsOpen}
                             >
                                 <SlidersHorizontal className="w-3 h-3" />
                             </button>
                             {settingsOpen && (
                                 <>
                                     <div className="fixed inset-0 z-[var(--z-reader-menu-backdrop)]" onClick={() => setSettingsOpen(false)} />
-                                    <div className="absolute bottom-9 right-0 z-[var(--z-reader-menu)] w-64 border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-[0_8px_32px_rgba(0,0,0,0.18)]">
+                                    <div className="absolute bottom-11 sm:bottom-9 right-0 z-[var(--z-reader-menu)] w-64 max-w-[calc(100vw-1.5rem)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
                                         <div className="text-[10px] text-[var(--color-text-muted)] mb-1.5">Speed</div>
                                         <div className="grid grid-cols-5 gap-1">
                                             {SPEEDS.map((s) => (

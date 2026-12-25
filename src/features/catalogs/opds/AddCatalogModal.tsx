@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
 import { OpdsError, OpdsService, describeOpdsError, normalizeCatalogUrl } from "../../../core/services/OpdsService";
 import type { OpdsCredentials, OpdsFeed } from "../../../core/types";
-import { Modal, ModalBody, ModalFooter, ModalHeader } from "../../../ui";
+import { Button, Modal, ModalBody, ModalFooter, ModalHeader, TextInput } from "../../../ui";
 
 type Check =
     | { status: "idle" }
@@ -10,9 +10,6 @@ type Check =
     | { status: "ok"; feed: OpdsFeed; url: string; checkedAuth: string }
     | { status: "auth"; message: string; failed: boolean }
     | { status: "error"; message: string; kind: OpdsError["kind"] | "other" };
-
-const field =
-    "h-9 w-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[color:var(--color-text-primary)] placeholder-[color:var(--color-text-muted)] focus:border-[var(--color-text-primary)] focus:outline-none";
 
 function describeFeed(feed: OpdsFeed): string {
     const dialect = feed.dialect === "opds2" ? "OPDS 2.0" : "OPDS 1.x";
@@ -117,8 +114,7 @@ export function AddCatalogModal({
 
                     <label className="block space-y-1">
                         <span className="text-xs text-[color:var(--color-text-secondary)]">Address</span>
-                        <input
-                            className={field}
+                        <TextInput
                             value={url}
                             onChange={(e) => setUrl(e.target.value)}
                             placeholder="192.168.1.10:8080/opds"
@@ -134,11 +130,11 @@ export function AddCatalogModal({
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <label className="block space-y-1">
                                 <span className="text-xs text-[color:var(--color-text-secondary)]">Username</span>
-                                <input className={field} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} />
+                                <TextInput value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} />
                             </label>
                             <label className="block space-y-1">
                                 <span className="text-xs text-[color:var(--color-text-secondary)]">Password</span>
-                                <input className={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+                                <TextInput type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
                             </label>
                         </div>
                     )}
@@ -154,7 +150,7 @@ export function AddCatalogModal({
                     <div aria-live="polite" className="min-h-5 text-xs">
                         {check.status === "checking" && (
                             <p className="flex items-center gap-2 text-[color:var(--color-text-muted)]">
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking…
+                                <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" /> Checking…
                             </p>
                         )}
                         {check.status === "ok" && !checked && (
@@ -186,26 +182,26 @@ export function AddCatalogModal({
                     {checked && (
                         <label className="block space-y-1">
                             <span className="text-xs text-[color:var(--color-text-secondary)]">Name</span>
-                            <input className={field} value={title} onChange={(e) => setTitle(e.target.value)} />
+                            <TextInput value={title} onChange={(e) => setTitle(e.target.value)} />
                         </label>
                     )}
                 </ModalBody>
                 <ModalFooter>
-                    <button type="button" onClick={onClose} className="border border-[var(--color-border)] px-4 py-2 text-xs text-[color:var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-muted)]">
+                    <Button variant="ghost" onClick={onClose}>
                         Cancel
-                    </button>
+                    </Button>
                     {canAddUnchecked && (
-                        <button type="button" onClick={addUnchecked} className="border border-[var(--color-border)] px-4 py-2 text-xs text-[color:var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-muted)]">
+                        <Button onClick={addUnchecked}>
                             Add anyway
-                        </button>
+                        </Button>
                     )}
-                    <button
+                    <Button
                         type="submit"
+                        variant="primary"
                         disabled={!url.trim() || check.status === "checking"}
-                        className="bg-[var(--color-text-primary)] px-4 py-2 text-xs text-[var(--color-background)] transition-opacity hover:opacity-90 disabled:opacity-50"
                     >
                         {checked ? "Add catalog" : "Check address"}
-                    </button>
+                    </Button>
                 </ModalFooter>
             </form>
         </Modal>

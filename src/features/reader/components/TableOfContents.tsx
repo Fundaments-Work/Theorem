@@ -2,6 +2,7 @@
 import { useState, useCallback, useMemo, useRef, useEffect, memo } from "react";
 import { ChevronDown, ChevronRight, X, List } from "lucide-react";
 import { cn } from "../../../core/lib/utils";
+import { useAndroidBackButton } from "../../../core/lib/env";
 import type { TocItem } from "../../../core/types";
 import { Backdrop } from "../../../ui";
 import { PdfPageGrid } from "./PdfPageGrid";
@@ -41,7 +42,8 @@ const TocItemComponent = memo(function TocItemComponent({ item, depth, onNavigat
 
     useEffect(() => {
         if (isActive && itemRef.current) {
-            itemRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+            itemRef.current.scrollIntoView({ behavior, block: "center" });
         }
     }, [isActive]);
 
@@ -175,28 +177,47 @@ export function TableOfContents({
         return countItems(tocItems);
     }, [tocItems]);
 
+    useAndroidBackButton(
+        useCallback(() => {
+            if (visible) {
+                onClose();
+                return true;
+            }
+            return false;
+        }, [visible, onClose])
+    );
+
+    useEffect(() => {
+        if (!visible) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.stopPropagation();
+                onClose();
+            }
+        };
+        document.addEventListener("keydown", onKeyDown);
+        return () => document.removeEventListener("keydown", onKeyDown);
+    }, [visible, onClose]);
+
     return (
         <>
-            <Backdrop visible={visible} onClick={onClose} className="z-[155]" />
+            <Backdrop visible={visible} onClick={onClose} className="z-[var(--z-backdrop)]" />
 
             <div
+                role="dialog"
+                aria-modal={visible || undefined}
+                aria-label="Table of contents"
                 className={cn(
-                    
-                    "fixed inset-x-0 bottom-0 z-[160]",
-                    "h-[70vh] max-h-[70vh]",
-                    "pb-[var(--safe-area-bottom)]",
-                    
+                    "fixed inset-x-0 bottom-0 z-[var(--z-reader-overlay)]",
+                    "h-[70dvh] max-h-[70dvh]",
+                    "pb-[var(--safe-area-bottom)] pl-[var(--safe-area-left)] pr-[var(--safe-area-right)]",
                     "sm:inset-y-0 sm:left-0 sm:right-auto sm:top-0 sm:bottom-0",
-                    "sm:h-screen sm:max-h-screen",
-                    "sm:w-[360px] sm:max-w-[min(360px,40vw)]",
-                    
+                    "sm:h-[100dvh] sm:max-h-[100dvh] sm:pt-[var(--safe-area-top)]",
+                    "sm:w-[360px] sm:max-w-[min(360px,75vw)]",
                     "flex flex-col overflow-hidden",
                     "bg-[var(--color-surface)]",
                     "border-r border-[var(--color-border)]",
-                    "shadow-black/10",
-                    
                     visible ? "flex" : "hidden",
-                    
                     className,
                 )}
             >

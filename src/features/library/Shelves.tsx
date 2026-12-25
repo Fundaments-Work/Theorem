@@ -188,6 +188,7 @@ const ShelfCard = memo(function ShelfCard({ shelf, books, actualBookCount, onCli
 
                     <div className="relative flex-shrink-0">
                         <button
+                            type="button"
                             onClick={(e) => {
                                 e.stopPropagation();
                                 const btnRect = e.currentTarget.getBoundingClientRect();
@@ -195,7 +196,7 @@ const ShelfCard = memo(function ShelfCard({ shelf, books, actualBookCount, onCli
                                 setMenuUpward(spaceBelow < 130);
                                 setShowMenu(!showMenu);
                             }}
-                            className="p-1.5 text-[color:var(--color-text-muted)] sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:text-[color:var(--color-accent)]"
+                            className="inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 items-center justify-center text-[color:var(--color-text-muted)] [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity hover:text-[color:var(--color-accent)]"
                             aria-label={`Actions for ${shelf.name}`}
                         >
                             <MoreVertical className="w-4 h-4" />
@@ -203,31 +204,36 @@ const ShelfCard = memo(function ShelfCard({ shelf, books, actualBookCount, onCli
                         {showMenu && (
                             <>
                                 <div
-                                    className="fixed inset-0 z-10"
+                                    className="fixed inset-0 z-[var(--z-backdrop)]"
                                     onClick={() => { setShowMenu(false); setMenuUpward(false); }}
                                 />
                                 <div
+                                    role="menu"
                                     className={cn(
-                                        "absolute right-0 w-36 border border-[var(--color-border)] bg-[var(--color-surface)] z-20 py-1",
+                                        "absolute right-0 w-36 border border-[var(--color-border)] bg-[var(--color-surface)] z-[var(--z-dropdown)] py-1",
                                         menuUpward ? "bottom-full mb-1" : "top-full mt-1",
                                     )}
                                 >
                                     <button
+                                        type="button"
+                                        role="menuitem"
                                         onClick={() => {
                                             onEdit();
                                             setShowMenu(false);
                                         }}
-                                        className="w-full flex items-center gap-2 px-3 py-2 text-sm text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]"
+                                        className="w-full min-h-10 sm:min-h-0 flex items-center gap-2 px-3 py-2 text-sm text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]"
                                     >
                                         <Edit3 className="w-4 h-4" />
                                         Edit
                                     </button>
                                     <button
+                                        type="button"
+                                        role="menuitem"
                                         onClick={() => {
                                             onDelete();
                                             setShowMenu(false);
                                         }}
-                                        className="w-full flex items-center gap-2 px-3 py-2 text-sm text-[color:var(--color-error)] hover:bg-[var(--color-surface-muted)]"
+                                        className="w-full min-h-10 sm:min-h-0 flex items-center gap-2 px-3 py-2 text-sm text-[color:var(--color-error)] hover:bg-[var(--color-surface-muted)]"
                                     >
                                         <Trash2 className="w-4 h-4" />
                                         Delete
@@ -716,6 +722,8 @@ function ShelfDetail({ shelf, onBack, onNavigate, onCreateChild }: ShelfDetailPr
                             data-action="toggle-select-mode"
                             onClick={handleToggleSelectMode}
                             disabled={shelfBooks.length === 0}
+                            tabIndex={isSelecting ? 0 : -1}
+                            aria-hidden={!isSelecting || undefined}
                              className={cn(
                                 TOOLBAR_ICON_BUTTON, "border-2",
                                 shelfBooks.length === 0 && "opacity-50 cursor-not-allowed",
@@ -750,74 +758,80 @@ function ShelfDetail({ shelf, onBack, onNavigate, onCreateChild }: ShelfDetailPr
                             </Button>
 
                             <div
-                                className={cn(
-                                    "absolute right-0 top-full mt-2 w-56 border border-[var(--color-border)] bg-[var(--color-surface)] py-1.5 z-30 transition-[opacity,transform] duration-150 origin-top-right",
-                                    showShelfMenu
-                                        ? "opacity-100 scale-100 pointer-events-auto"
-                                        : "opacity-0 scale-95 pointer-events-none"
-                                )}
+                                role="menu"
+                                hidden={!showShelfMenu}
+                                inert={!showShelfMenu}
+                                className="absolute right-0 top-full mt-2 w-56 border border-[var(--color-border)] bg-[var(--color-surface)] py-1.5 z-[var(--z-dropdown)]"
                             >
-                                <button
-                                    onClick={() => {
-                                        setShowShelfMenu(false);
-                                        updateCollection(shelf.id, { groupBySeries: !shelf.groupBySeries });
-                                    }}
-                                    disabled={shelfBooks.length === 0}
-                                    className="w-full flex items-center justify-between gap-3 px-3 py-2 text-xs text-left hover:bg-[var(--color-surface-hover,#0000000a)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-[color:var(--color-text-primary)] transition-colors"
-                                    title={shelf.groupBySeries ? "Ungroup Series" : "Group by Series"}
-                                >
-                                    <span className="flex items-center gap-2.5">
-                                        <ListOrdered className="w-4 h-4 text-[color:var(--color-text-secondary)] shrink-0" />
-                                        <span>Group by Series</span>
-                                    </span>
-                                    {shelf.groupBySeries && (
-                                        <Check className="w-3.5 h-3.5 text-[color:var(--color-accent)] shrink-0" />
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                            setShowShelfMenu(false);
+                                            updateCollection(shelf.id, { groupBySeries: !shelf.groupBySeries });
+                                        }}
+                                        disabled={shelfBooks.length === 0}
+                                        className="w-full min-h-10 sm:min-h-0 flex items-center justify-between gap-3 px-3 py-2 text-xs text-left hover:bg-[var(--color-surface-hover)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-[color:var(--color-text-primary)] transition-colors"
+                                        title={shelf.groupBySeries ? "Ungroup Series" : "Group by Series"}
+                                    >
+                                        <span className="flex items-center gap-2.5">
+                                            <ListOrdered className="w-4 h-4 text-[color:var(--color-text-secondary)] shrink-0" />
+                                            <span>Group by Series</span>
+                                        </span>
+                                        {shelf.groupBySeries && (
+                                            <Check className="w-3.5 h-3.5 text-[color:var(--color-accent)] shrink-0" />
+                                        )}
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                            setShowShelfMenu(false);
+                                            handleOpenSeriesModalForShelf();
+                                        }}
+                                        disabled={shelfBooks.length === 0}
+                                        className="w-full min-h-10 sm:min-h-0 flex items-center gap-2.5 px-3 py-2 text-xs text-left hover:bg-[var(--color-surface-hover)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-[color:var(--color-text-primary)] transition-colors"
+                                        title="Create / Manage Series from Shelf"
+                                    >
+                                        <BookOpen className="w-4 h-4 text-[color:var(--color-accent)] shrink-0" />
+                                        <span>Manage Series…</span>
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                            setShowShelfMenu(false);
+                                            handleToggleSelectMode();
+                                        }}
+                                        disabled={shelfBooks.length === 0}
+                                        className="w-full min-h-10 sm:min-h-0 flex items-center gap-2.5 px-3 py-2 text-xs text-left hover:bg-[var(--color-surface-hover)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-[color:var(--color-text-primary)] transition-colors"
+                                        title="Select Books"
+                                    >
+                                        <CheckCheck className="w-4 h-4 text-[color:var(--color-text-secondary)] shrink-0" />
+                                        <span>Select Books</span>
+                                    </button>
+
+                                    {!shelf.parentId && (
+                                        <>
+                                            <div className="my-1 border-t border-[var(--color-border-subtle)]" />
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                onClick={() => {
+                                                    setShowShelfMenu(false);
+                                                    onCreateChild();
+                                                }}
+                                                className="w-full min-h-10 sm:min-h-0 flex items-center gap-2.5 px-3 py-2 text-xs text-left hover:bg-[var(--color-surface-hover)] cursor-pointer text-[color:var(--color-text-primary)] transition-colors"
+                                                title="New sub-shelf"
+                                            >
+                                                <Plus className="w-4 h-4 text-[color:var(--color-text-secondary)] shrink-0" />
+                                                <span>New sub-shelf…</span>
+                                            </button>
+                                        </>
                                     )}
-                                </button>
-
-                                <button
-                                    onClick={() => {
-                                        setShowShelfMenu(false);
-                                        handleOpenSeriesModalForShelf();
-                                    }}
-                                    disabled={shelfBooks.length === 0}
-                                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-left hover:bg-[var(--color-surface-hover,#0000000a)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-[color:var(--color-text-primary)] transition-colors"
-                                    title="Create / Manage Series from Shelf"
-                                >
-                                    <BookOpen className="w-4 h-4 text-[color:var(--color-accent)] shrink-0" />
-                                    <span>Manage Series…</span>
-                                </button>
-
-                                <button
-                                    onClick={() => {
-                                        setShowShelfMenu(false);
-                                        handleToggleSelectMode();
-                                    }}
-                                    disabled={shelfBooks.length === 0}
-                                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-left hover:bg-[var(--color-surface-hover,#0000000a)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-[color:var(--color-text-primary)] transition-colors"
-                                    title="Select Books"
-                                >
-                                    <CheckCheck className="w-4 h-4 text-[color:var(--color-text-secondary)] shrink-0" />
-                                    <span>Select Books</span>
-                                </button>
-
-                                {!shelf.parentId && (
-                                    <>
-                                        <div className="my-1 border-t border-[var(--color-border-subtle)]" />
-                                        <button
-                                            onClick={() => {
-                                                setShowShelfMenu(false);
-                                                onCreateChild();
-                                            }}
-                                            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-left hover:bg-[var(--color-surface-hover,#0000000a)] cursor-pointer text-[color:var(--color-text-primary)] transition-colors"
-                                            title="New sub-shelf"
-                                        >
-                                            <Plus className="w-4 h-4 text-[color:var(--color-text-secondary)] shrink-0" />
-                                            <span>New sub-shelf…</span>
-                                        </button>
-                                    </>
-                                )}
-                            </div>
+                                </div>
                         </div>
                     </div>
                 </div>
@@ -828,7 +842,7 @@ function ShelfDetail({ shelf, onBack, onNavigate, onCreateChild }: ShelfDetailPr
             ) : (
                 <div className="flex min-h-0 flex-1 flex-col md:flex-row gap-6 md:gap-10 relative">
                     <div className="flex min-h-0 flex-1 flex-col w-full">
-                        <section ref={assignScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-solid pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-lg))] md:pb-0">
+                        <section ref={assignScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-solid pb-4 md:pb-0">
                 {shelfBooks.length === 0 ? (
                     <div className="text-center py-16 border-2 border-dashed border-[var(--color-border)]">
                         <p className="text-[color:var(--color-text-muted)] text-xs">No documents match criteria</p>
@@ -1308,7 +1322,7 @@ export function ShelvesPage() {
 
             <div className="flex min-h-0 flex-1 flex-col md:flex-row gap-6 md:gap-10 relative">
                 <div className="flex min-h-0 flex-1 flex-col w-full">
-                    <section className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-solid pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-lg))] md:pb-0 pt-4">
+                    <section className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-solid pb-4 md:pb-0 pt-4">
                         {generalCollections.length === 0 ? (
                             <EmptyShelves onCreate={handleCreateShelf} />
                         ) : filteredShelves.length === 0 ? (

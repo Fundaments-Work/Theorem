@@ -75,12 +75,26 @@ export function mergeBooks(
     tombstones: DeletionTombstone[] = [],
 ): Book[] {
     const deletedBookIds = tombstoneIdSet(tombstones, "book");
+    const deletedBookHashes = new Map<string, number>();
+    for (const t of tombstones) {
+        if (t.entityType !== "book" || !t.contentHash) continue;
+        const ts = toEpoch(t.deletedAt);
+        const prev = deletedBookHashes.get(t.contentHash) ?? 0;
+        if (ts >= prev) deletedBookHashes.set(t.contentHash, ts);
+    }
+    const isDeletedByHash = (book: Book): boolean => {
+        if (!book.contentHash) return false;
+        const deletedAt = deletedBookHashes.get(book.contentHash);
+        if (deletedAt === undefined) return false;
+        const addedAt = toEpoch(book.addedAt);
+        return addedAt === 0 || addedAt <= deletedAt;
+    };
     const byId = new Map<string, Book>();
     const byHash = new Map<string, Book>();
     const byBlobHash = new Map<string, Book>();
 
     for (const book of existing) {
-        if (deletedBookIds.has(book.id)) continue;
+        if (deletedBookIds.has(book.id) || isDeletedByHash(book)) continue;
         byId.set(book.id, book);
         if (book.contentHash) byHash.set(book.contentHash, book);
         if (book.blobHash) byBlobHash.set(book.blobHash, book);
@@ -88,7 +102,7 @@ export function mergeBooks(
 
     for (const inc of incoming) {
         
-        if (deletedBookIds.has(inc.id)) continue;
+        if (deletedBookIds.has(inc.id) || isDeletedByHash(inc)) continue;
 
         const match =
             (inc.contentHash ? byHash.get(inc.contentHash) : undefined) ??

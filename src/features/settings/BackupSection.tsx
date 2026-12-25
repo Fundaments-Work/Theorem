@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Download, History, Trash2, Upload } from "lucide-react";
 import { cn, formatFileSize } from "../../core/lib/utils";
+import { Button } from "../../ui/Button";
 import { ConfirmDialog, AlertDialog } from "../../ui/ConfirmDialog";
 import {
     createBackup,
@@ -164,16 +165,16 @@ export function BackupSection() {
                                 </p>
                             </div>
                         </div>
-                        <button
-                            type="button"
+                        <Button
+                            variant="primary"
                             onClick={handleCreate}
                             disabled={busy !== null}
-                            className="ui-btn-primary px-4 py-2 text-xs flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50"
+                            className="text-xs shrink-0"
                             aria-label="Create Backup File"
                         >
                             <Download className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>Create Backup File</span>
-                        </button>
+                        </Button>
                     </div>
 
                     {/* Dictionary option directly attached to Create Backup */}
@@ -220,21 +221,20 @@ export function BackupSection() {
                             </p>
                         </div>
                     </div>
-                    <button
-                        type="button"
+                    <Button
                         onClick={handlePickBackup}
                         disabled={busy !== null}
-                        className="ui-btn px-4 py-2 text-xs flex items-center justify-center gap-2 border shrink-0 cursor-pointer disabled:opacity-50 hover:bg-[var(--color-surface-muted)]"
+                        className="text-xs shrink-0"
                         aria-label="Restore from Backup"
                     >
                         <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Restore from Backup…</span>
-                    </button>
+                    </Button>
                 </div>
             </div>
 
             {status && (
-                <p role="status" aria-live="polite" className="min-h-[1em] px-2 font-sans text-xs text-[color:var(--color-accent)] animate-pulse">
+                <p role="status" aria-live="polite" className="min-h-[1em] px-2 font-sans text-xs text-[color:var(--color-accent)] motion-safe:animate-pulse">
                     {status}…
                 </p>
             )}
@@ -262,15 +262,15 @@ export function BackupSection() {
                                     </span>
                                 </span>
                                 <div className="ml-auto flex shrink-0 items-center gap-2">
-                                    <button
-                                        type="button"
+                                    <Button
+                                        variant="ghost"
                                         onClick={() => setPending({ kind: "snapshot", snapshot })}
                                         disabled={busy !== null}
-                                        className="ui-btn-ghost px-3 py-1 text-xs border border-[var(--color-border)] cursor-pointer"
+                                        className="min-h-8 px-3 py-1 text-xs border border-[var(--color-border)]"
                                         aria-label={`Restore the copy from ${formatSnapshotDate(snapshot)}`}
                                     >
                                         Restore
-                                    </button>
+                                    </Button>
                                     <button
                                         type="button"
                                         onClick={() => setPendingDelete(snapshot)}

@@ -174,7 +174,7 @@
     display: inline !important;
     background-color: color-mix(in srgb, var(--color-accent) 35%, transparent) !important;
     box-shadow: 0 0 0 1.5px var(--color-accent);
-    border-radius: 2px;
+    border-radius: 0;
     color: transparent !important;
     -webkit-text-fill-color: transparent !important;
     user-select: text;
@@ -211,7 +211,7 @@
     position: absolute;
     pointer-events: auto;
     cursor: pointer;
-    border-radius: 2px;
+    border-radius: 0;
     -webkit-user-drag: none;
     -webkit-tap-highlight-color: transparent;
 }

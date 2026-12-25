@@ -369,7 +369,7 @@ export function SpeedReader({ isOpen, text, onClose, onAutoNext }: SpeedReaderPr
                     </div>
                 </div>
 
-                <div className="flex items-center justify-center gap-2 sm:gap-4 text-[10px] sm:text-xs text-[color:var(--color-text-muted)] font-mono flex-wrap">
+                <div className="hidden [@media(hover:hover)]:flex items-center justify-center gap-2 sm:gap-4 text-[10px] sm:text-xs text-[color:var(--color-text-muted)] font-mono flex-wrap">
                     <span>Space (Play/Pause)</span>
                     <span>·</span>
                     <span>↑↓ (WPM)</span>

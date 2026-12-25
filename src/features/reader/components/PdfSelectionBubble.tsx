@@ -15,17 +15,17 @@ interface PdfSelectionBubbleProps {
  */
 export function PdfSelectionBubble({ selection, onDefine, onCopy }: PdfSelectionBubbleProps) {
     const { x, y, height } = selection.position;
-    const above = y > 140;
+    const above = y > 180;
     return (
         <div
             role="toolbar"
             aria-label="Selection actions"
             // Keep the selection: a mousedown here would collapse it.
             onPointerDown={(e) => e.preventDefault()}
-            className="fixed z-[170] grid grid-cols-2 gap-1.5 border-2 border-[var(--color-border)] bg-[var(--color-surface)] p-1.5"
+            className="fixed z-[var(--z-reader-floating)] grid grid-cols-2 gap-1.5 border-2 border-[var(--color-border)] bg-[var(--color-surface)] p-1.5"
             style={{
                 left: Math.min(Math.max(x, 110), window.innerWidth - 110),
-                top: above ? y - 8 : y + height + 8,
+                top: above ? Math.max(y - 8, 72) : y + height + 8,
                 transform: above ? "translate(-50%, -100%)" : "translateX(-50%)",
             }}
         >

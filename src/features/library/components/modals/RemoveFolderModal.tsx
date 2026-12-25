@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Modal, ModalBody, ModalFooter, ModalHeader } from "../../../../ui";
+import { Button, Checkbox, Modal, ModalBody, ModalFooter, ModalHeader } from "../../../../ui";
 
 export interface RemoveFolderTarget {
     root: string;
@@ -42,15 +42,13 @@ export function RemoveFolderModal({
                     Your original book files on your device will never be deleted.
                 </p>
                 {folderToRemove.count > 0 && (
-                    <label className="flex items-center gap-2 mt-4 text-xs text-[color:var(--color-text-primary)] cursor-pointer select-none">
-                        <input
-                            type="checkbox"
+                    <div className="mt-4">
+                        <Checkbox
+                            label={`Also remove ${folderToRemove.count} ${folderToRemove.count === 1 ? "book" : "books"} from Theorem library`}
                             checked={deleteBooks}
                             onChange={(e) => setDeleteBooks(e.target.checked)}
-                            className="border-[var(--color-border)] text-[color:var(--color-accent)]"
                         />
-                        <span>Also remove {folderToRemove.count} {folderToRemove.count === 1 ? "book" : "books"} from Theorem library</span>
-                    </label>
+                    </div>
                 )}
             </ModalBody>
             <ModalFooter>

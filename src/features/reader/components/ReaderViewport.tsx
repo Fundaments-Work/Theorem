@@ -591,9 +591,7 @@ export const ReaderViewport = memo(forwardRef<ReaderViewportHandle, ReaderViewpo
             lastTapRef.current = null;
         };
 
-        const listenerTargets = [container, container.parentElement].filter(
-            (target, index, list): target is HTMLElement => Boolean(target) && list.indexOf(target) === index,
-        );
+        const listenerTargets = [container];
 
         for (const target of listenerTargets) {
             target.addEventListener('touchstart', handleTouchStart, { passive: true });
@@ -661,7 +659,7 @@ export const ReaderViewport = memo(forwardRef<ReaderViewportHandle, ReaderViewpo
             {!isLoading && !error && settings.flow !== 'scroll' && (
                 <>
                     <button
-                        className="absolute inset-y-2 left-2 w-10 md:w-12 lg:w-16 z-20 opacity-0 hover:opacity-100 transition-opacity cursor-w-resize bg-transparent border-0 p-0"
+                        className="hidden md:block absolute inset-y-2 left-2 w-12 lg:w-16 z-[var(--z-sticky)] opacity-0 hover:opacity-100 transition-opacity cursor-w-resize bg-transparent border-0 p-0"
                         onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
@@ -672,7 +670,7 @@ export const ReaderViewport = memo(forwardRef<ReaderViewportHandle, ReaderViewpo
                         type="button"
                     />
                     <button
-                        className="absolute inset-y-2 right-2 w-10 md:w-12 lg:w-16 z-20 opacity-0 hover:opacity-100 transition-opacity cursor-e-resize bg-transparent border-0 p-0"
+                        className="hidden md:block absolute inset-y-2 right-2 w-12 lg:w-16 z-[var(--z-sticky)] opacity-0 hover:opacity-100 transition-opacity cursor-e-resize bg-transparent border-0 p-0"
                         onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();

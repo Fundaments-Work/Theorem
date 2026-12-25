@@ -13,6 +13,12 @@ export function SplashScreen({ isReady = false, onFinish, message = "Loading The
 
     useEffect(() => {
         if (isReady) {
+            const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            if (reduced) {
+                setVisible(false);
+                onFinish?.();
+                return;
+            }
             setFadeOut(true);
             const timer = setTimeout(() => {
                 setVisible(false);
@@ -27,7 +33,7 @@ export function SplashScreen({ isReady = false, onFinish, message = "Loading The
     return (
         <div
             className={cn(
-                "fixed inset-0 z-[calc(var(--z-tooltip)+100)] flex flex-col items-center justify-center bg-[var(--color-background)] text-[color:var(--color-text-primary)] select-none",
+                "fixed inset-0 z-[calc(var(--z-tooltip)+100)] flex flex-col items-center justify-center bg-[var(--color-background)] text-[color:var(--color-text-primary)] select-none pt-[var(--safe-area-top)] pb-[var(--safe-area-bottom)] pl-[var(--safe-area-left)] pr-[var(--safe-area-right)]",
                 "transition-opacity duration-300 ease-out",
                 fadeOut ? "opacity-0 pointer-events-none" : "opacity-100"
             )}

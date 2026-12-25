@@ -4,6 +4,7 @@ import { cn } from "../../core/lib/utils";
 import { sqliteDismissSyncConflicts, sqliteListSyncConflicts } from "../../core/lib/sqlite-storage";
 import { useLibraryStore } from "../../core/store";
 import type { SyncConflict } from "../../core/types";
+import { Button } from "../../ui";
 
 /** Names for the fields a conflict can be about; others are not shown. */
 const FIELD_LABELS: Record<string, string> = {
@@ -74,6 +75,9 @@ function restoreReplaced(conflict: SyncConflict): void {
     const lib = useLibraryStore.getState();
     if (conflict.entityType === "book") {
         lib.updateBook(conflict.entityId, values);
+        void import("../../core/lib/sync-orchestrator").then(({ scheduleMutationSync }) => {
+            scheduleMutationSync("edit");
+        });
     } else {
         lib.updateAnnotation(conflict.entityId, values);
     }
@@ -173,26 +177,26 @@ export function SyncConflictList({
                         </dl>
                         <div className="flex flex-col sm:flex-row gap-2">
                             {exists ? (
-                                <button className={buttonClass} onClick={() => onRestore(conflict)}>
+                                <Button className={buttonClass} onClick={() => onRestore(conflict)}>
                                     Use the replaced version
-                                </button>
+                                </Button>
                             ) : (
                                 <p className="text-xs text-[color:var(--color-text-muted)] self-center">
                                     This {conflict.entityType === "book" ? "book" : "highlight"} has since been deleted.
                                 </p>
                             )}
-                            <button className={buttonClass} onClick={() => onDismiss([conflict.id])}>
+                            <Button className={buttonClass} onClick={() => onDismiss([conflict.id])}>
                                 Keep the one in use
-                            </button>
+                            </Button>
                         </div>
                     </div>
                 );
             })}
             {conflicts.length > 1 && (
                 <div className="p-4">
-                    <button className={buttonClass} onClick={() => onDismiss([])}>
+                    <Button className={buttonClass} onClick={() => onDismiss([])}>
                         Keep all as they are
-                    </button>
+                    </Button>
                 </div>
             )}
         </div>

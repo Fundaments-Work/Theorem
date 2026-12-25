@@ -12,12 +12,12 @@ export const BottomNav = memo(function BottomNav() {
     const currentRoute = useUIStore((state) => state.currentRoute);
     const setRoute = useUIStore((state) => state.setRoute);
     return (
-        <nav aria-label="Primary navigation" className="ui-bottom-nav fixed bottom-0 left-0 right-0 z-[var(--z-nav)] pb-[var(--safe-area-bottom)] md:hidden">
-            <ul className="ui-bottom-nav-list px-2">
+        <nav aria-label="Primary navigation" className="ui-bottom-nav fixed bottom-0 left-0 right-0 z-[var(--z-nav)] pb-[var(--safe-area-bottom)] pl-[var(--safe-area-left)] pr-[var(--safe-area-right)] md:hidden">
+            <ul className="ui-bottom-nav-list px-1 sm:px-2">
                 {destinations.map((item) => {
                     const isActive = isNavItemActive(item, currentRoute);
                     return (
-                        <li key={item.id} className="flex-1">
+                        <li key={item.id} className="flex-1 min-w-0">
                             <button
                                 type="button"
                                 onClick={() => {
@@ -35,7 +35,7 @@ export const BottomNav = memo(function BottomNav() {
                                 <span className="ui-bottom-nav-pill">
                                     <item.Icon aria-hidden="true" className="h-[var(--icon-size-lg)] w-[var(--icon-size-lg)]" />
                                 </span>
-                                <span className="ui-bottom-nav-label">{item.label}</span>
+                                <span className="ui-bottom-nav-label max-w-full truncate px-1">{item.label}</span>
                             </button>
                         </li>
                     );

@@ -69,7 +69,56 @@ function asSqlitePersistKey(name: string): string {
 // localStorage are moved over on first read.
 const WEB_PERSIST_DB = 'theorem-persist';
 const WEB_PERSIST_STORE = 'kv';
+const WEB_PERSIST_CHANNEL = 'theorem-persist-sync';
+const TAB_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random()}`;
 let webStore: UseStore | null = null;
+let broadcastChannel: BroadcastChannel | null = null;
+const crossTabListeners = new Set<(key: string) => void>();
+
+export function onCrossTabPersistUpdate(listener: (key: string) => void): () => void {
+    crossTabListeners.add(listener);
+    ensureBroadcastChannel();
+    return () => {
+        crossTabListeners.delete(listener);
+    };
+}
+
+function ensureBroadcastChannel(): BroadcastChannel | null {
+    if (isTauri() || typeof BroadcastChannel === 'undefined') return null;
+    if (!broadcastChannel) {
+        broadcastChannel = new BroadcastChannel(WEB_PERSIST_CHANNEL);
+        broadcastChannel.onmessage = (event: MessageEvent<{ tabId?: string; key?: string }>) => {
+            const data = event.data;
+            if (!data || data.tabId === TAB_ID || typeof data.key !== 'string') return;
+            inMemoryPersistCache.delete(data.key);
+            for (const listener of [...crossTabListeners]) {
+                try {
+                    listener(data.key);
+                } catch {
+                    // Isolate broken subscriber.
+                }
+            }
+        };
+    }
+    return broadcastChannel;
+}
+
+function notifyCrossTabPersistWrite(key: string): void {
+    try {
+        ensureBroadcastChannel()?.postMessage({ tabId: TAB_ID, key });
+    } catch {
+        // Ignore closed/unsupported channel errors.
+    }
+}
+
+async function withWebPersistLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+        return navigator.locks.request(`theorem-persist:${key}`, task);
+    }
+    return task();
+}
 
 function hasIndexedDb(): boolean {
     return typeof indexedDB !== 'undefined' && indexedDB !== null;
@@ -210,10 +259,13 @@ async function flushPersistWrite(name: string): Promise<void> {
             return;
         }
         try {
-            await idbSet(name, pendingValue, webPersistStore());
+            await withWebPersistLock(name, async () => {
+                await idbSet(name, pendingValue, webPersistStore());
+            });
             markPersistWriteOk(name);
             removeLocalItem(name);
             removeLocalItem(asUnloadSnapshotKey(name));
+            notifyCrossTabPersistWrite(name);
         } catch (error) {
             // Keep a copy in localStorage if it fits; the user hears either way,
             // because a value that only fits there is one step from being lost.

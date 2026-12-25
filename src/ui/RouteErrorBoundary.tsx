@@ -1,6 +1,7 @@
 import { Component, type ReactNode } from "react";
 import { AlertCircle } from "lucide-react";
 import { reportCaughtError } from "../core/lib/debug";
+import { Button } from "./Button";
 
 interface Props {
     children: ReactNode;
@@ -79,12 +80,9 @@ export class RouteErrorBoundary extends Component<Props, State> {
                         <p className="mx-auto w-full max-w-[22rem] break-words text-sm text-[color:var(--color-text-secondary)] mb-6 leading-relaxed">
                             {this.state.error?.message ?? "An unexpected error occurred."}
                         </p>
-                        <button
-                            onClick={this.handleRetry}
-                            className="px-5 py-2.5 text-xs bg-[var(--color-surface)] text-[color:var(--color-text-primary)] border border-[var(--color-border)] hover:bg-[var(--color-surface-muted)] transition-colors"
-                        >
+                        <Button onClick={this.handleRetry}>
                             Try Again
-                        </button>
+                        </Button>
                     </div>
                 </div>
             );

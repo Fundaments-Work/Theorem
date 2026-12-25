@@ -319,7 +319,7 @@ export function ReviewCardStack({
                 {isFinished ? (
                     /* Completion Card in Native Theorem Swiss Style */
                     <div
-                        className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-8 sm:p-12 w-full min-h-[380px] flex flex-col items-center justify-center text-center"
+                        className="border border-[var(--color-border)] bg-[var(--color-surface)] p-8 sm:p-12 w-full min-h-[380px] flex flex-col items-center justify-center text-center"
                     >
                         <div className="w-12 h-12 bg-[var(--color-surface-muted)] border border-[var(--color-border)] flex items-center justify-center mb-4 text-[color:var(--color-accent)]">
                             <Check className="w-6 h-6 stroke-[2]" />
@@ -367,7 +367,7 @@ export function ReviewCardStack({
                         {/* Background Card 5 (Base Layer 4) */}
                         {fifthCard && (
                             <div
-                                className="absolute inset-0 rounded-2xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] pointer-events-none select-none overflow-hidden"
+                                className="absolute inset-0 border border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] pointer-events-none select-none overflow-hidden"
                                 style={{
                                     transformOrigin: "bottom center",
                                     transform: `translate3d(0, ${24 - 6 * dragProgress}px, 0) scale(${0.92 + 0.02 * dragProgress})`,
@@ -388,7 +388,7 @@ export function ReviewCardStack({
                         {/* Background Card 4 (Base Layer 3) */}
                         {fourthCard && (
                             <div
-                                className="absolute inset-0 rounded-2xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] pointer-events-none select-none overflow-hidden"
+                                className="absolute inset-0 border border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] pointer-events-none select-none overflow-hidden"
                                 style={{
                                     transformOrigin: "bottom center",
                                     transform: `translate3d(0, ${18 - 6 * dragProgress}px, 0) scale(${0.94 + 0.02 * dragProgress})`,
@@ -409,7 +409,7 @@ export function ReviewCardStack({
                         {/* Background Card 3 (Middle Layer 2) */}
                         {thirdCard && (
                             <div
-                                className="absolute inset-0 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] pointer-events-none select-none overflow-hidden"
+                                className="absolute inset-0 border border-[var(--color-border)] bg-[var(--color-surface)] pointer-events-none select-none overflow-hidden"
                                 style={{
                                     transformOrigin: "bottom center",
                                     transform: `translate3d(0, ${12 - 6 * dragProgress}px, 0) scale(${0.96 + 0.02 * dragProgress})`,
@@ -430,7 +430,7 @@ export function ReviewCardStack({
                         {/* Background Card 2 (Next Card Layer 1) */}
                         {nextCard && (
                             <div
-                                className="absolute inset-0 rounded-2xl border bg-[var(--color-surface)] pointer-events-none overflow-hidden flex flex-col justify-between p-6 sm:p-8 select-none"
+                                className="absolute inset-0 border bg-[var(--color-surface)] pointer-events-none overflow-hidden flex flex-col justify-between p-6 sm:p-8 select-none"
                                 style={{
                                     borderColor: nextColor.border,
                                     transformOrigin: "bottom center",
@@ -618,7 +618,8 @@ export function ReviewCardStack({
                                 className="relative z-1 pt-3 border-t flex items-center justify-center text-center shrink-0 select-none"
                                 style={{ borderColor: topColor.borderSubtle }}
                             >
-                                <span
+                                <button
+                                    type="button"
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         onClose?.();
@@ -628,7 +629,7 @@ export function ReviewCardStack({
                                     title="Open in Reader"
                                 >
                                     {topSource?.title ? `${topSource.title}${topSource.author ? ` · ${topSource.author}` : ""}` : "Unknown source"}
-                                </span>
+                                </button>
                             </div>
                         </div>
                     </>

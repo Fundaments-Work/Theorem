@@ -1546,6 +1546,10 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
             let isSwiping = false;
 
             const onTouchStart = (e: TouchEvent) => {
+                if (e.touches.length > 1) {
+                    isSwiping = false;
+                    return;
+                }
                 if (e.touches.length === 1 && (presentationModeRef.current === 'paged' || presentationModeRef.current === 'two-page')) {
                     touchStartX = e.touches[0].clientX;
                     touchStartY = e.touches[0].clientY;
@@ -1556,6 +1560,9 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
             const onTouchEnd = (e: TouchEvent) => {
                 if (!isSwiping || (presentationModeRef.current !== 'paged' && presentationModeRef.current !== 'two-page') || e.changedTouches.length === 0) return;
                 isSwiping = false;
+                if (e.touches.length > 0) return;
+                const activeSel = window.getSelection();
+                if (activeSel && !activeSel.isCollapsed && activeSel.toString().trim().length > 0) return;
                 const deltaX = e.changedTouches[0].clientX - touchStartX;
                 const deltaY = e.changedTouches[0].clientY - touchStartY;
                 if (Math.abs(deltaX) > 48 && Math.abs(deltaX) > Math.abs(deltaY) * 1.5) {
@@ -1571,21 +1578,22 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
                         if (deltaX > 0 && !atLeftEdge) return;
                     }
 
+                    const scrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
                     if (deltaX < 0) {
                         if (presentationModeRef.current === 'two-page') {
                             const currentSpreadStart = currentPageRef.current % 2 === 1 ? currentPageRef.current : currentPageRef.current - 1;
                             const next = currentSpreadStart + 2;
-                            if (next <= totalPagesRef.current) navigateToPage(next, "smooth");
+                            if (next <= totalPagesRef.current) navigateToPage(next, scrollBehavior);
                         } else if (currentPageRef.current < totalPagesRef.current) {
-                            navigateToPage(currentPageRef.current + 1, "smooth");
+                            navigateToPage(currentPageRef.current + 1, scrollBehavior);
                         }
                     } else if (deltaX > 0) {
                         if (presentationModeRef.current === 'two-page') {
                             const currentSpreadStart = currentPageRef.current % 2 === 1 ? currentPageRef.current : currentPageRef.current - 1;
                             const prev = Math.max(1, currentSpreadStart - 2);
-                            if (prev >= 1) navigateToPage(prev, "smooth");
+                            if (prev >= 1) navigateToPage(prev, scrollBehavior);
                         } else if (currentPageRef.current > 1) {
-                            navigateToPage(currentPageRef.current - 1, "smooth");
+                            navigateToPage(currentPageRef.current - 1, scrollBehavior);
                         }
                     }
                 }
@@ -2278,23 +2286,25 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
                     <div
                         data-no-viewport-tap
                         className={cn(
-                            "absolute bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] px-2.5 py-1.5 bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[color:var(--color-text-primary)] flex items-center gap-1.5 transition-[transform,opacity] duration-150 ease-out select-none",
+                            "absolute bottom-[calc(1.5rem+var(--safe-area-bottom))] left-1/2 -translate-x-1/2 z-[var(--z-sticky)] max-w-[calc(100vw-8.5rem)] sm:max-w-[calc(100vw-1.5rem)] px-2 sm:px-2.5 py-1 bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[color:var(--color-text-primary)] flex items-center gap-1 sm:gap-1.5 transition-[transform,opacity] duration-150 ease-out select-none",
                             showControls ? "opacity-100 translate-y-0" : "opacity-0 translate-y-8 pointer-events-none"
                         )}
                     >
                         <button
+                            type="button"
                             onClick={(e) => {
                                 e.stopPropagation();
+                                const scrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
                                 if (presentationModeRef.current === 'two-page') {
                                     const currentSpreadStart = currentPage % 2 === 1 ? currentPage : currentPage - 1;
                                     const prev = Math.max(1, currentSpreadStart - 2);
-                                    if (prev >= 1) navigateToPage(prev, "smooth");
+                                    if (prev >= 1) navigateToPage(prev, scrollBehavior);
                                 } else if (currentPage > 1) {
-                                    navigateToPage(currentPage - 1, "smooth");
+                                    navigateToPage(currentPage - 1, scrollBehavior);
                                 }
                             }}
                             disabled={currentPage <= 1}
-                            className="shrink-0 p-1 text-[color:var(--color-text-primary)] disabled:opacity-30 disabled:pointer-events-none transition-colors hover:text-[color:var(--color-accent)]"
+                            className="shrink-0 inline-flex min-h-9 min-w-9 sm:min-h-7 sm:min-w-7 items-center justify-center text-[color:var(--color-text-primary)] disabled:opacity-30 disabled:pointer-events-none transition-colors hover:text-[color:var(--color-accent)]"
                             title="Previous page"
                             aria-label="Previous page"
                         >
@@ -2314,25 +2324,28 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
                         <span className="shrink-0 text-[color:var(--color-text-muted)]">/</span>
                         <span className="shrink-0 tabular-nums px-0.5">{totalPages}</span>
                         <button
+                            type="button"
                             onClick={(e) => {
                                 e.stopPropagation();
+                                const scrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
                                 if (presentationModeRef.current === 'two-page') {
                                     const currentSpreadStart = currentPage % 2 === 1 ? currentPage : currentPage - 1;
                                     const next = currentSpreadStart + 2;
-                                    if (next <= totalPages) navigateToPage(next, "smooth");
+                                    if (next <= totalPages) navigateToPage(next, scrollBehavior);
                                 } else if (currentPage < totalPages) {
-                                    navigateToPage(currentPage + 1, "smooth");
+                                    navigateToPage(currentPage + 1, scrollBehavior);
                                 }
                             }}
                             disabled={currentPage >= totalPages}
-                            className="shrink-0 p-1 text-[color:var(--color-text-primary)] disabled:opacity-30 disabled:pointer-events-none transition-colors hover:text-[color:var(--color-accent)]"
+                            className="shrink-0 inline-flex min-h-9 min-w-9 sm:min-h-7 sm:min-w-7 items-center justify-center text-[color:var(--color-text-primary)] disabled:opacity-30 disabled:pointer-events-none transition-colors hover:text-[color:var(--color-accent)]"
                             title="Next page"
                             aria-label="Next page"
                         >
                             <ChevronRight className="w-4 h-4" />
                         </button>
-                        <span className="mx-0.5 w-px h-3.5 shrink-0 bg-[var(--color-border)]" />
-                        <div className="shrink-0">
+                        <span className="hidden min-[430px]:inline-flex items-center gap-1.5 shrink-0">
+                            <span className="mx-0.5 w-px h-3.5 shrink-0 bg-[var(--color-border)]" />
+                            <div className="shrink-0">
                         <Dropdown
                             options={[
                                 { value: 'fitW', label: 'Fit Width' },
@@ -2359,6 +2372,7 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
                             className="min-w-[4.25rem]"
                         />
                         </div>
+                        </span>
                     </div>
                 )}
             </div>

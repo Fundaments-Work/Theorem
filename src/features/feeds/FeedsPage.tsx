@@ -15,7 +15,7 @@ import {
 import { AddFeedModal } from "./AddFeedModal";
 import { SwipeableArticleItem } from "./components/SwipeableArticleItem";
 import { toast } from "sonner";
-import { Button, ContextMenu, IconButton } from "../../ui";
+import { Button, ConfirmDialog, ContextMenu, IconButton } from "../../ui";
 import type { ContextMenuItem } from "../../ui";
 import {
     evaluateRssIntelligence,
@@ -111,7 +111,7 @@ export function FeedListItem({
             className={cn(
                 "group relative flex items-center gap-2.5 px-3 py-2 transition-colors",
                 isSelected
-                    ? "md:bg-[var(--color-accent)]/10 md:text-[color:var(--color-accent)] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]"
+                    ? "bg-[var(--color-accent)]/10 text-[color:var(--color-accent)] hover:bg-[var(--color-surface-muted)]"
                     : "hover:bg-[var(--color-surface-muted)] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)]",
                 "active:bg-[var(--color-surface-muted)]"
             )}
@@ -133,7 +133,7 @@ export function FeedListItem({
                 <div className={cn(
                     "w-6 h-6 flex items-center justify-center flex-shrink-0 overlay",
                     isSelected
-                        ? "md:text-[color:var(--color-accent)] text-[color:var(--color-text-muted)]"
+                        ? "text-[color:var(--color-accent)]"
                         : "text-[color:var(--color-text-muted)]",
                 )}>
                     {feed.iconUrl && isSafeImageUrl(feed.iconUrl) ? (
@@ -173,16 +173,15 @@ export function FeedListItem({
                     onClick={onRefresh}
                     disabled={isRefreshing}
                     className={cn(
-                        "h-7 w-7 min-h-0 min-w-0 p-1.5 transition-colors flex-shrink-0",
+                        "flex-shrink-0",
                         // Hidden actions take no room, so the feed name is not cut short.
                         showTouchActions || isRefreshing
                             ? "flex"
                             : "hidden group-hover:flex group-focus-within:flex",
-                        "text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] hover:bg-[var(--color-surface-muted)]"
                     )}
                     title={`Refresh ${deduplicateFeedTitle(feed.title)}`}
                     label={`Refresh ${deduplicateFeedTitle(feed.title)}`}
-                    icon={<RefreshCw className={cn("w-3.5 h-3.5", isRefreshing && "animate-spin")} />}
+                    icon={<RefreshCw className={cn("w-3.5 h-3.5", isRefreshing && "motion-safe:animate-spin")} />}
                 />
             )}
 
@@ -192,11 +191,10 @@ export function FeedListItem({
                     onDelete();
                 }}
                 className={cn(
-                    "h-7 w-7 min-h-0 min-w-0 p-1.5 transition-colors flex-shrink-0",
+                    "flex-shrink-0 hover:text-[color:var(--color-error)]",
                     showTouchActions
                         ? "flex"
                         : "hidden group-hover:flex group-focus-within:flex",
-                    "text-[color:var(--color-text-muted)] hover:text-[color:var(--color-error)] hover:bg-[var(--color-error)]/10"
                 )}
                 title="Remove feed"
                 label={`Remove ${deduplicateFeedTitle(feed.title)}`}
@@ -297,20 +295,24 @@ function ArticleCard({
     ];
 
     return (
-        <ContextMenu items={contextMenuItems}>
-            <div
-                onClick={onRead}
+        <ContextMenu items={contextMenuItems} drilldown={typeof window !== "undefined" && window.innerWidth < 768}>
+            <article
                 className={cn(
-                    "group p-4 sm:p-5 border transition-colors duration-200 cursor-pointer",
+                    "group p-4 sm:p-5 border transition-colors duration-200",
                     article.isRead
                         ? "border-transparent bg-[var(--color-surface-muted)]/30 opacity-70 hover:opacity-100"
                         : "border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)]/30",
-                    "active:scale-[0.99]"
+                    "motion-safe:active:scale-[0.99]"
                 )}
             >
                 <div className="flex gap-4 sm:gap-5">
                     
                     <div className="flex-1 min-w-0">
+                        <button
+                            type="button"
+                            onClick={onRead}
+                            className="block w-full text-left cursor-pointer"
+                        >
                         
                         <div className="flex items-center gap-2 mb-2 flex-wrap">
                             {feedTitle && (
@@ -376,6 +378,7 @@ function ArticleCard({
                                 />
                             </div>
                         )}
+                        </button>
 
                         <div className="flex items-center gap-3.5 mt-3">
                             {article.url && (
@@ -420,7 +423,7 @@ function ArticleCard({
                                         onToggleFavorite(article.id);
                                     }}
                                     className={cn(
-                                        "h-6 w-6 min-h-0 min-w-0 p-1 text-xs transition-colors cursor-pointer",
+                                        "text-xs transition-colors cursor-pointer",
                                         article.isFavorite
                                             ? "text-[color:var(--color-accent)]"
                                             : "text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
@@ -484,7 +487,7 @@ function ArticleCard({
                         </div>
                     )}
                 </div>
-            </div>
+            </article>
         </ContextMenu>
     );
 }
@@ -821,13 +824,21 @@ export function FeedsPage() {
         }
     }, [selectedFeedId, handleRefreshFeed, refreshAll]);
 
+    const [deleteFeedId, setDeleteFeedId] = useState<string | null>(null);
+
     const handleDeleteFeed = useCallback((feedId: string) => {
-        if (selectedFeedId === feedId) {
+        setDeleteFeedId(feedId);
+    }, []);
+
+    const handleConfirmDeleteFeed = useCallback(() => {
+        if (!deleteFeedId) return;
+        if (selectedFeedId === deleteFeedId) {
             setSelectedFeedId(null);
             setShowMobileList(true); 
         }
-        removeFeed(feedId);
-    }, [removeFeed, selectedFeedId]);
+        removeFeed(deleteFeedId);
+        setDeleteFeedId(null);
+    }, [deleteFeedId, removeFeed, selectedFeedId]);
 
     const handleBackToFeeds = () => {
         setShowMobileList(true);
@@ -842,7 +853,7 @@ export function FeedsPage() {
     return (
         <>
         {showEmptyFeeds ? (
-            <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-xl))] sm:px-6 md:pb-0 lg:px-8 lg:py-8 animate-fade-in">
+            <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 sm:px-6 md:pb-0 lg:px-8 lg:py-8 animate-fade-in">
                 <EmptyFeeds onAddFeed={() => setIsAddModalOpen(true)} />
             </div>
         ) : (
@@ -857,7 +868,7 @@ export function FeedsPage() {
                 "md:flex md:w-64"
             )}>
                 
-                <div ref={feedListScrollRef} className="flex-1 overflow-y-auto scrollbar-solid [content-visibility:auto] overscroll-contain pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-lg))] md:pb-0">
+                <div ref={feedListScrollRef} className="flex-1 overflow-y-auto scrollbar-solid [content-visibility:auto] overscroll-contain pb-4 md:pb-0">
                     <div className="p-2 pt-4">
                         <div
                             className="relative w-full"
@@ -887,17 +898,18 @@ export function FeedsPage() {
                                             </div>
                                         ) : row.kind === "all" ? (
                                             <button
+                                                type="button"
                                                 onClick={() => handleSelectFeed(null)}
                                                 className={cn(
                                                     "w-full flex items-center justify-between px-3 py-2 cursor-pointer transition-colors text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]",
-                                                    selectedFeedId === null && "md:bg-[var(--color-accent)]/10 md:text-[color:var(--color-accent)]",
+                                                    selectedFeedId === null && "bg-[var(--color-accent)]/10 text-[color:var(--color-accent)]",
                                                 )}
                                             >
                                                 <div className="flex items-center gap-3">
                                                     <div className={cn(
                                                         "w-5 h-5 flex items-center justify-center transition-colors",
                                                         selectedFeedId === null
-                                                            ? "md:text-[color:var(--color-accent)] text-[color:var(--color-text-muted)]"
+                                                            ? "text-[color:var(--color-accent)]"
                                                             : "text-[color:var(--color-text-muted)]",
                                                     )}>
                                                         <LayoutTemplate className="w-4 h-4" />
@@ -908,15 +920,16 @@ export function FeedsPage() {
                                             </button>
                                         ) : row.kind === "unread" ? (
                                             <button
+                                                type="button"
                                                 onClick={() => handleSelectFeed("__unread__")}
                                                 className={cn(
                                                     "w-full flex items-center justify-between px-3 py-2 cursor-pointer transition-colors text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]",
-                                                    selectedFeedId === "__unread__" && "md:bg-[var(--color-accent)]/10 md:text-[color:var(--color-accent)]",
+                                                    selectedFeedId === "__unread__" && "bg-[var(--color-accent)]/10 text-[color:var(--color-accent)]",
                                                 )}
                                             >
                                                 <div className="flex items-center gap-3">
                                                     <div className="w-5 h-5 flex items-center justify-center">
-                                                        <EyeOff className={cn("w-4 h-4 text-[color:var(--color-text-muted)]", selectedFeedId === "__unread__" && "md:text-[color:var(--color-accent)]")} />
+                                                        <EyeOff className={cn("w-4 h-4 text-[color:var(--color-text-muted)]", selectedFeedId === "__unread__" && "text-[color:var(--color-accent)]")} />
                                                     </div>
                                                     <span className="text-sm">Unread</span>
                                                 </div>
@@ -928,15 +941,16 @@ export function FeedsPage() {
                                             </button>
                                         ) : row.kind === "favorites" ? (
                                             <button
+                                                type="button"
                                                 onClick={() => handleSelectFeed("__favorites__")}
                                                 className={cn(
                                                     "w-full flex items-center justify-between px-3 py-2 cursor-pointer transition-colors text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]",
-                                                    selectedFeedId === "__favorites__" && "md:bg-[var(--color-accent)]/10 md:text-[color:var(--color-accent)]",
+                                                    selectedFeedId === "__favorites__" && "bg-[var(--color-accent)]/10 text-[color:var(--color-accent)]",
                                                 )}
                                             >
                                                 <div className="flex items-center gap-3">
                                                     <div className="w-5 h-5 flex items-center justify-center">
-                                                        <Heart className={cn("w-4 h-4 text-[color:var(--color-text-muted)]", selectedFeedId === "__favorites__" && "md:text-[color:var(--color-accent)] md:fill-current")} />
+                                                        <Heart className={cn("w-4 h-4 text-[color:var(--color-text-muted)]", selectedFeedId === "__favorites__" && "text-[color:var(--color-accent)] fill-current")} />
                                                     </div>
                                                     <span className="text-sm">Favorites</span>
                                                 </div>
@@ -948,15 +962,16 @@ export function FeedsPage() {
                                             </button>
                                         ) : row.kind === "saved" ? (
                                             <button
+                                                type="button"
                                                 onClick={() => handleSelectFeed("__saved__")}
                                                 className={cn(
                                                     "w-full flex items-center justify-between px-3 py-2 cursor-pointer transition-colors text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]",
-                                                    selectedFeedId === "__saved__" && "md:bg-[var(--color-accent)]/10 md:text-[color:var(--color-accent)]",
+                                                    selectedFeedId === "__saved__" && "bg-[var(--color-accent)]/10 text-[color:var(--color-accent)]",
                                                 )}
                                             >
                                                 <div className="flex items-center gap-3">
                                                     <div className="w-5 h-5 flex items-center justify-center">
-                                                        <Bookmark className={cn("w-4 h-4 text-[color:var(--color-text-muted)]", selectedFeedId === "__saved__" && "md:fill-current md:text-[color:var(--color-accent)]")} />
+                                                        <Bookmark className={cn("w-4 h-4 text-[color:var(--color-text-muted)]", selectedFeedId === "__saved__" && "fill-current text-[color:var(--color-accent)]")} />
                                                     </div>
                                                     <span className="text-sm">Saved Offline</span>
                                                 </div>
@@ -1095,7 +1110,7 @@ export function FeedsPage() {
                     </div>
                 </header>
 
-                <div ref={articleListScrollRef} className="flex-1 overflow-y-auto scrollbar-solid [content-visibility:auto] overscroll-contain pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-lg))] md:pb-0">
+                <div ref={articleListScrollRef} className="flex-1 overflow-y-auto scrollbar-solid [content-visibility:auto] overscroll-contain pb-4 md:pb-0">
                     {isLoading && feeds.length === 0 ? (
                         <div className="flex items-center justify-center h-full">
                             <Loader2 className="w-6 h-6 motion-safe:animate-spin text-[color:var(--color-text-muted)]" />
@@ -1180,7 +1195,7 @@ export function FeedsPage() {
             </div>
 
             {/* Error Toast */}
-            {error && (
+            {error && !isAddModalOpen && (
                 <div
                     role="alert"
                     className="fixed bottom-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-md))] md:bottom-6 left-1/2 -translate-x-1/2 z-[var(--z-popover)] flex items-center gap-2 px-4 py-3 bg-[var(--color-error)] text-[color:var(--color-text-inverse)] text-sm animate-fade-in-up"
@@ -1190,7 +1205,7 @@ export function FeedsPage() {
                     <IconButton
                         onClick={() => setError(undefined)}
                         label="Dismiss error"
-                        className="ml-2 h-6 w-6 min-h-0 min-w-0 p-0.5 text-[color:var(--color-text-inverse)] hover:text-[color:var(--color-accent)]"
+                        className="ml-2 text-[color:var(--color-text-inverse)] hover:text-[color:var(--color-accent)]"
                         icon={<>✕</>}
                     />
                 </div>
@@ -1204,6 +1219,17 @@ export function FeedsPage() {
                 onSubmit={handleAddFeed}
                 isLoading={isLoading}
                 error={error}
+            />
+
+            <ConfirmDialog
+                isOpen={!!deleteFeedId}
+                title="Remove Feed"
+                message="Are you sure you want to remove this feed and its unread articles?"
+                confirmLabel="Remove"
+                cancelLabel="Cancel"
+                variant="danger"
+                onConfirm={handleConfirmDeleteFeed}
+                onCancel={() => setDeleteFeedId(null)}
             />
         </>
     );

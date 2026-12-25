@@ -1,15 +1,18 @@
 import { CheckCircle2, Flag, RefreshCw, Shield, Zap } from "lucide-react";
 import { IconButton } from "../../ui/IconButton";
+import { Spinner } from "../../ui/loading/Spinner";
 import { useReadingRhythmProgress } from "./hooks/useReadingRhythmProgress";
 
 /** A read-only level journey; configuration belongs in Settings. */
 export function ReadingRhythm() {
     const { progress, error, retry } = useReadingRhythmProgress();
-    if (error) return <section aria-label="Reading journey" className="mb-6 flex items-center gap-2 text-[color:var(--color-text-muted)]">
-        <span role="alert" className="sr-only">Reading progress could not load.</span>
+    if (error) return <section aria-label="Reading journey" className="mb-6 flex items-center gap-2 border border-[var(--color-border)] px-4 py-3 text-xs text-[color:var(--color-error)]">
+        <span role="alert" className="flex-1">Reading progress could not load.</span>
         <IconButton label="Retry reading progress" icon={<RefreshCw aria-hidden="true" className="h-4 w-4" />} onClick={retry} />
     </section>;
-    if (!progress) return <div role="status" aria-label="Loading reading journey" className="mb-6 h-20" />;
+    if (!progress) return <div role="status" aria-label="Loading reading journey" className="mb-6 flex h-20 items-center justify-center border border-[var(--color-border)]">
+        <Spinner size="sm" />
+    </div>;
     const earned = progress.xp % 100;
     const goalMet = progress.targetDays > 0 && progress.qualifyingDays >= progress.targetDays;
     return <section aria-label="Reading journey" className="mb-6 flex items-center gap-4 border border-[var(--color-border)] px-4 py-3">

@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { isTauriMobile } from "../../core/lib/env";
 import { openExternalUrl } from "../../core/lib/open-external-url";
-import { ConfirmDialog } from "../../ui";
+import { Button, ConfirmDialog, Select } from "../../ui";
 
 interface TtsAssetStatus {
     name: string;
@@ -289,36 +289,38 @@ function AndroidEnginePicker() {
                     engines.find((e) => e.name === currentEngine)?.label || currentEngine || "System default"
                 }
             >
-                <select
+                <Select
                     aria-label="Voice engine"
                     value={currentEngine}
                     disabled={busy || engines.length === 0}
-                    onChange={(e) => void selectEngine(e.target.value)}
-                    className="ui-input text-[11px] max-w-[220px]"
-                >
-                    {engines.length === 0 && <option value="">No engines found</option>}
-                    {engines.map((engine) => (
-                        <option key={engine.name} value={engine.name}>
-                            {engine.label}{engine.isDefault ? " (default)" : ""}
-                        </option>
-                    ))}
-                </select>
+                    onChange={(value) => void selectEngine(value)}
+                    className="text-[11px] max-w-[220px]"
+                    options={
+                        engines.length === 0
+                            ? [{ value: "", label: "No engines found" }]
+                            : engines.map((engine) => ({
+                                value: engine.name,
+                                label: `${engine.label}${engine.isDefault ? " (default)" : ""}`,
+                            }))
+                    }
+                />
             </SettingRow>
 
             <SettingRow
                 label="Theorem Neural Voice"
                 description="Recommended: install our free companion engine app for fast, natural offline narration."
             >
-                <button
+                <Button
+                    variant="primary"
                     onClick={() => {
                         void openExternalUrl(COMPANION_APP_URL);
                     }}
-                    className="ui-btn-primary inline-flex items-center gap-1.5 text-[11px] whitespace-nowrap"
+                    className="text-[11px] whitespace-nowrap"
                 >
                     <Headphones className="w-3.5 h-3.5" />
                     Get the app
                     <ExternalLink className="w-3 h-3" />
-                </button>
+                </Button>
             </SettingRow>
 
             {busy && (

@@ -65,18 +65,16 @@ export function PDFLensPreview({
             onPointerLeave={onPointerLeave}
             title={`Page ${pageNumber} — click to go there`}
             aria-label={`Go to page ${pageNumber}: ${text}`}
-            className="fixed z-[150] block overflow-hidden bg-white p-0 text-left cursor-pointer border-0"
+            className="fixed z-[var(--z-reader-sheet)] block overflow-hidden border border-[var(--color-border)] bg-[var(--color-surface)] p-0 text-left cursor-pointer"
             style={{
                 ...style,
-                maxHeight: mobile ? "45vh" : 360,
-                // Lift off the page without a frame: soft shadow + hairline ring.
-                boxShadow: "0 0 0 1px rgba(0,0,0,0.06), 0 10px 32px rgba(0,0,0,0.22), 0 2px 6px rgba(0,0,0,0.12)",
+                maxHeight: mobile ? "45dvh" : 360,
             }}
         >
             {imageUrl ? (
                 <img src={imageUrl} alt="" draggable={false} className="block w-full h-auto select-none" />
             ) : (
-                <p className="m-0 p-3 text-xs leading-relaxed text-black whitespace-pre-line">{text}</p>
+                <p className="m-0 p-3 text-xs leading-relaxed text-[color:var(--color-text-primary)] whitespace-pre-line">{text}</p>
             )}
         </button>
     );

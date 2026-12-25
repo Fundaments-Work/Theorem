@@ -195,7 +195,7 @@ export function ArticleReaderContent({
         onHeadingsChange(headings);
     }, [contentRef, onHeadingsChange, sanitizedContent]);
 
-    const handleMouseUp = useCallback(() => {
+    const handleSelectionSettle = useCallback((clearNative: boolean) => {
         const selection = window.getSelection();
         if (!selection || selection.isCollapsed || !selection.toString().trim()) {
             return;
@@ -215,8 +215,10 @@ export function ArticleReaderContent({
             return;
         }
 
-        // Clear native browser selection immediately on mouseup so no OS blue/gray box is ever painted
-        selection.removeAllRanges();
+        if (clearNative) {
+            // Clear native desktop selection immediately so no OS box lingers over the custom highlight
+            selection.removeAllRanges();
+        }
 
         const rect = cleanRange.getBoundingClientRect();
         onTextSelect(text, {
@@ -225,6 +227,23 @@ export function ArticleReaderContent({
             height: Math.max(rect.height, 24),
         }, cleanRange.cloneRange());
     }, [contentRef, onTextSelect]);
+
+    useEffect(() => {
+        const isTouchDevice = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+        if (!isTouchDevice) return;
+        let timer: number | undefined;
+        const onSelectionChange = () => {
+            if (timer) window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+                handleSelectionSettle(false);
+            }, 260);
+        };
+        document.addEventListener("selectionchange", onSelectionChange);
+        return () => {
+            if (timer) window.clearTimeout(timer);
+            document.removeEventListener("selectionchange", onSelectionChange);
+        };
+    }, [handleSelectionSettle]);
 
     const articleIdRef = useRef(article.id);
     useEffect(() => {
@@ -245,7 +264,7 @@ export function ArticleReaderContent({
         >
             <article
                 className="mx-auto w-full max-w-[80ch] px-6 py-12 md:px-12 md:py-20 lg:px-8 select-text"
-                onMouseUp={handleMouseUp}
+                onMouseUp={() => handleSelectionSettle(true)}
             >
                 <header className="mb-10 pb-6 border-b border-[var(--color-border-subtle)]">
                     <div className="mb-4 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[color:var(--color-text-secondary)]">

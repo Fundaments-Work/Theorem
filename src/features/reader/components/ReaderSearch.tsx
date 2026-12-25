@@ -429,7 +429,7 @@ export function ReaderSearch({
                                     <p className="text-[var(--font-size-caption)] text-[color:var(--color-text-secondary)] line-clamp-3 leading-relaxed">
                                         {renderHighlightedExcerpt(result.excerpt, query, matchCase, wholeWord)}
                                     </p>
-                                    <div className="flex items-center gap-1.5 text-[var(--font-size-3xs)] text-[color:var(--color-accent)] opacity-0 group-hover:opacity-100 transition-opacity">
+                                    <div className="flex items-center gap-1.5 text-[var(--font-size-3xs)] text-[color:var(--color-accent)] [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 transition-opacity">
                                         <span>Jump to match</span>
                                         <ChevronRight className="w-3 h-3" />
                                     </div>
@@ -448,14 +448,18 @@ export function ReaderSearch({
                             <button
                                 type="button"
                                 onClick={goToPrevMatch}
-                                className="reader-chip w-7 h-7 inline-flex items-center justify-center transition-colors"
+                                aria-label="Previous match"
+                                title="Previous match"
+                                className="reader-chip w-10 h-10 inline-flex items-center justify-center transition-colors"
                             >
                                 <ChevronUp className="w-4 h-4" />
                             </button>
                             <button
                                 type="button"
                                 onClick={goToNextMatch}
-                                className="reader-chip w-7 h-7 inline-flex items-center justify-center transition-colors"
+                                aria-label="Next match"
+                                title="Next match"
+                                className="reader-chip w-10 h-10 inline-flex items-center justify-center transition-colors"
                             >
                                 <ChevronDown className="w-4 h-4" />
                             </button>

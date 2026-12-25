@@ -375,7 +375,7 @@ describe("ReviewCardStack", () => {
         );
 
         // Check for stepped deck cards underneath the top card
-        const deckLayers = root.querySelectorAll(".absolute.inset-0.rounded-2xl");
+        const deckLayers = root.querySelectorAll(".absolute.inset-0.border.pointer-events-none");
         // We expect up to 4 background cards (Card 1, 2, 3, 4) layered beneath the active top card
         expect(deckLayers.length).toBe(4);
 
@@ -425,7 +425,6 @@ describe("ReviewCardStack", () => {
         expect(root.querySelector(".rounded-xl.border")).toBeNull();
         const completionCard = root.querySelector(".min-h-\\[380px\\]");
         expect(completionCard).not.toBeNull();
-        expect(completionCard?.className).toContain("rounded-2xl");
         expect(completionCard?.className).toContain("border");
     });
 });

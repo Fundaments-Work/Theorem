@@ -1,5 +1,5 @@
 
-import { useState, useEffect, memo, useRef } from "react";
+import { useState, useEffect, memo, useRef, useCallback } from "react";
 import type { KeyboardEvent, FormEvent } from "react";
 import {
     Minus,
@@ -12,7 +12,7 @@ import {
     Lock,
 } from "lucide-react";
 import { cn } from "../core/lib/utils";
-import { isMobile, isTauri } from "../core/lib/env";
+import { isMobile, isTauri, useAndroidBackButton } from "../core/lib/env";
 import { CLOUD_PORTAL_ACCOUNT_URL } from "../core/lib/distribution";
 import { useUIStore } from "../core/store";
 import { getPairedDevices } from "../core/lib/device-sync";
@@ -34,7 +34,7 @@ interface AppTitlebarProps {
 }
 
 const TITLEBAR_ICON_BUTTON =
-    "ui-icon-btn !h-9 !w-9";
+    "ui-icon-btn h-11 w-11 sm:h-9 sm:w-9";
 const TITLEBAR_WINDOW_BUTTON =
     "inline-flex h-9 w-11 items-center justify-center p-0 text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-out hover:text-[color:var(--color-accent)]";
 const TITLEBAR_CLOSE_BUTTON = `${TITLEBAR_WINDOW_BUTTON} hover:text-[color:var(--color-error)]`;
@@ -45,6 +45,7 @@ export const AppTitlebar = memo(function AppTitlebar({
 }: AppTitlebarProps) {
     const [isMaximized, setIsMaximized] = useState(false);
     const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
+    const mobileSearchTriggerRef = useRef<HTMLButtonElement>(null);
     const [isQuickSyncing, setIsQuickSyncing] = useState(false);
     const currentRoute = useUIStore((state) => state.currentRoute);
     const searchQuery = useUIStore((state) => state.searchQuery);
@@ -139,9 +140,32 @@ export const AppTitlebar = memo(function AppTitlebar({
                 setWebUnlockOpen(false);
             }
         };
+        const onKeyDown = (e: globalThis.KeyboardEvent) => {
+            if (e.key === "Escape") {
+                setWebUnlockOpen(false);
+            }
+        };
         document.addEventListener("mousedown", onDocClick);
-        return () => document.removeEventListener("mousedown", onDocClick);
+        document.addEventListener("keydown", onKeyDown);
+        return () => {
+            document.removeEventListener("mousedown", onDocClick);
+            document.removeEventListener("keydown", onKeyDown);
+        };
     }, [webUnlockOpen]);
+
+    useAndroidBackButton(
+        useCallback(() => {
+            if (webUnlockOpen) {
+                setWebUnlockOpen(false);
+                return true;
+            }
+            if (isMobileSearchOpen) {
+                setIsMobileSearchOpen(false);
+                return true;
+            }
+            return false;
+        }, [webUnlockOpen, isMobileSearchOpen])
+    );
 
     useEffect(() => {
         setIsMobileSearchOpen(false);
@@ -231,6 +255,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                 return "Statistics";
             case "annotations":
             case "bookmarks":
+            case "vocabulary":
                 return "Workbench";
             case "shelves":
                 return "Shelves";
@@ -321,15 +346,15 @@ export const AppTitlebar = memo(function AppTitlebar({
     return (
         <header
             className={cn(
-                "w-full z-50 select-none border-b border-[var(--color-border)] bg-[var(--color-surface)]",
-                "px-4 pb-2 pt-[max(var(--safe-area-top),4px)] lg:py-0",
+                "w-full z-[var(--z-nav)] select-none border-b border-[var(--color-border)] bg-[var(--color-surface)]",
+                "pl-[max(1rem,var(--safe-area-left))] pr-[max(1rem,var(--safe-area-right))] pb-2 pt-[max(var(--safe-area-top),4px)] md:py-0",
                 showDesktopWindowControls ? "lg:pl-14 lg:pr-2" : "lg:px-14",
                 className
             )}
             data-tauri-drag-region={showDesktopWindowControls ? "true" : undefined}
         >
             <div
-                className="flex h-12 items-center justify-between gap-3 sm:gap-4 lg:h-11"
+                className="flex h-12 items-center justify-between gap-3 sm:gap-4 md:h-11"
                 data-tauri-drag-region={showDesktopWindowControls ? "true" : undefined}
             >
                 
@@ -337,32 +362,33 @@ export const AppTitlebar = memo(function AppTitlebar({
                     region itself; a React handler on top would toggle a second time. */}
                 <div
                     className="flex items-center gap-2 shrink-0 min-w-0"
-                    data-tauri-drag-region={showDesktopWindowControls ? "deep" : undefined}
                 >
 
                     <button
+                        type="button"
                         onClick={() => {
                             if (currentRoute !== "library") {
                                 setRoute("library");
                             }
                         }}
-                        className="sm:hidden inline-flex items-center p-1 -ml-1"
+                        className="sm:hidden inline-flex min-h-11 min-w-11 items-center justify-center -ml-2"
                         aria-label="Go to Library"
                     >
-                        <div>
-                            <TheoremLogo size={24} />
-                        </div>
+                        <TheoremLogo size={24} />
                     </button>
 
                     {/* Visually hidden on phones (the logo takes the space) while pages render their own h1 headings. */}
-                    <span className="sr-only sm:not-sr-only sm:block font-sans text-sm text-[color:var(--color-text-primary)] truncate">
+                    <span
+                        className="sr-only sm:not-sr-only sm:block font-sans text-sm text-[color:var(--color-text-primary)] truncate"
+                        data-tauri-drag-region={showDesktopWindowControls ? "deep" : undefined}
+                    >
                         {getPageTitle()}
                     </span>
                 </div>
 
                 {isSearchVisible && (
                     <div
-                        className="hidden sm:flex flex-1 max-w-[32rem] lg:max-w-[36rem] xl:max-w-[42rem] mx-2 sm:mx-4 lg:mx-6 min-w-[14rem]"
+                        className="hidden sm:flex flex-1 max-w-[var(--container-width-sm)] lg:max-w-[var(--container-width-md)] mx-2 sm:mx-4 lg:mx-6 min-w-[14rem]"
                         data-tauri-drag-region={showDesktopWindowControls ? "true" : undefined}
                     >
                         <div className="relative w-full">
@@ -376,7 +402,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                 onChange={(e) => setSearchQuery(e.target.value)}
                                 onKeyDown={handleSearchKeyDown}
                                 className={cn(
-                                    "w-full h-9 pl-8 text-xs sm:text-sm bg-[var(--color-surface)] border border-[var(--color-border)] text-[color:var(--color-text-primary)] placeholder:text-[color:var(--color-text-muted)] hover:border-[var(--color-border-strong)] focus:border-[var(--color-accent)] focus:outline-hidden transition-colors shadow-xs",
+                                    "w-full h-9 pl-8 text-xs sm:text-sm bg-[var(--color-surface)] border border-[var(--color-border-strong)] text-[color:var(--color-text-primary)] placeholder:text-[color:var(--color-text-muted)] focus:border-[var(--color-accent)] focus:outline-hidden transition-colors",
                                     searchQuery ? "pr-8" : "pr-3"
                                 )}
                             />
@@ -384,7 +410,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                 <button
                                     type="button"
                                     onClick={() => useUIStore.getState().clearSearch()}
-                                    className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center text-[color:var(--color-text-muted)] transition-colors hover:text-[color:var(--color-accent)] cursor-pointer"
+                                    className="absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-[color:var(--color-text-muted)] transition-colors hover:text-[color:var(--color-accent)] cursor-pointer"
                                     aria-label="Clear search"
                                 >
                                     <X className="w-3.5 h-3.5" />
@@ -402,6 +428,8 @@ export const AppTitlebar = memo(function AppTitlebar({
                 >
                     {isSearchVisible && (
                         <button
+                            ref={mobileSearchTriggerRef}
+                            type="button"
                             onClick={() => setIsMobileSearchOpen((prev) => !prev)}
                             className={cn(
                                 "sm:!hidden",
@@ -410,6 +438,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                             aria-label={isMobileSearchOpen ? "Hide search" : "Search"}
                             data-active={isMobileSearchOpen ? "true" : undefined}
                             aria-pressed={isMobileSearchOpen}
+                            aria-expanded={isMobileSearchOpen}
                         >
                             <Search className="w-5 h-5" />
                         </button>
@@ -548,7 +577,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                         setIsQuickSyncing(false);
                                     }
                                 }}
-                                className="fixed inset-x-3 top-[calc(var(--safe-area-top)_+_3.5rem)] max-h-[calc(100dvh_-_var(--safe-area-top)_-_5rem)] overflow-y-auto border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-lg z-50 space-y-2.5 text-xs sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:max-h-none sm:w-72 sm:overflow-visible"
+                                className="fixed inset-x-3 top-[calc(var(--safe-area-top)_+_3.5rem)] max-h-[calc(100dvh_-_var(--safe-area-top)_-_5rem)] overflow-y-auto border border-[var(--color-border)] bg-[var(--color-surface)] p-3 z-[var(--z-popover)] space-y-2.5 text-xs sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:max-h-none sm:w-72 sm:overflow-visible"
                             >
                                 <div className="flex items-center justify-between gap-2">
                                     <span className="text-[color:var(--color-text-primary)]">Unlock Cloud Sync</span>
@@ -570,7 +599,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                     onChange={(e) => setWebSecret(e.target.value)}
                                     placeholder={webUnlockMode === "passphrase" ? "Sync passphrase" : "24 recovery words"}
                                     autoFocus
-                                    className="w-full min-h-10 px-2.5 border border-[var(--color-border)] bg-[var(--color-background)] text-[color:var(--color-text-primary)] text-xs focus:outline-none focus:border-[var(--color-accent)]"
+                                    className="w-full min-h-11 sm:min-h-10 px-2.5 border border-[var(--color-border-strong)] bg-[var(--color-background)] text-[color:var(--color-text-primary)] text-xs focus:outline-none focus:border-[var(--color-accent)]"
                                     disabled={isQuickSyncing}
                                 />
                                 {webUnlockError && <p className="text-[color:var(--color-error)]">{webUnlockError}</p>}
@@ -600,7 +629,11 @@ export const AppTitlebar = memo(function AppTitlebar({
                     {/* Phones: Statistics and Settings sit here, the bottom bar holds the five
                         destinations. Desktop has both at the foot of the rail. */}
                     <button
-                        onClick={() => setRoute("statistics")}
+                        type="button"
+                        onClick={() => {
+                            setRoute("statistics");
+                            sessionStorage.removeItem("theorem-selected-shelf");
+                        }}
                         className={cn("md:!hidden", TITLEBAR_ICON_BUTTON)}
                         aria-label="Statistics"
                         data-active={currentRoute === "statistics" ? "true" : undefined}
@@ -610,7 +643,11 @@ export const AppTitlebar = memo(function AppTitlebar({
                     </button>
 
                     <button
-                        onClick={() => setRoute("settings")}
+                        type="button"
+                        onClick={() => {
+                            setRoute("settings");
+                            sessionStorage.removeItem("theorem-selected-shelf");
+                        }}
                         className={cn("md:!hidden", TITLEBAR_ICON_BUTTON)}
                         aria-label="Settings"
                         data-active={currentRoute === "settings" ? "true" : undefined}
@@ -622,6 +659,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                     {showDesktopWindowControls && (
                         <div className="hidden sm:flex items-center ml-3 pl-3 border-l border-[var(--color-border)]">
                             <button
+                                type="button"
                                 onClick={handleMinimize}
                                 className={TITLEBAR_WINDOW_BUTTON}
                                 title="Minimize"
@@ -630,6 +668,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                 <Minus className="w-4 h-4" />
                             </button>
                             <button
+                                type="button"
                                 onClick={handleMaximize}
                                 className={TITLEBAR_WINDOW_BUTTON}
                                 title={isMaximized ? "Restore" : "Maximize"}
@@ -638,6 +677,7 @@ export const AppTitlebar = memo(function AppTitlebar({
                                 <Maximize2 className="w-4 h-4" />
                             </button>
                             <button
+                                type="button"
                                 onClick={handleClose}
                                 className={TITLEBAR_CLOSE_BUTTON}
                                 title="Close"
@@ -662,14 +702,16 @@ export const AppTitlebar = memo(function AppTitlebar({
                             onChange={(e) => setSearchQuery(e.target.value)}
                             onKeyDown={handleSearchKeyDown}
                             autoFocus
-                            className="w-full h-10 pl-9 pr-10 text-sm bg-[var(--color-surface)] border border-[var(--color-border)] text-[color:var(--color-text-primary)] placeholder:text-[color:var(--color-text-muted)] focus:border-[var(--color-accent)] focus:outline-hidden transition-colors shadow-xs"
+                            className="w-full h-11 pl-9 pr-12 text-sm bg-[var(--color-surface)] border border-[var(--color-border-strong)] text-[color:var(--color-text-primary)] placeholder:text-[color:var(--color-text-muted)] focus:border-[var(--color-accent)] focus:outline-hidden transition-colors"
                         />
                         <button
+                            type="button"
                             onClick={() => {
                                 useUIStore.getState().clearSearch();
                                 setIsMobileSearchOpen(false);
+                                requestAnimationFrame(() => mobileSearchTriggerRef.current?.focus());
                             }}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)] transition-colors cursor-pointer"
+                            className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)] transition-colors cursor-pointer"
                             title="Close search"
                             aria-label="Close search"
                         >

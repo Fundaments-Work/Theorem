@@ -256,7 +256,7 @@ export function EditBookModal({ isOpen, book, onClose }: EditBookModalProps) {
 
                     <div className="space-y-4">
                         <div>
-                            <label htmlFor="edit-title"className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
+                            <label htmlFor="edit-title" className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
                                 Title
                             </label>
                             <input
@@ -271,7 +271,7 @@ export function EditBookModal({ isOpen, book, onClose }: EditBookModalProps) {
 
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                             <div className="sm:col-span-2">
-                                <label htmlFor="edit-series"className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
+                                <label htmlFor="edit-series" className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
                                     Series Name
                                 </label>
                                 <input
@@ -284,7 +284,7 @@ export function EditBookModal({ isOpen, book, onClose }: EditBookModalProps) {
                                 />
                             </div>
                             <div>
-                                <label htmlFor="edit-series-index"className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
+                                <label htmlFor="edit-series-index" className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
                                     Volume / Index
                                 </label>
                                 <input
@@ -397,10 +397,11 @@ export function EditBookModal({ isOpen, book, onClose }: EditBookModalProps) {
                         </div>
 
                         <div>
-                            <label className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
+                            <label htmlFor="edit-description" className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
                                 Description
                             </label>
                             <textarea
+                                id="edit-description"
                                 value={description}
                                 onChange={(e) => setDescription(e.target.value)}
                                 rows={4}
@@ -409,10 +410,10 @@ export function EditBookModal({ isOpen, book, onClose }: EditBookModalProps) {
                         </div>
 
                         <div>
-                            <label className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
+                            <span id="edit-rating-label" className="block text-sm text-[color:var(--color-text-primary)] mb-1.5">
                                 Rating
-                            </label>
-                            <div className="flex items-center gap-1">
+                            </span>
+                            <div role="group" aria-labelledby="edit-rating-label" className="flex items-center gap-1">
                                 {[1, 2, 3, 4, 5].map((star) => (
                                     <button
                                         key={star}

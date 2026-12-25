@@ -81,63 +81,68 @@ const BookmarkCard = memo(function BookmarkCard({
 
     return (
         <div
-            onClick={goTo}
-            className="group relative flex items-center justify-between gap-3 sm:gap-4 p-3 border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)] transition-colors overflow-hidden cursor-pointer h-[88px]"
-            title={isArticle ? "Open article at this bookmark" : "Open in reader at this bookmark"}
+            className="group relative flex items-center justify-between gap-3 sm:gap-4 p-3 border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)] transition-colors overflow-hidden min-h-[88px]"
         >
             {/* Bookmark ribbon tab fold on top-left edge */}
             <div
-                className="absolute top-0 left-3 sm:left-4 w-3.5 h-4.5 bg-[var(--color-accent)] shadow-xs pointer-events-none group-hover:h-5 transition-[height]"
+                className="absolute top-0 left-3 sm:left-4 w-3.5 h-4.5 bg-[var(--color-accent)] pointer-events-none group-hover:h-5 transition-[height]"
                 style={{
                     clipPath: "polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%)",
                 }}
             />
 
-            {/* Left Cover Preview Thumbnail */}
-            <div className="w-10 sm:w-11 h-14 sm:h-15 shrink-0 overflow-hidden border border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] flex items-center justify-center">
-                <TheoremBookCover
-                    title={source?.title || "Book"}
-                    author={source?.author}
-                    coverUrl={source?.coverPath}
-                    className="w-full h-full object-cover"
-                />
-            </div>
-
-            {/* Middle Content */}
-            <div className="min-w-0 flex-1 flex flex-col justify-center">
-                <div className="flex items-center gap-2">
-                    <h4 className="font-serif text-sm sm:text-[15px] text-[color:var(--color-text-primary)] truncate group-hover:text-[color:var(--color-accent)] transition-colors">
-                        <HighlightMatch text={bookmark.chapterTitle || source?.title || "Bookmark"} query={searchQuery} />
-                    </h4>
+            <button
+                type="button"
+                onClick={goTo}
+                title={isArticle ? "Open article at this bookmark" : "Open in reader at this bookmark"}
+                className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4 text-left cursor-pointer"
+            >
+                {/* Left Cover Preview Thumbnail */}
+                <div className="w-10 sm:w-11 h-14 sm:h-15 shrink-0 overflow-hidden border border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] flex items-center justify-center">
+                    <TheoremBookCover
+                        title={source?.title || "Book"}
+                        author={source?.author}
+                        coverUrl={source?.coverPath}
+                        className="w-full h-full object-cover"
+                    />
                 </div>
 
-                <div className="text-xs text-[color:var(--color-text-secondary)] truncate flex items-center gap-1.5 mt-0.5">
-                    <span className="truncate font-sans">
-                        <HighlightMatch text={source?.title || "Unknown source"} query={searchQuery} />
-                    </span>
-                    {source?.author && (
-                        <>
-                            <span className="text-[color:var(--color-text-muted)] select-none">·</span>
-                            <span className="text-[color:var(--color-text-muted)] truncate font-sans">
-                                <HighlightMatch text={source.author} query={searchQuery} />
-                            </span>
-                        </>
-                    )}
-                </div>
+                {/* Middle Content */}
+                <div className="min-w-0 flex-1 flex flex-col justify-center">
+                    <div className="flex items-center gap-2">
+                        <h4 className="font-serif text-sm sm:text-[15px] text-[color:var(--color-text-primary)] truncate group-hover:text-[color:var(--color-accent)] transition-colors">
+                            <HighlightMatch text={bookmark.chapterTitle || source?.title || "Bookmark"} query={searchQuery} />
+                        </h4>
+                    </div>
 
-                {/* Meta row: clean date and optional position without chip */}
-                <div className="flex items-center gap-2 mt-1.5 min-w-0">
-                    <span className="font-mono text-[10px] text-[color:var(--color-text-muted)] shrink-0">
-                        {position ? `${position} · ${dateLabel}` : dateLabel}
-                    </span>
-
-                    {bookmark.noteContent && (
-                        <span className="text-[11px] font-sans text-[color:var(--color-text-muted)] italic truncate hidden md:inline">
-                            “{bookmark.noteContent}”
+                    <div className="text-xs text-[color:var(--color-text-secondary)] truncate flex items-center gap-1.5 mt-0.5">
+                        <span className="truncate font-sans">
+                            <HighlightMatch text={source?.title || "Unknown source"} query={searchQuery} />
                         </span>
-                    )}
+                        {source?.author && (
+                            <>
+                                <span className="text-[color:var(--color-text-muted)] select-none">·</span>
+                                <span className="text-[color:var(--color-text-muted)] truncate font-sans">
+                                    <HighlightMatch text={source.author} query={searchQuery} />
+                                </span>
+                            </>
+                        )}
+                    </div>
+
+                    {/* Meta row: clean date and optional position without chip */}
+                    <div className="flex items-center gap-2 mt-1.5 min-w-0">
+                        <span className="font-mono text-[var(--font-size-2xs)] text-[color:var(--color-text-muted)] shrink-0">
+                            {position ? `${position} · ${dateLabel}` : dateLabel}
+                        </span>
+
+                        {bookmark.noteContent && (
+                            <span className="text-[11px] font-sans text-[color:var(--color-text-muted)] italic truncate hidden md:inline">
+                                “{bookmark.noteContent}”
+                            </span>
+                        )}
+                    </div>
                 </div>
-            </div>
+            </button>
 
             {/* Right Actions */}
             <div className="flex items-center gap-2 shrink-0">
@@ -168,7 +173,7 @@ const BookmarkCard = memo(function BookmarkCard({
                         aria-label="Bookmark options"
                         aria-haspopup="menu"
                         aria-expanded={menuOpen}
-                        className="p-2 text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] transition-colors cursor-pointer"
+                        className="inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] transition-colors cursor-pointer"
                     >
                         <MoreVertical className="w-4 h-4" />
                     </button>
@@ -176,28 +181,30 @@ const BookmarkCard = memo(function BookmarkCard({
                     {menuOpen && (
                         <div
                             role="menu"
-                            className="absolute right-0 top-full z-30 mt-1 w-36 border border-[var(--color-border)] bg-[var(--color-surface)] py-1"
+                            className="absolute right-0 top-full z-[var(--z-dropdown)] mt-1 w-36 border border-[var(--color-border)] bg-[var(--color-surface)] py-1"
                         >
                             <button
+                                type="button"
                                 role="menuitem"
                                 onClick={(e) => {
                                     e.stopPropagation();
                                     onMenuOpenChange(null);
                                     goTo();
                                 }}
-                                className="w-full text-left px-3 py-1.5 font-sans text-xs text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
+                                className="w-full min-h-10 sm:min-h-0 text-left px-3 py-2 sm:py-1.5 font-sans text-xs text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
                             >
                                 <ArrowUpRight className="w-3.5 h-3.5 text-[color:var(--color-accent)]" />
                                 <span>{isArticle ? "Open article" : "Go to page"}</span>
                             </button>
                             <button
+                                type="button"
                                 role="menuitem"
                                 onClick={(e) => {
                                     e.stopPropagation();
                                     onMenuOpenChange(null);
                                     onDelete(bookmark.id);
                                 }}
-                                className="w-full text-left px-3 py-1.5 font-sans text-xs text-[color:var(--color-error)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
+                                className="w-full min-h-10 sm:min-h-0 text-left px-3 py-2 sm:py-1.5 font-sans text-xs text-[color:var(--color-error)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
                             >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 <span>Delete</span>
@@ -373,7 +380,7 @@ export function BookmarksPanel({
                     <button
                         type="button"
                         onClick={() => setViewMode((prev) => (prev === "list" ? "cards" : "list"))}
-                        className="inline-flex h-8 w-8 !p-0 shrink-0 items-center justify-center border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] transition-colors touch-manipulation cursor-pointer"
+                        className="inline-flex h-11 w-11 sm:h-8 sm:w-8 !p-0 shrink-0 items-center justify-center border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] transition-colors touch-manipulation cursor-pointer"
                         title={viewMode === "list" ? "Cards view" : "List view"}
                         aria-label={viewMode === "list" ? "Cards view" : "List view"}
                     >

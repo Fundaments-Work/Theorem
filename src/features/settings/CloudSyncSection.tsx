@@ -61,8 +61,10 @@ function WebCloudAccountCard() {
         try {
             const next = await webFetchAccountStatus();
             setStatus(next);
-        } catch {
+            setError(null);
+        } catch (err) {
             setStatus(null);
+            setError(err instanceof Error ? err.message : "Could not reach Theorem Cloud.");
         } finally {
             setLoading(false);
         }
@@ -201,11 +203,30 @@ function WebCloudAccountCard() {
                                 if (typeof navigator !== "undefined" && navigator.clipboard) {
                                     void navigator.clipboard.writeText(recoveryReveal).then(() => {
                                         setNotice("Backup words copied to clipboard.");
-                                    }).catch(() => undefined);
+                                    }).catch(() => {
+                                        setError("Could not copy to clipboard — please download or write down the 24 words.");
+                                    });
                                 }
                             }}
                         >
                             Copy backup words
+                        </Button>
+                        <Button
+                            variant="ghost"
+                            onClick={() => {
+                                if (typeof document === "undefined") return;
+                                const blob = new Blob([`Theorem Cloud Sync 24-word recovery key:\n\n${recoveryReveal}\n`], { type: "text/plain;charset=utf-8" });
+                                const url = URL.createObjectURL(blob);
+                                const a = document.createElement("a");
+                                a.href = url;
+                                a.download = "theorem-cloud-recovery-key.txt";
+                                document.body.appendChild(a);
+                                a.click();
+                                a.remove();
+                                URL.revokeObjectURL(url);
+                            }}
+                        >
+                            Download .txt
                         </Button>
                         <Button variant="ghost" onClick={() => setRecoveryReveal(null)}>
                             I saved my recovery key
@@ -353,7 +374,11 @@ function WebCloudAccountCard() {
                                 <div className="flex flex-wrap gap-2 text-xs">
                                     <button
                                         type="button"
-                                        onClick={() => setUnlockMode("passphrase")}
+                                        onClick={() => {
+                                            setUnlockMode("passphrase");
+                                            setUnlockSecret("");
+                                            setError(null);
+                                        }}
                                         className={`min-h-10 px-2 ${
                                             unlockMode === "passphrase"
                                                 ? "text-[color:var(--color-accent)] underline"
@@ -364,7 +389,11 @@ function WebCloudAccountCard() {
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={() => setUnlockMode("recovery")}
+                                        onClick={() => {
+                                            setUnlockMode("recovery");
+                                            setUnlockSecret("");
+                                            setError(null);
+                                        }}
                                         className={`min-h-10 px-2 ${
                                             unlockMode === "recovery"
                                                 ? "text-[color:var(--color-accent)] underline"
@@ -392,6 +421,11 @@ function WebCloudAccountCard() {
                                     {busy === "key-unlock" ? "Unlocking..." : "Unlock & Sync"}
                                 </Button>
                             </div>
+                            {unlockMode === "passphrase" && (
+                                <p className="text-[11px] text-[color:var(--color-text-muted)]">
+                                    Used one-click setup on your first device? Switch to 24-word recovery key above.
+                                </p>
+                            )}
                             <div className="flex justify-end">
                                 <button
                                     type="button"
@@ -528,7 +562,7 @@ export function CloudSyncSection() {
                                 setBusy(null);
                             }
                         } else if (next.keyEpoch === 0) {
-                            await setUpKey(generateAutoPassphrase(), false);
+                            setNotice("Signed in. Choose one-click setup or a custom passphrase below to enable sync.");
                         } else {
                             setNotice("Signed in. Enter your passphrase or 24 backup words below to unlock sync.");
                         }
@@ -689,11 +723,30 @@ export function CloudSyncSection() {
                                 if (typeof navigator !== "undefined" && navigator.clipboard) {
                                     void navigator.clipboard.writeText(recoveryReveal).then(() => {
                                         setNotice("Backup words copied to clipboard.");
-                                    }).catch(() => undefined);
+                                    }).catch(() => {
+                                        setError("Could not copy to clipboard — please download or write down the 24 words.");
+                                    });
                                 }
                             }}
                         >
                             Copy backup words
+                        </Button>
+                        <Button
+                            variant="ghost"
+                            onClick={() => {
+                                if (typeof document === "undefined") return;
+                                const blob = new Blob([`Theorem Cloud Sync 24-word recovery key:\n\n${recoveryReveal}\n`], { type: "text/plain;charset=utf-8" });
+                                const url = URL.createObjectURL(blob);
+                                const a = document.createElement("a");
+                                a.href = url;
+                                a.download = "theorem-cloud-recovery-key.txt";
+                                document.body.appendChild(a);
+                                a.click();
+                                a.remove();
+                                URL.revokeObjectURL(url);
+                            }}
+                        >
+                            Download .txt
                         </Button>
                         <Button variant="ghost" onClick={() => setRecoveryReveal(null)}>
                             I saved my recovery key
@@ -816,21 +869,35 @@ export function CloudSyncSection() {
                                     <div className="flex gap-2">
                                         <Button
                                             variant={unlockMode === "passphrase" ? "primary" : "ghost"}
-                                            onClick={() => setUnlockMode("passphrase")}
+                                            onClick={() => {
+                                                setUnlockMode("passphrase");
+                                                setUnlockSecret("");
+                                                setError(null);
+                                            }}
                                             className="min-h-10"
                                         >
                                             Passphrase
                                         </Button>
                                         <Button
                                             variant={unlockMode === "recovery" ? "primary" : "ghost"}
-                                            onClick={() => setUnlockMode("recovery")}
+                                            onClick={() => {
+                                                setUnlockMode("recovery");
+                                                setUnlockSecret("");
+                                                setError(null);
+                                            }}
                                             className="min-h-10"
                                         >
                                             24 words
                                         </Button>
                                     </div>
                                 </div>
-                                <div className="flex flex-wrap gap-2">
+                                <form
+                                    onSubmit={(e) => {
+                                        e.preventDefault();
+                                        void handleUnlockKey();
+                                    }}
+                                    className="flex flex-wrap gap-2"
+                                >
                                     <input
                                         type={unlockMode === "passphrase" ? "password" : "text"}
                                         value={unlockSecret}
@@ -847,10 +914,10 @@ export function CloudSyncSection() {
                                         }
                                         className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                     />
-                                    <Button onClick={() => void handleUnlockKey()} disabled={busy !== null}>
+                                    <Button type="submit" disabled={busy !== null}>
                                         {busy === "unlock" ? "Unlocking…" : "Unlock"}
                                     </Button>
-                                </div>
+                                </form>
                                 {unlockMode === "passphrase" && (
                                     <p className="text-[11px] text-[color:var(--color-text-muted)]">
                                         Used one-click setup on your first device? Switch to 24 words above.
@@ -873,7 +940,13 @@ export function CloudSyncSection() {
                                         <p className="text-xs text-[color:var(--color-text-primary)]">
                                             Resetting clears your older cloud backup so you can start fresh. Books on this device won't be affected.
                                         </p>
-                                        <div className="flex flex-wrap gap-2">
+                                        <form
+                                            onSubmit={(e) => {
+                                                e.preventDefault();
+                                                void handleSetupKey(true);
+                                            }}
+                                            className="flex flex-wrap gap-2"
+                                        >
                                             <input
                                                 type="password"
                                                 value={setupPassphrase}
@@ -883,19 +956,20 @@ export function CloudSyncSection() {
                                                 className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                             />
                                             <Button
+                                                type="submit"
                                                 variant="danger"
-                                                onClick={() => void handleSetupKey(true)}
                                                 disabled={busy !== null}
                                             >
                                                 Confirm reset
                                             </Button>
                                             <Button
+                                                type="button"
                                                 variant="ghost"
                                                 onClick={() => setResetConfirmOpen(false)}
                                             >
                                                 Cancel
                                             </Button>
-                                        </div>
+                                        </form>
                                     </div>
                                 )}
                             </div>
@@ -917,7 +991,13 @@ export function CloudSyncSection() {
                                 <summary className="cursor-pointer hover:text-[color:var(--color-text-primary)]">
                                     Or choose your own passphrase
                                 </summary>
-                                <div className="mt-2 flex flex-wrap gap-2">
+                                <form
+                                    onSubmit={(e) => {
+                                        e.preventDefault();
+                                        void handleSetupKey(false);
+                                    }}
+                                    className="mt-2 flex flex-wrap gap-2"
+                                >
                                     <input
                                         type="password"
                                         value={setupPassphrase}
@@ -927,18 +1007,24 @@ export function CloudSyncSection() {
                                         className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
                                     />
                                     <Button
+                                        type="submit"
                                         variant="ghost"
-                                        onClick={() => void handleSetupKey(false)}
                                         disabled={busy !== null}
                                     >
                                         Enable sync
                                     </Button>
-                                </div>
+                                </form>
                             </details>
                         </div>
                     )}
 
-                    <div className="p-4 flex flex-wrap items-center gap-2">
+                    <form
+                        onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleRedeemCoupon();
+                        }}
+                        className="p-4 flex flex-wrap items-center gap-2"
+                    >
                         <input
                             type="text"
                             value={couponCode}
@@ -948,13 +1034,13 @@ export function CloudSyncSection() {
                             className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 font-mono text-xs uppercase text-[color:var(--color-text-primary)]"
                         />
                         <Button
+                            type="submit"
                             variant="ghost"
-                            onClick={() => void handleRedeemCoupon()}
                             disabled={busy !== null || !couponCode.trim()}
                         >
                             Apply code
                         </Button>
-                    </div>
+                    </form>
                 </div>
             )}
         </div>

@@ -39,7 +39,7 @@ foliate-view::part(foot) {
     padding: 0;
     width: 400px;
     height: 400px;
-    border-radius: 12px;
+    border-radius: 0;
     border: 0;
     box-shadow: 0 0 0 1px var(--border), var(--shadow-md);
     background: var(--bg);
@@ -54,7 +54,7 @@ foliate-view::part(foot) {
 
 #footnote-dialog header {
     text-align: center;
-    font-weight: bold;
+    font-weight: 400;
     padding: 9px;
     border-bottom: 1px solid var(--border);
 }
@@ -73,7 +73,7 @@ foliate-view::part(foot) {
     border: 0;
     margin: 0;
     padding: 12px;
-    font-weight: bold;
+    font-weight: 400;
     color: inherit;
     background: none;
     cursor: pointer;
@@ -99,8 +99,6 @@ foliate-view::part(foot) {
         margin-top: auto;
         width: 100%;
         max-width: 100%;
-        border-bottom-left-radius: 0;
-        border-bottom-right-radius: 0;
     }
 }
 

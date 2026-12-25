@@ -289,8 +289,9 @@ export function ReaderSettings({
                                         value={brightnessSlider.value}
                                         aria-label="Brightness"
                                         onChange={brightnessSlider.handleChange}
-                                        onMouseDown={brightnessSlider.handleMouseDown}
-                                        onMouseUp={brightnessSlider.handleMouseUp}
+                                        onPointerDown={brightnessSlider.handleMouseDown}
+                                        onPointerUp={brightnessSlider.handleMouseUp}
+                                        onPointerCancel={brightnessSlider.handleMouseUp}
                                         className="ui-reader-slider flex-1"
                                     />
                                     <button
@@ -411,8 +412,9 @@ export function ReaderSettings({
                                         value={fontSizeSlider.value}
                                         aria-label="Font size"
                                         onChange={fontSizeSlider.handleChange}
-                                        onMouseDown={fontSizeSlider.handleMouseDown}
-                                        onMouseUp={fontSizeSlider.handleMouseUp}
+                                        onPointerDown={fontSizeSlider.handleMouseDown}
+                                        onPointerUp={fontSizeSlider.handleMouseUp}
+                                        onPointerCancel={fontSizeSlider.handleMouseUp}
                                         className="ui-reader-slider flex-1"
                                     />
                                     <button
@@ -448,8 +450,9 @@ export function ReaderSettings({
                                             value={lineHeightSlider.value}
                                             aria-label="Line spacing"
                                             onChange={lineHeightSlider.handleChange}
-                                            onMouseDown={lineHeightSlider.handleMouseDown}
-                                            onMouseUp={lineHeightSlider.handleMouseUp}
+                                            onPointerDown={lineHeightSlider.handleMouseDown}
+                                            onPointerUp={lineHeightSlider.handleMouseUp}
+                                            onPointerCancel={lineHeightSlider.handleMouseUp}
                                             className="ui-reader-slider w-full"
                                         />
                                     </div>
@@ -506,8 +509,9 @@ export function ReaderSettings({
                                         value={zoomSlider.value}
                                         aria-label="Zoom"
                                         onChange={zoomSlider.handleChange}
-                                        onMouseDown={zoomSlider.handleMouseDown}
-                                        onMouseUp={zoomSlider.handleMouseUp}
+                                        onPointerDown={zoomSlider.handleMouseDown}
+                                        onPointerUp={zoomSlider.handleMouseUp}
+                                        onPointerCancel={zoomSlider.handleMouseUp}
                                         className="ui-reader-slider flex-1"
                                     />
                                     <button
@@ -608,8 +612,9 @@ export function ReaderSettings({
                                         value={zoomSlider.value}
                                         aria-label="Zoom"
                                         onChange={zoomSlider.handleChange}
-                                        onMouseDown={zoomSlider.handleMouseDown}
-                                        onMouseUp={zoomSlider.handleMouseUp}
+                                        onPointerDown={zoomSlider.handleMouseDown}
+                                        onPointerUp={zoomSlider.handleMouseUp}
+                                        onPointerCancel={zoomSlider.handleMouseUp}
                                         className="ui-reader-slider flex-1"
                                     />
                                     <button

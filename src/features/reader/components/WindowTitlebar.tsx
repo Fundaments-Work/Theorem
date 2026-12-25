@@ -1,5 +1,6 @@
 
 import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import {
     ArrowLeft,
     Bookmark as BookmarkIcon,
@@ -55,7 +56,7 @@ interface WindowTitlebarProps {
     pdfControls?: any;
 }
 
-const ICON_BUTTON_CLASS = "inline-flex h-10 w-10 shrink-0 items-center justify-center p-0 text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-out hover:text-[color:var(--color-accent)]";
+const ICON_BUTTON_CLASS = "inline-flex h-10 w-10 shrink-0 items-center justify-center p-0 border border-transparent text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-out hover:text-[color:var(--color-accent)]";
 const ICON_BUTTON_ACTIVE_CLASS = "border-[var(--color-text-primary)] bg-[var(--color-surface-muted)] text-[color:var(--color-text-primary)]";
 const ICON_BUTTON_INACTIVE_CLASS = "border-transparent text-[color:var(--color-text-secondary)]";
 
@@ -104,24 +105,47 @@ interface MenuProps {
     triggerRef: React.RefObject<HTMLButtonElement | null>;
 }
 
-function MobileMenu({ isOpen, onClose, items, triggerRef: _triggerRef }: MenuProps) {
+function MobileMenu({ isOpen, onClose, items, triggerRef }: MenuProps) {
+    useEffect(() => {
+        if (!isOpen) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.stopPropagation();
+                onClose();
+                triggerRef.current?.focus();
+            }
+        };
+        document.addEventListener("keydown", onKeyDown);
+        return () => document.removeEventListener("keydown", onKeyDown);
+    }, [isOpen, onClose, triggerRef]);
+
     if (!isOpen) return null;
 
-    return (
+    const triggerRect = triggerRef.current?.getBoundingClientRect();
+    const menuTop = triggerRect ? triggerRect.bottom + 6 : 56;
+    const menuRight = triggerRect ? Math.max(8, window.innerWidth - triggerRect.right) : 8;
+
+    return createPortal(
         <>
             <div
                 className="fixed inset-0 z-[var(--z-reader-overlay)]"
                 onClick={(e) => {
                     e.stopPropagation();
                     onClose();
+                    triggerRef.current?.focus();
                 }}
             />
             <div
-                className="absolute right-2 top-full mt-1.5 z-[calc(var(--z-reader-overlay)+1)] min-w-[13rem] max-w-[calc(100vw-1rem)] border border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur-xl py-1 overflow-hidden transition-[opacity,transform] duration-200 ease-out"
+                role="menu"
+                aria-label="Reader options"
+                style={{ top: menuTop, right: menuRight }}
+                className="fixed z-[calc(var(--z-reader-overlay)+1)] min-w-[13rem] max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto border border-[var(--color-border)] bg-[var(--color-surface)] py-1 transition-[opacity,transform] duration-200 ease-out"
             >
                 {items.map((item, index) => (
                     <button
                         key={index}
+                        type="button"
+                        role="menuitem"
                         onClick={(e) => {
                             e.stopPropagation();
                             onClose();
@@ -129,7 +153,7 @@ function MobileMenu({ isOpen, onClose, items, triggerRef: _triggerRef }: MenuPro
                         }}
                         disabled={item.disabled}
                         className={cn(
-                            "flex w-full items-center gap-3 px-3.5 py-2.5 text-xs text-left transition-colors text-[color:var(--color-text-primary)]",
+                            "flex w-full min-h-11 sm:min-h-0 items-center gap-3 px-3.5 py-2.5 text-xs text-left transition-colors text-[color:var(--color-text-primary)]",
                             item.active
                                 ? "bg-[var(--color-surface-muted)] text-[color:var(--color-accent)]"
                                 : "hover:bg-[var(--color-surface-muted)]",
@@ -142,7 +166,8 @@ function MobileMenu({ isOpen, onClose, items, triggerRef: _triggerRef }: MenuPro
                     </button>
                 ))}
             </div>
-        </>
+        </>,
+        document.body
     );
 }
 
@@ -390,9 +415,12 @@ export function WindowTitlebar({
                 {!hideReaderControls && (
                 <button
                     ref={menuButtonRef}
+                    type="button"
                     onClick={onToggleMenu}
                     className={cn(ICON_BUTTON_CLASS, isMenuOpen && ICON_BUTTON_ACTIVE_CLASS, "text-[color:var(--color-text-primary)]")}
                     aria-label="More options"
+                    aria-haspopup="menu"
+                    aria-expanded={isMenuOpen}
                 >
                     <EllipsisVertical className="w-5 h-5" />
                 </button>

@@ -11,7 +11,7 @@ export function Checkbox({ label, className, id, ...props }: CheckboxProps) {
     const generatedId = useId();
     const checkboxId = resolveControlId("checkbox", label, generatedId, id);
     return (
-        <label htmlFor={checkboxId} className={cn("inline-flex cursor-pointer items-center gap-2 text-sm text-[color:var(--color-text-secondary)]", className)}>
+        <label htmlFor={checkboxId} className={cn("inline-flex min-h-11 sm:min-h-8 cursor-pointer items-center gap-2 text-sm text-[color:var(--color-text-secondary)]", className)}>
             <input id={checkboxId} type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" {...props} />
             {label}
         </label>

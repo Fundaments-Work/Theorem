@@ -64,7 +64,7 @@ export function PDFFloatingToolbar({
     const selectColor = isPen ? onPenColorChange : onHighlightColorChange;
 
     return (
-        <div className={cn("fixed z-[100] flex flex-col items-end gap-2 pointer-events-none", className)}>
+        <div className={cn("fixed z-[var(--z-sticky)] flex flex-col items-end gap-2 pointer-events-none", className)}>
             <div
                 className={cn(
                     "transition-[transform,opacity] duration-200 ease-out origin-bottom-right pointer-events-auto",
@@ -81,7 +81,7 @@ export function PDFFloatingToolbar({
                                     type="button"
                                     onClick={() => onAnnotationModeChange(active ? 'none' : mode)}
                                     className={cn(
-                                        "flex h-9 w-9 items-center justify-center transition-colors duration-150",
+                                        "flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center border transition-colors duration-150",
                                         active
                                             ? "border-[var(--color-text-primary)] bg-[var(--color-text-primary)] text-[color:var(--color-surface)]"
                                             : "border-[var(--color-border)] text-[color:var(--color-text-primary)] hover:border-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)]"
@@ -124,7 +124,7 @@ export function PDFFloatingToolbar({
                 type="button"
                 onClick={toggleOpen}
                 className={cn(
-                    "pointer-events-auto flex h-11 w-11 items-center justify-center transition-colors duration-150",
+                    "pointer-events-auto flex h-11 w-11 items-center justify-center border transition-colors duration-150",
                     isOpen
                         ? "border-[var(--color-text-primary)] bg-[var(--color-text-primary)] text-[color:var(--color-surface)]"
                         : "border-[var(--color-border)] bg-[var(--color-surface)] text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]"

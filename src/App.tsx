@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RouteErrorBoundary } from "./ui/RouteErrorBoundary";
 import { PageLoader, SplashScreen } from "./ui/loading";
-import { AnnouncementBar } from "./ui/AnnouncementBar";
+const AnnouncementBar = lazy(() => import("./ui/AnnouncementBar").then((m) => ({ default: m.AnnouncementBar })));
 import { AppTitlebar, Sidebar, BottomNav } from "./shell";
 import { useUIStore, useLibraryStore, useSettingsStore } from "./core/store";
 import { isTauriDesktop, isTauri, isTauriMobile } from "./core/lib/env";
@@ -15,7 +15,7 @@ import { registerShortcuts, useKeyboardShortcuts, SELECT_ALL_EVENT } from "./cor
 import { initLogger } from "./core/lib/debug";
 import { dispatchBackAction } from "./core/lib/back-navigation";
 import { sqliteShrinkMemory } from "./core/lib/sqlite-storage";
-import { flushAllPersistence, onPersistWriteFailure } from "./core/lib/persist-storage";
+import { flushAllPersistence, onCrossTabPersistUpdate, onPersistWriteFailure } from "./core/lib/persist-storage";
 import { storageErrorHint } from "./core/lib/error-kind";
 import { pruneExpiredTombstones } from "./core/lib/tombstone-pruner";
 import { subscribeUntilCleanup } from "./core/lib/async-subscription";
@@ -214,13 +214,17 @@ function App() {
                     if (route === "opds" && !showDiscover) return;
                     if (route === "feeds" && !showFeeds) return;
                     setRoute(route);
+                    if (route !== "library") {
+                        sessionStorage.removeItem("theorem-selected-shelf");
+                    }
                 },
             })),
             
             { label: "Find / Search",       keys: "Ctrl+F", category: "Search",     handler: () => {
                 const route = useUIStore.getState().currentRoute;
                 if (route === "reader") return; 
-                const searchInput = document.querySelector<HTMLInputElement>('input[placeholder*="Search"]');
+                const searchInput = document.getElementById("app-search") as HTMLInputElement | null
+                    ?? document.querySelector<HTMLInputElement>('input[placeholder*="Search"]');
                 if (searchInput) { searchInput.focus(); searchInput.select(); }
             }},
             
@@ -239,6 +243,19 @@ function App() {
             localStorage.setItem("theorem-onboarding-complete", "true");
         }
     }, [updateSettings, setRoute]);
+
+    useEffect(() => {
+        if (isTauri()) return;
+        return onCrossTabPersistUpdate((key) => {
+            if (key === "theorem-library-storage") {
+                void useLibraryStore.persist.rehydrate();
+            } else if (key === "theorem-settings-storage") {
+                void useSettingsStore.persist.rehydrate();
+            } else if (key === "theorem-rss-storage") {
+                void import("./core/store").then(({ useRssStore }) => useRssStore.persist.rehydrate());
+            }
+        });
+    }, []);
 
     useEffect(() => {
         if (currentRoute === "vocabulary") {
@@ -636,10 +653,21 @@ function App() {
                     const { webFetchAccountStatus, webCloudSyncNow } = await import("./core/lib/web-cloud-sync");
                     const status = await webFetchAccountStatus();
                     if (!cancelled && status.signedIn && status.keyUnlocked) {
-                        await webCloudSyncNow();
+                        const outcome = await webCloudSyncNow();
+                        if (!cancelled) {
+                            const ui = useUIStore.getState();
+                            if (outcome.failure) {
+                                ui.setDeviceSyncStatus("error", outcome.failure.message);
+                            } else {
+                                ui.setDeviceSyncStatus("synced", "Cloud sync complete");
+                            }
+                        }
                     }
-                } catch {
-                    // Best-effort background sync on web; errors surface in Library/Settings.
+                } catch (err) {
+                    if (!cancelled) {
+                        const msg = err instanceof Error ? err.message : "Cloud sync failed";
+                        useUIStore.getState().setDeviceSyncStatus("error", msg);
+                    }
                 }
             };
             const startup = setTimeout(() => void runWebSync(), 1500);
@@ -752,7 +780,7 @@ function App() {
                 </RouteErrorBoundary>
             )}
             <div
-                className={isReaderMode ? "hidden" : "flex h-screen min-h-[100dvh] bg-[var(--color-background)]"}
+                className={isReaderMode ? "hidden" : "flex h-[100dvh] bg-[var(--color-background)]"}
                 inert={isReaderMode}
                 aria-hidden={isReaderMode}
             >
@@ -762,10 +790,10 @@ function App() {
 
                 <div className="relative flex-1 flex flex-col min-w-0">
                     <AppTitlebar title="Theorem" />
-                    <AnnouncementBar />
+                    <Suspense fallback={null}><AnnouncementBar /></Suspense>
                     {!isReaderMode && <Suspense fallback={null}><ImportProgressPanel /></Suspense>}
 
-                            <main id="app-main" ref={mainScrollRef} className="flex flex-1 flex-col overflow-y-auto pb-[calc(4rem+var(--spacing-lg)+var(--safe-area-bottom))] md:px-8 md:py-6 scrollbar-solid overscroll-contain">
+                            <main id="app-main" ref={mainScrollRef} className="flex flex-1 flex-col overflow-y-auto pb-[calc(var(--layout-bottom-nav-height)+var(--spacing-lg)+var(--safe-area-bottom))] md:px-8 md:py-6 scrollbar-solid overscroll-contain">
                                 <div className={showLibraryRoute ? "flex flex-1 flex-col min-h-0" : "hidden"} aria-hidden={!showLibraryRoute}>
                                     {visitedRoutes.has("library") && (
                                     <RouteErrorBoundary>
@@ -855,7 +883,10 @@ function App() {
                             />
                         </Suspense>
                     )}
-            <Toaster position="bottom-right" />
+            <Toaster
+                position="bottom-right"
+                mobileOffset={{ bottom: "calc(var(--layout-bottom-nav-height) + var(--safe-area-bottom) + 0.75rem)" }}
+            />
         </>
     );
 }

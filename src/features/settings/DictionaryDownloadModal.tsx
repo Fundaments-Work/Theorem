@@ -209,23 +209,26 @@ export function DictionaryDownloadModal({ isOpen, onClose }: DictionaryDownloadM
                                             </div>
                                         </div>
                                         <button
+                                            type="button"
                                             onClick={handleCancel}
-                                            className="p-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-error)] transition-colors touch-manipulation"
+                                            className="inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-error)] transition-colors touch-manipulation"
                                             title="Cancel download"
+                                            aria-label="Cancel download"
                                         >
                                             <X className="w-4 h-4" />
                                         </button>
                                     </div>
                                 ) : (
                                     <button
+                                        type="button"
                                         onClick={() => handleDownload(dict)}
                                         disabled={activeDownload !== null || isInstalled}
                                         className={cn(
-                                            "inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs shrink-0 border transition-[color,background-color,border-color,opacity,transform] duration-150 ease-out touch-manipulation whitespace-nowrap",
+                                            "inline-flex min-h-11 sm:min-h-9 items-center justify-center gap-1.5 px-3.5 py-2 text-xs shrink-0 border transition-[color,background-color,border-color,opacity,transform] duration-150 ease-out touch-manipulation whitespace-nowrap",
                                             "w-full sm:w-auto",
                                             isInstalled
                                                 ? "border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[color:var(--color-text-muted)] cursor-default opacity-80"
-                                                : "bg-[var(--color-accent)] text-[var(--color-accent-contrast)] border-transparent hover:bg-[var(--color-accent-hover)] active:scale-[0.98]",
+                                                : "bg-[var(--color-accent)] text-[var(--color-accent-contrast)] border-transparent hover:bg-[var(--color-accent-hover)] motion-safe:active:scale-[0.98]",
                                             activeDownload !== null && !isDownloading && "opacity-50 cursor-not-allowed",
                                         )}
                                     >

@@ -3,7 +3,7 @@ import { ReadingRhythm } from "./ReadingRhythm";
 import { useState, useMemo, memo } from "react";
 import { cn, normalizeAuthor, formatReadingTime } from "../../core/lib/utils";
 import { HIGHLIGHT_SOLID_COLORS } from "../../core/lib/design-tokens";
-import { PageHeader, TheoremBookCover } from "../../ui";
+import { Button, PageHeader, TheoremBookCover } from "../../ui";
 import { useLibraryStore, useSettingsStore, useUIStore } from "../../core/store";
 import { countBooksReadThisYear, isBookCompleted } from "../../core/lib/statistics";
 import type { DailyReadingActivity } from "../../core/types";
@@ -104,6 +104,7 @@ interface RecentBookCardProps {
 const RecentBookCard = memo(function RecentBookCard({ book, onClick }: RecentBookCardProps) {
     return (
         <button
+            type="button"
             onClick={onClick}
             className="flex items-center gap-3 sm:gap-4 p-3 border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-text-muted)] transition-colors text-left w-full min-w-0"
         >
@@ -115,9 +116,9 @@ const RecentBookCard = memo(function RecentBookCard({ book, onClick }: RecentBoo
                 />
             </div>
             <div className="flex-1 min-w-0">
-                <h4 className="text-sm text-[color:var(--color-text-primary)] truncate">
+                <h3 className="text-sm text-[color:var(--color-text-primary)] truncate">
                     {book.title}
-                </h4>
+                </h3>
                 <p className="text-xs text-[color:var(--color-text-secondary)] truncate">
                     {normalizeAuthor(book.author) || "Unknown Author"}
                 </p>
@@ -288,22 +289,34 @@ export function StatisticsPage() {
     };
 
     return (
-        <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 pb-[calc(var(--layout-bottom-nav-height)+var(--safe-area-bottom)+var(--spacing-xl))] sm:px-6 md:pb-0 lg:px-8 lg:py-8 animate-fade-in overflow-x-hidden">
+        <div className="mx-auto w-full max-w-[var(--layout-content-max-width)] px-4 py-6 sm:px-6 lg:px-8 lg:py-8 animate-fade-in overflow-x-hidden">
             
             <PageHeader
                 title="Statistics"
                 description="Track your reading progress and achievements"
             >
-                <button
+                <Button
                     onClick={() => setShowShareModal(true)}
-                    className="ui-btn flex items-center justify-center gap-2 text-xs px-3.5 py-2 w-full sm:w-auto hover:bg-[color:var(--color-surface-muted)] active:scale-95 transition-colors"
+                    className="w-full sm:w-auto text-xs"
                 >
                     <Share2 className="w-3.5 h-3.5 text-[color:var(--color-text-secondary)]" />
                     <span>Share Stats</span>
-                </button>
+                </Button>
             </PageHeader>
 
             <ReadingRhythm />
+
+            {totalBooks === 0 && (
+                <section className="mb-8 border border-[var(--color-border)] bg-[var(--color-surface)] p-6 text-center">
+                    <p className="text-sm text-[color:var(--color-text-primary)] mb-1">No books in your library yet</p>
+                    <p className="text-xs text-[color:var(--color-text-muted)] mb-4">
+                        Import books or browse Discover to start tracking your reading statistics.
+                    </p>
+                    <Button variant="primary" onClick={() => setRoute("library")}>
+                        Go to Library
+                    </Button>
+                </section>
+            )}
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 mb-8 sm:mb-10">
                 <StatCard
@@ -498,9 +511,9 @@ export function StatisticsPage() {
                                             />
                                         </div>
                                         <div className="flex-1 min-w-0">
-                                            <h4 className="text-sm text-[color:var(--color-text-primary)] truncate group-hover:text-[color:var(--color-accent)] transition-colors">
+                                            <h3 className="text-sm text-[color:var(--color-text-primary)] truncate group-hover:text-[color:var(--color-accent)] transition-colors">
                                                 {book.title}
-                                            </h4>
+                                            </h3>
                                             <p className="text-xs text-[color:var(--color-text-secondary)] truncate">
                                                 {normalizeAuthor(book.author) || "Unknown Author"}
                                             </p>
