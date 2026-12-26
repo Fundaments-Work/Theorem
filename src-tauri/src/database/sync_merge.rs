@@ -87,14 +87,18 @@ fn upsert_synced_annotation(
                 *conflicts += 1;
             }
         }
-        let local_at = existing_val
+        // As `mergeAnnotations`: an annotation never edited counts from its
+        // creation, and this device's copy stays when neither is newer.
+        let changed_at = |annotation: &serde_json::Value| {
+            parse_sync_date(annotation.get("updatedAt"))
+                .or_else(|| parse_sync_date(annotation.get("createdAt")))
+                .unwrap_or(0)
+        };
+        if existing_val
             .as_ref()
-            .and_then(|v| parse_sync_date(v.get("updatedAt")));
-        let incoming_at = parse_sync_date(incoming.get("updatedAt"));
-        if let (Some(local_at), Some(incoming_at)) = (local_at, incoming_at) {
-            if local_at > incoming_at {
-                return Ok(false);
-            }
+            .is_some_and(|local| changed_at(local) >= changed_at(incoming))
+        {
+            return Ok(false);
         }
     }
     connection.execute(
@@ -108,83 +112,272 @@ fn upsert_synced_annotation(
     Ok(true)
 }
 
+/// [`upsert_synced_annotation`], with the annotation moved to this device's id
+/// of the book it belongs to.
+fn upsert_annotation_of_local_book(
+    connection: &Connection,
+    id: &str,
+    book_id: &str,
+    incoming: &serde_json::Value,
+    incoming_json: &str,
+    conflicts: &mut usize,
+) -> rusqlite::Result<bool> {
+    let local_id = local_book_id(connection, book_id)?;
+    if local_id == book_id {
+        return upsert_synced_annotation(
+            connection,
+            id,
+            book_id,
+            incoming,
+            incoming_json,
+            conflicts,
+        );
+    }
+    let mut moved = incoming.clone();
+    moved["bookId"] = serde_json::Value::String(local_id.clone());
+    let moved_json = moved.to_string();
+    upsert_synced_annotation(connection, id, &local_id, &moved, &moved_json, conflicts)
+}
+
+/// `local` followed by what only `incoming` has.
+fn union_json_lists(local: Option<&str>, incoming: Option<&str>) -> Option<Box<str>> {
+    let parse = |json: Option<&str>| {
+        json.and_then(|json| serde_json::from_str::<Vec<serde_json::Value>>(json).ok())
+    };
+    match (parse(local), parse(incoming)) {
+        (None, None) => None,
+        (local, incoming) => {
+            let mut all = local.unwrap_or_default();
+            for item in incoming.unwrap_or_default() {
+                if !all.contains(&item) {
+                    all.push(item);
+                }
+            }
+            Some(serde_json::Value::Array(all).to_string().into_boxed_str())
+        }
+    }
+}
+
+/// The meanings of `local`, plus those of providers only `incoming` has.
+fn merge_meanings(local: &str, incoming: &str) -> Box<str> {
+    let parse =
+        |json: &str| serde_json::from_str::<Vec<serde_json::Value>>(json).unwrap_or_default();
+    let mut all = parse(local);
+    for meaning in parse(incoming) {
+        if !all
+            .iter()
+            .any(|m| m.get("provider") == meaning.get("provider"))
+        {
+            all.push(meaning);
+        }
+    }
+    serde_json::Value::Array(all).to_string().into_boxed_str()
+}
+
+/// Stores a synced term. The same term is replaced by a newer copy; the same
+/// word under another id is merged into the term this device has, as
+/// `mergeVocabulary` in sync-import.ts does. Returns the stored id if anything
+/// changed.
 fn upsert_sync_vocabulary_term(
     connection: &Connection,
     term: &serde_json::Value,
 ) -> rusqlite::Result<Option<String>> {
-    let id = term.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let word = term.get("term").and_then(|v| v.as_str()).unwrap_or("");
-    if id.is_empty() || word.is_empty() {
+    let text = |field: &str| term.get(field).and_then(|v| v.as_str());
+    let (Some(id), Some(word)) = (
+        text("id").filter(|s| !s.is_empty()),
+        text("term").filter(|s| !s.is_empty()),
+    ) else {
+        return Ok(None);
+    };
+    let list = |field: &str| {
+        term.get(field)
+            .filter(|v| v.is_array())
+            .map(|v| v.to_string().into_boxed_str())
+    };
+    let created_at = parse_sync_date(term.get("createdAt"));
+    let incoming = SqliteVocabularyTerm {
+        id: id.into(),
+        term: word.into(),
+        normalized_term: text("normalizedTerm").unwrap_or(word).into(),
+        language: text("language").unwrap_or("en").into(),
+        phonetic: text("phonetic").map(Into::into),
+        audio_url: text("audioUrl").map(Into::into),
+        meanings_json: list("meanings").unwrap_or_else(|| "[]".into()),
+        provider_history_json: list("providerHistory").unwrap_or_else(|| "[]".into()),
+        source_book_id: text("sourceBookId").map(Into::into),
+        context_sentence: text("contextSentence").map(Into::into),
+        created_at: created_at.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+        updated_at: parse_sync_date(term.get("updatedAt")),
+        lookup_count: term.get("lookupCount").and_then(serde_json::Value::as_i64),
+        tags_json: list("tags"),
+        contexts_json: list("contexts"),
+    };
+    let Some(local) = find_vocabulary_term(
+        connection,
+        id,
+        &incoming.normalized_term,
+        &incoming.language,
+    )?
+    else {
+        sqlite_save_vocabulary_term_inner(connection, &incoming)?;
+        return Ok(Some(id.to_string()));
+    };
+
+    let local_at = local.updated_at.unwrap_or(local.created_at);
+    // A copy without any date cannot be newer than the one here.
+    let incoming_at = incoming.updated_at.or(created_at).unwrap_or(i64::MIN);
+    let lookup_count = local.lookup_count.max(incoming.lookup_count);
+    let merged = if local.id != incoming.id {
+        SqliteVocabularyTerm {
+            phonetic: local.phonetic.clone().or(incoming.phonetic),
+            audio_url: local.audio_url.clone().or(incoming.audio_url),
+            meanings_json: merge_meanings(&local.meanings_json, &incoming.meanings_json),
+            provider_history_json: union_json_lists(
+                Some(&local.provider_history_json),
+                Some(&incoming.provider_history_json),
+            )
+            .unwrap_or_else(|| "[]".into()),
+            source_book_id: local.source_book_id.clone().or(incoming.source_book_id),
+            context_sentence: local.context_sentence.clone().or(incoming.context_sentence),
+            updated_at: local.updated_at.max(incoming.updated_at),
+            lookup_count,
+            tags_json: union_json_lists(local.tags_json.as_deref(), incoming.tags_json.as_deref()),
+            contexts_json: union_json_lists(
+                local.contexts_json.as_deref(),
+                incoming.contexts_json.as_deref(),
+            ),
+            ..local.clone()
+        }
+    } else if incoming_at >= local_at {
+        SqliteVocabularyTerm {
+            // Versions before 1.6.6 do not send these.
+            source_book_id: incoming.source_book_id.or(local.source_book_id.clone()),
+            context_sentence: incoming.context_sentence.or(local.context_sentence.clone()),
+            tags_json: incoming.tags_json.or(local.tags_json.clone()),
+            contexts_json: incoming.contexts_json.or(local.contexts_json.clone()),
+            lookup_count,
+            created_at: local.created_at.min(incoming.created_at),
+            updated_at: incoming.updated_at.or(local.updated_at),
+            ..incoming
+        }
+    } else {
+        // An older copy of a term this device already has is not applied.
+        return Ok(None);
+    };
+    if merged == local {
         return Ok(None);
     }
-    let normalized_term = term
-        .get("normalizedTerm")
-        .and_then(|v| v.as_str())
-        .unwrap_or(word);
-    let language = term
-        .get("language")
-        .and_then(|v| v.as_str())
-        .unwrap_or("en");
-    let phonetic = term.get("phonetic").and_then(|v| v.as_str());
-    let audio_url = term.get("audioUrl").and_then(|v| v.as_str());
-    let meanings_json = term
-        .get("meanings")
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| "[]".to_string());
-    let provider_history_json = term
-        .get("providerHistory")
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| "[]".to_string());
-    let source_book_id = term.get("sourceBookId").and_then(|v| v.as_str());
-    let context_sentence = term.get("contextSentence").and_then(|v| v.as_str());
-    let created_at = parse_sync_date(term.get("createdAt")).unwrap_or_else(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64
-    });
-    let updated_at = parse_sync_date(term.get("updatedAt"));
+    sqlite_save_vocabulary_term_inner(connection, &merged)?;
+    Ok(Some(merged.id.to_string()))
+}
 
-    let changed = connection.execute(
-        r#"
-        INSERT INTO vocabulary (
-            id, term, normalized_term, language, phonetic, audio_url,
-            meanings_json, provider_history_json, source_book_id,
-            context_sentence, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-        ON CONFLICT(id) DO UPDATE SET
-            term = excluded.term,
-            normalized_term = excluded.normalized_term,
-            language = excluded.language,
-            phonetic = excluded.phonetic,
-            audio_url = excluded.audio_url,
-            meanings_json = excluded.meanings_json,
-            provider_history_json = excluded.provider_history_json,
-            source_book_id = excluded.source_book_id,
-            context_sentence = excluded.context_sentence,
-            created_at = MIN(vocabulary.created_at, excluded.created_at),
-            updated_at = excluded.updated_at
-        WHERE excluded.updated_at IS NULL
-            OR vocabulary.updated_at IS NULL
-            OR excluded.updated_at >= vocabulary.updated_at
-        "#,
-        params![
-            id,
-            word,
-            normalized_term,
-            language,
-            phonetic,
-            audio_url,
-            meanings_json,
-            provider_history_json,
-            source_book_id,
-            context_sentence,
-            created_at,
-            updated_at,
-        ],
-    )?;
-    // An older copy of a term this device already has is not applied.
-    Ok((changed > 0).then(|| id.to_string()))
+/// Remembers, on this device only, that a peer's feed is the one stored here
+/// under another id, for articles that arrive later under the peer's id.
+const FEED_ALIAS_PREFIX: &str = "rss_feed_alias:";
+
+/// The id under which this device has the feed a peer calls `id`.
+fn local_feed_id(connection: &Connection, id: &str) -> rusqlite::Result<String> {
+    let alias: Option<String> = connection
+        .prepare_cached(
+            "SELECT kv.value FROM kv_store kv JOIN rss_feeds f ON f.id = kv.value WHERE kv.key = ?1",
+        )?
+        .query_row([format!("{FEED_ALIAS_PREFIX}{id}")], |row| row.get(0))
+        .optional()?;
+    Ok(alias.unwrap_or_else(|| id.to_string()))
+}
+
+fn rss_feed_where(
+    connection: &Connection,
+    condition: &str,
+    value: &str,
+) -> rusqlite::Result<Option<RssFeedDto>> {
+    connection
+        .prepare_cached(&format!(
+            "SELECT id, title, url, site_url, description, icon_url, last_fetched, added_at, error_message, unread_count
+             FROM rss_feeds WHERE {condition} LIMIT 1"
+        ))?
+        .query_row([value], map_rss_feed_row)
+        .optional()
+}
+
+/// Stores a synced feed. A feed with the same address is the same feed,
+/// whatever its id. The copy that was fetched last gives the details; what it
+/// lacks is kept. Returns the stored id if anything changed.
+fn upsert_sync_rss_feed(
+    connection: &Connection,
+    feed: &serde_json::Value,
+) -> rusqlite::Result<Option<String>> {
+    let text = |field: &str| {
+        feed.get(field)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+    };
+    let (Some(id), Some(url)) = (text("id"), text("url")) else {
+        return Ok(None);
+    };
+    let by_id = rss_feed_where(connection, "id = ?1", id)?;
+    let known = by_id.as_ref().is_some_and(|f| !f.url.is_empty());
+    let same_url = if known {
+        None
+    } else {
+        rss_feed_where(connection, "url = ?1", url)?
+    };
+    if let Some(local) = &same_url {
+        connection.execute(
+            "INSERT INTO kv_store(key, value, updated_at) VALUES(?1, ?2, unixepoch()) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![format!("{FEED_ALIAS_PREFIX}{id}"), &*local.id],
+        )?;
+        // Articles that arrived before their feed wait under the peer's id.
+        connection.execute(
+            "UPDATE rss_articles SET feed_id = ?1 WHERE feed_id = ?2",
+            params![&*local.id, id],
+        )?;
+        connection.execute("DELETE FROM rss_feeds WHERE id = ?1", params![id])?;
+    }
+
+    let fetched = parse_sync_date(feed.get("lastFetched"));
+    let owned = |field: &str| text(field).map(Box::<str>::from);
+    let local = same_url.or(by_id);
+    let next = match &local {
+        Some(local) => {
+            let newer = fetched >= local.last_fetched;
+            let pick = |incoming: Option<Box<str>>, local: &Option<Box<str>>| {
+                if newer {
+                    incoming.or_else(|| local.clone())
+                } else {
+                    local.clone().or(incoming)
+                }
+            };
+            let blank = |s: &str| (!s.is_empty()).then(|| Box::<str>::from(s));
+            RssFeedDto {
+                id: local.id.clone(),
+                title: pick(owned("title"), &blank(&local.title)).unwrap_or_default(),
+                url: blank(&local.url).unwrap_or_else(|| url.into()),
+                site_url: pick(owned("siteUrl"), &local.site_url),
+                description: pick(owned("description"), &local.description),
+                icon_url: pick(owned("iconUrl"), &local.icon_url),
+                last_fetched: fetched.max(local.last_fetched),
+                ..local.clone()
+            }
+        }
+        None => RssFeedDto {
+            id: id.into(),
+            title: owned("title").unwrap_or_default(),
+            url: url.into(),
+            site_url: owned("siteUrl"),
+            description: owned("description"),
+            icon_url: owned("iconUrl"),
+            last_fetched: fetched,
+            added_at: parse_sync_date(feed.get("addedAt")),
+            error_message: None,
+            unread_count: 0,
+        },
+    };
+    if local.as_ref() == Some(&next) {
+        return Ok(None);
+    }
+    sqlite_save_rss_feed_inner(connection, &next)?;
+    Ok(Some(next.id.to_string()))
 }
 
 fn upsert_sync_rss_article(
@@ -216,8 +409,7 @@ fn upsert_sync_rss_article(
         article
             .get("publishedAt")
             .or_else(|| article.get("published_at")),
-    )
-    .unwrap_or(0);
+    );
     let fetched_at = parse_sync_date(
         article
             .get("fetchedAt")
@@ -233,11 +425,18 @@ fn upsert_sync_rss_article(
         .or_else(|| article.get("is_favorite"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let is_saved = article
+        .get("isSaved")
+        .or_else(|| article.get("is_saved"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let feed_id = local_feed_id(connection, feed_id)?;
     let progress = article
         .get("progress")
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
 
+    // A blank row, hidden until the feed itself arrives: an article needs one.
     connection.execute(
         "INSERT OR IGNORE INTO rss_feeds (id, title, url, added_at, updated_at) VALUES (?1, '', '', unixepoch() * 1000, unixepoch())",
         params![feed_id],
@@ -248,18 +447,19 @@ fn upsert_sync_rss_article(
         INSERT INTO rss_articles (
             id, feed_id, title, author, url, summary,
             content_source, image_url, published_at, fetched_at,
-            is_read, is_favorite, progress, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, unixepoch() * 1000), ?11, ?12, ?13, unixepoch())
+            is_read, is_favorite, progress, is_saved, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, unixepoch() * 1000), ?11, ?12, ?13, ?14, unixepoch())
         ON CONFLICT(id) DO UPDATE SET
             feed_id = excluded.feed_id,
             title = excluded.title,
-            author = excluded.author,
+            author = COALESCE(excluded.author, rss_articles.author),
             url = excluded.url,
-            summary = excluded.summary,
-            content_source = excluded.content_source,
-            image_url = excluded.image_url,
-            published_at = excluded.published_at,
-            fetched_at = excluded.fetched_at,
+            summary = COALESCE(excluded.summary, rss_articles.summary),
+            content_source = COALESCE(excluded.content_source, rss_articles.content_source),
+            image_url = COALESCE(excluded.image_url, rss_articles.image_url),
+            published_at = COALESCE(excluded.published_at, rss_articles.published_at),
+            fetched_at = COALESCE(?10, rss_articles.fetched_at),
+            is_saved = MAX(rss_articles.is_saved, excluded.is_saved),
             is_read = MAX(rss_articles.is_read, excluded.is_read),
             is_favorite = MAX(rss_articles.is_favorite, excluded.is_favorite),
             progress = MAX(rss_articles.progress, excluded.progress),
@@ -279,6 +479,7 @@ fn upsert_sync_rss_article(
             if is_read { 1 } else { 0 },
             if is_favorite { 1 } else { 0 },
             progress,
+            if is_saved { 1 } else { 0 },
         ],
     )?;
 
@@ -292,8 +493,8 @@ fn upsert_sync_rss_article(
             INSERT INTO rss_article_content (article_id, content, full_content, updated_at)
             VALUES (?1, ?2, ?3, unixepoch())
             ON CONFLICT(article_id) DO UPDATE SET
-                content = excluded.content,
-                full_content = excluded.full_content,
+                content = CASE WHEN length(excluded.content) < length(rss_article_content.content) THEN rss_article_content.content ELSE excluded.content END,
+                full_content = CASE WHEN length(excluded.full_content) >= length(COALESCE(rss_article_content.full_content, '')) THEN excluded.full_content ELSE rss_article_content.full_content END,
                 updated_at = unixepoch()
             "#,
             params![id, content, full_content],
@@ -394,7 +595,15 @@ fn drop_older_fields(existing: &serde_json::Value, incoming: &mut serde_json::Va
             for field in BOOK_EDITABLE_FIELDS {
                 obj.remove(*field);
             }
-            obj.remove("blobHash");
+            // A copy without a blob hash still learns it: only a device that
+            // uploaded the book knows it.
+            if existing
+                .get("blobHash")
+                .and_then(|v| v.as_str())
+                .is_some_and(|hash| !hash.is_empty())
+            {
+                obj.remove("blobHash");
+            }
         }
         if drop_reading {
             for field in BOOK_READING_FIELDS {
@@ -422,6 +631,138 @@ fn is_syncable_kv_key(key: &str) -> bool {
         "settings" | "reading_stats" | "collections" | "rss_feeds"
     ) || key.starts_with("collection:")
         || key.starts_with("cover:")
+}
+
+/// An audio track played from the web, with the parts that have a web address
+/// and the first of them as its file (as `mergeBooks` stores it).
+fn streaming_audio_track(track: &serde_json::Value) -> Option<serde_json::Value> {
+    let parts: Vec<serde_json::Value> = track
+        .get("parts")?
+        .as_array()?
+        .iter()
+        .filter(|part| {
+            part.get("url")
+                .and_then(|url| url.as_str())
+                .and_then(|url| url::Url::parse(url).ok())
+                .is_some_and(|url| matches!(url.scheme(), "http" | "https"))
+        })
+        .cloned()
+        .collect();
+    let first = parts.first()?.get("url")?.clone();
+    let mut track = track.clone();
+    track["filePath"] = first;
+    track["parts"] = serde_json::Value::Array(parts);
+    Some(track)
+}
+
+/// Remembers, on this device only, that a peer's book is the one stored here
+/// under another id (the same file, added on both), for its annotations and
+/// cover, which keep arriving under the peer's id.
+const BOOK_ALIAS_PREFIX: &str = "book_alias:";
+
+/// The id under which this device has the book a peer calls `id`.
+fn local_book_id(connection: &Connection, id: &str) -> rusqlite::Result<String> {
+    let alias: Option<String> = connection
+        .prepare_cached(
+            "SELECT kv.value FROM kv_store kv JOIN book_metadata m ON m.book_id = kv.value
+             WHERE kv.key = ?1 AND NOT EXISTS (SELECT 1 FROM book_metadata WHERE book_id = ?2)",
+        )?
+        .query_row(params![format!("{BOOK_ALIAS_PREFIX}{id}"), id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(alias.unwrap_or_else(|| id.to_string()))
+}
+
+/// Records that `peer_id` is the book `local_id`, and moves what already
+/// arrived under the peer's id to it.
+fn alias_book(connection: &Connection, peer_id: &str, local_id: &str) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO kv_store(key, value, updated_at) VALUES(?1, ?2, unixepoch()) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![format!("{BOOK_ALIAS_PREFIX}{peer_id}"), local_id],
+    )?;
+    connection.execute(
+        "UPDATE book_annotations SET book_id = ?1, annotation_json = json_set(annotation_json, '$.bookId', ?1)
+         WHERE book_id = ?2 AND json_valid(annotation_json)",
+        params![local_id, peer_id],
+    )?;
+    // The placeholder those annotations or a cover needed.
+    connection.execute("DELETE FROM covers WHERE book_id = ?1", params![peer_id])?;
+    connection.execute(
+        "DELETE FROM books WHERE id = ?1 AND length(data) = 0
+         AND NOT EXISTS (SELECT 1 FROM book_metadata WHERE book_id = ?1)
+         AND NOT EXISTS (SELECT 1 FROM book_annotations WHERE book_id = ?1)",
+        params![peer_id],
+    )?;
+    Ok(())
+}
+
+/// Stores a synced `cover:{bookId}` entry unless this device has a newer
+/// cover. Returns false for an entry that is not a cover.
+fn merge_synced_cover(
+    connection: &Connection,
+    key_id: &str,
+    value: &str,
+) -> rusqlite::Result<bool> {
+    let Ok(entry) = serde_json::from_str::<serde_json::Value>(value) else {
+        return Ok(false);
+    };
+    let text = |field: &str| entry.get(field).and_then(|v| v.as_str());
+    let updated_at = text("updatedAt").filter(|at| {
+        parse_sync_date(Some(&serde_json::Value::String((*at).to_string()))).is_some()
+    });
+    let removed = entry.get("removed") == Some(&serde_json::Value::Bool(true));
+    let Some(data_url) = text("dataUrl").filter(|url| {
+        text("id") == Some(key_id)
+            && url.starts_with("data:image/")
+            && url.len() <= theorem_sync_core::sync_engine::MAX_COVER_DATA_URL_CHARS
+            && (!removed || updated_at.is_some())
+    }) else {
+        return Ok(false);
+    };
+    if !crate::sync_access::is_valid_book_id(key_id) {
+        return Ok(true);
+    }
+    let book_id = local_book_id(connection, key_id)?;
+    let mut book = sqlite_get_book_metadata_inner(connection, &book_id)?
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
+    let local_at = book
+        .as_ref()
+        .and_then(|book| parse_sync_date(book.get("coverUpdatedAt")))
+        .unwrap_or(0);
+    if local_at > parse_sync_date(entry.get("updatedAt")).unwrap_or(0) {
+        return Ok(true);
+    }
+    if removed {
+        connection.execute("DELETE FROM covers WHERE book_id = ?1", params![book_id])?;
+    } else if sqlite_get_cover_image_inner(connection, &book_id)?.as_deref() != Some(data_url) {
+        sqlite_save_cover_image_inner(connection, &book_id, data_url)?;
+    }
+    // Copies kept here by versions before 1.6.6.
+    connection.execute(
+        "DELETE FROM kv_store WHERE key = ?1",
+        params![format!("cover:{key_id}")],
+    )?;
+    if let Some(fields) = book.as_mut().and_then(|book| book.as_object_mut()) {
+        let before = fields.clone();
+        fields.insert("coverExtractionDone".into(), true.into());
+        if let Some(at) = updated_at {
+            fields.insert("coverUpdatedAt".into(), at.into());
+        }
+        if removed {
+            fields.insert("coverPath".into(), "".into());
+            fields.remove("coverBlobHash");
+        } else if theorem_sync_core::sync_engine::is_inline_cover(Some(data_url)) {
+            fields.insert("coverPath".into(), data_url.into());
+        }
+        if *fields != before {
+            connection.execute(
+                "UPDATE book_metadata SET metadata_json = ?2, updated_at = unixepoch() WHERE book_id = ?1",
+                params![book_id, serde_json::Value::Object(fields.clone()).to_string()],
+            )?;
+        }
+    }
+    Ok(true)
 }
 
 fn merge_book_metadata_json(
@@ -478,6 +819,9 @@ fn merge_book_metadata_json(
             }
             if k == "audioTrack" {
                 let Some(local_path) = existing_audio_path.as_deref() else {
+                    if let Some(track) = streaming_audio_track(v) {
+                        merged_obj.insert("audioTrack".to_string(), track);
+                    }
                     continue;
                 };
                 if let Some(mut inc_track) = v.as_object().cloned() {
@@ -503,8 +847,24 @@ fn merge_book_metadata_json(
             merged_obj.insert(k.clone(), v.clone());
         }
 
-        if existing_audio_path.is_none() {
+        // Without a local file or a stream address there is nothing to play.
+        let playable = merged_obj
+            .get("audioTrack")
+            .and_then(|v| v.get("filePath"))
+            .and_then(|p| p.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if playable.is_none() {
             merged_obj.remove("audioTrack");
+        }
+        let streamed_audiobook = existing_json.is_none()
+            && merged_obj.get("format").and_then(|v| v.as_str()) == Some("audiobook");
+        let stream = playable.filter(|_| streamed_audiobook);
+        if let Some(url) = &stream {
+            merged_obj.insert(
+                "filePath".to_string(),
+                serde_json::Value::String(url.clone()),
+            );
         }
         merged_obj.insert(
             "id".to_string(),
@@ -545,10 +905,10 @@ fn merge_book_metadata_json(
                 }
             }
         } else {
-            // New book from peer sync without local cache file: mark as syncedWithoutFile: true
+            // A new book has no file here yet, unless it plays from the web.
             merged_obj.insert(
                 "syncedWithoutFile".to_string(),
-                serde_json::Value::Bool(true),
+                serde_json::Value::Bool(stream.is_none()),
             );
         }
 
@@ -672,6 +1032,7 @@ fn merge_synced_book(
         if tombstoned_books.contains(&existing_id) {
             return Ok(None);
         }
+        alias_book(connection, book_id, &existing_id)?;
         (existing_id, Some(existing_json))
     } else {
         (book_id.to_string(), None)
@@ -773,6 +1134,12 @@ pub fn sqlite_merge_sync_entries_with_dir(
     Ok(result)
 }
 
+/// Whether the book was added after a book with the same file was deleted: it
+/// was imported again, and stays.
+fn added_after(book: &serde_json::Value, deleted_at: i64) -> bool {
+    parse_sync_date(book.get("addedAt")).is_some_and(|added_at| added_at > deleted_at)
+}
+
 fn merge_sync_entries_rows(
     connection: &Connection,
     entries: std::collections::HashMap<String, String>,
@@ -797,14 +1164,15 @@ fn merge_sync_entries_rows(
     // Per-entity doc keys (`anno:*`, `book:*`, `cover:*`) outlive the deletion,
     // so the same batch routinely carries both the tombstone and the stale entry.
     let mut tombstoned_books: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut tombstoned_book_hashes: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
+    // Content hash (lower case) -> when the book was deleted.
+    let mut tombstoned_book_hashes: HashMap<String, i64> = HashMap::new();
     let mut tombstoned_annotations: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let mut tombstoned_vocabulary: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let mut tombstoned_rss_articles: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    let mut tombstoned_feeds: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     // 1. Process tombstones first if present (both list and per-item `tomb:*`)
     let mut collected_tombstones: Vec<serde_json::Value> = Vec::new();
@@ -857,13 +1225,24 @@ fn merge_sync_entries_rows(
                 )?;
                 deleted_books.push(id.to_string());
                 if let Some(hash) = tombstone_hash {
-                    tombstoned_book_hashes.insert(hash.to_lowercase());
+                    let deleted_at = parse_sync_date(ts.get("deletedAt")).unwrap_or(i64::MAX);
+                    tombstoned_book_hashes
+                        .entry(hash.to_lowercase())
+                        .and_modify(|at| *at = deleted_at.max(*at))
+                        .or_insert(deleted_at);
                     let mut stmt = connection.prepare(
-                        "SELECT book_id FROM book_metadata WHERE LOWER(json_extract(metadata_json, '$.contentHash')) = LOWER(?1)",
+                        "SELECT book_id, metadata_json FROM book_metadata WHERE LOWER(json_extract(metadata_json, '$.contentHash')) = LOWER(?1)",
                     )?;
                     let dup_ids: Vec<String> = stmt
-                        .query_map(params![hash], |row| row.get::<_, String>(0))?
+                        .query_map(params![hash], |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        })?
                         .filter_map(Result::ok)
+                        .filter(|(_, json)| {
+                            serde_json::from_str(json)
+                                .map_or(true, |book| !added_after(&book, deleted_at))
+                        })
+                        .map(|(id, _)| id)
                         .collect();
                     for dup_id in dup_ids {
                         tombstoned_books.insert(dup_id.clone());
@@ -896,6 +1275,11 @@ fn merge_sync_entries_rows(
                 deleted_rss_articles.push(id.to_string());
             }
             "rss_feed" | "feed" => {
+                tombstoned_feeds.insert(id.to_string());
+                connection.execute(
+                    "DELETE FROM kv_store WHERE key = ?1",
+                    params![format!("{FEED_ALIAS_PREFIX}{id}")],
+                )?;
                 connection.execute(
                     "DELETE FROM rss_article_content WHERE article_id IN (SELECT id FROM rss_articles WHERE feed_id = ?1)",
                     params![id],
@@ -907,14 +1291,48 @@ fn merge_sync_entries_rows(
         }
     }
 
+    let deleted_by_hash = |book: &serde_json::Value| {
+        book.get("contentHash")
+            .and_then(|v| v.as_str())
+            .and_then(|hash| tombstoned_book_hashes.get(&hash.to_lowercase()))
+            .is_some_and(|deleted_at| !added_after(book, *deleted_at))
+    };
+    let in_deleted_feed = |article: &serde_json::Value| {
+        article
+            .get("feedId")
+            .or_else(|| article.get("feed_id"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|feed| tombstoned_feeds.contains(feed))
+    };
     let mut record_domain = |d: &str| {
         if !domains_updated.iter().any(|existing| existing == d) {
             domains_updated.push(d.to_string());
         }
     };
 
-    // 2. Process all entries
+    // 2. Feeds before their articles, which may use a peer's id for the feed.
     for (key, value) in &entries {
+        let feeds = if key == "rss_feeds" {
+            serde_json::from_str::<Vec<serde_json::Value>>(value).unwrap_or_default()
+        } else if key.starts_with("rss_feed:") {
+            serde_json::from_str(value).map_or_else(|_| Vec::new(), |feed| vec![feed])
+        } else {
+            continue;
+        };
+        for feed in &feeds {
+            let id = feed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if !tombstoned_feeds.contains(id) && upsert_sync_rss_feed(connection, feed)?.is_some() {
+                record_domain("rss_feeds");
+            }
+        }
+    }
+
+    // 3. Everything else: books first, since annotations and covers may use a
+    // peer's id for a book that is stored here under another one.
+    let mut ordered: Vec<(&String, &String)> = entries.iter().collect();
+    ordered.sort_by_key(|(key, _)| !(key.starts_with("book:") || *key == "books"));
+    let mut collections: Vec<serde_json::Value> = Vec::new();
+    for (key, value) in ordered {
         if key == "deletion_tombstones" {
             connection.execute(
                 "INSERT INTO kv_store(key, value, updated_at) VALUES(?1, ?2, unixepoch()) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
@@ -930,11 +1348,7 @@ fn merge_sync_entries_rows(
             let Ok(book_val) = serde_json::from_str::<serde_json::Value>(value) else {
                 continue;
             };
-            if book_val
-                .get("contentHash")
-                .and_then(|v| v.as_str())
-                .is_some_and(|h| tombstoned_book_hashes.contains(h))
-            {
+            if deleted_by_hash(&book_val) {
                 continue;
             }
             if let Some(target_id) = merge_synced_book(
@@ -959,9 +1373,7 @@ fn merge_sync_entries_rows(
                     if let Some(book_id) = b.get("id").and_then(|v| v.as_str()) {
                         if tombstoned_books.contains(book_id)
                             || !crate::sync_access::is_valid_book_id(book_id)
-                            || b.get("contentHash")
-                                .and_then(|v| v.as_str())
-                                .is_some_and(|h| tombstoned_book_hashes.contains(h))
+                            || deleted_by_hash(b)
                         {
                             continue;
                         }
@@ -1007,7 +1419,7 @@ fn merge_sync_entries_rows(
                 if !book_id.is_empty()
                     && !tombstoned_annotations.contains(&id)
                     && !tombstoned_books.contains(book_id)
-                    && upsert_synced_annotation(
+                    && upsert_annotation_of_local_book(
                         connection,
                         &id,
                         book_id,
@@ -1035,7 +1447,7 @@ fn merge_sync_entries_rows(
                             && !tombstoned_books.contains(book_id)
                         {
                             let ann_json = serde_json::to_string(a).unwrap_or_default();
-                            if upsert_synced_annotation(
+                            if upsert_annotation_of_local_book(
                                 connection,
                                 id,
                                 book_id,
@@ -1090,7 +1502,10 @@ fn merge_sync_entries_rows(
         } else if key.starts_with("rss_article:") {
             if let Ok(art_val) = serde_json::from_str::<serde_json::Value>(value) {
                 let art_id = art_val.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                if !art_id.is_empty() && !tombstoned_rss_articles.contains(art_id) {
+                if !art_id.is_empty()
+                    && !tombstoned_rss_articles.contains(art_id)
+                    && !in_deleted_feed(&art_val)
+                {
                     if let Some(id) = upsert_sync_rss_article(connection, &art_val)? {
                         updated_rss_articles.push(id);
                         record_domain("rss_articles");
@@ -1102,7 +1517,10 @@ fn merge_sync_entries_rows(
                 if let Some(arts_vec) = parsed.as_array() {
                     for a in arts_vec {
                         let art_id = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                        if !art_id.is_empty() && !tombstoned_rss_articles.contains(art_id) {
+                        if !art_id.is_empty()
+                            && !tombstoned_rss_articles.contains(art_id)
+                            && !in_deleted_feed(a)
+                        {
                             if let Some(id) = upsert_sync_rss_article(connection, a)? {
                                 updated_rss_articles.push(id);
                             }
@@ -1118,6 +1536,25 @@ fn merge_sync_entries_rows(
                 if tombstoned_books.contains(book_id) {
                     continue;
                 }
+                if merge_synced_cover(connection, book_id, value)? {
+                    record_domain(key);
+                    continue;
+                }
+            }
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(value) {
+                match key.as_str() {
+                    "settings" => {
+                        merge_settings_state(connection, &parsed)?;
+                    }
+                    "reading_stats" => {
+                        merge_stats_state(connection, &parsed)?;
+                    }
+                    "collections" => {
+                        collections.extend(parsed.as_array().cloned().unwrap_or_default());
+                    }
+                    key if key.starts_with("collection:") => collections.push(parsed),
+                    _ => {}
+                }
             }
             connection.execute(
                 "INSERT INTO kv_store(key, value, updated_at) VALUES(?1, ?2, unixepoch()) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
@@ -1126,6 +1563,8 @@ fn merge_sync_entries_rows(
             record_domain(key);
         }
     }
+
+    merge_library_state(connection, &collections, &collected_tombstones)?;
 
     fn dedup(v: &mut Vec<String>) {
         let mut seen = std::collections::HashSet::new();
@@ -1236,6 +1675,337 @@ mod tests {
         )
         .optional()
         .unwrap()
+    }
+
+    fn feed(id: &str, title: &str, fetched: i64) -> String {
+        format!(
+            r#"{{"id":"{id}","title":"{title}","url":"https://news.example/rss","siteUrl":null,"description":null,"iconUrl":null,"lastFetched":{fetched},"addedAt":1000,"errorMessage":null,"unreadCount":4}}"#
+        )
+    }
+
+    /// #262: feeds were kept as an unread kv value and never reached the table.
+    #[test]
+    fn synced_feeds_are_stored_without_replacing_newer_details() {
+        let conn = setup_db();
+        let result = merge_one(&conn, "rss_feed:f1", &feed("f1", "News", 5000));
+        assert!(result.domains_updated.contains(&"rss_feeds".to_string()));
+        merge_one(
+            &conn,
+            "rss_feeds",
+            &format!("[{}]", feed("f1", "Old", 4000)),
+        );
+        let feeds = sqlite_get_rss_feeds_inner(&conn).unwrap();
+        assert_eq!(feeds.len(), 1);
+        assert_eq!(&*feeds[0].title, "News");
+        assert_eq!(feeds[0].last_fetched, Some(5000));
+        merge_one(&conn, "rss_feed:f1", &feed("f1", "Newest", 6000));
+        assert_eq!(
+            &*sqlite_get_rss_feeds_inner(&conn).unwrap()[0].title,
+            "Newest"
+        );
+    }
+
+    #[test]
+    fn an_article_before_its_feed_shows_no_blank_feed() {
+        let conn = setup_db();
+        let article =
+            r#"{"id":"a1","feedId":"f1","title":"T","url":"https://e.x/1","content":"c"}"#;
+        merge_one(&conn, "rss_article:a1", article);
+        assert!(sqlite_get_rss_feeds_inner(&conn).unwrap().is_empty());
+        let sent = collect_sqlite_sync_entries_inner(&conn, false).unwrap();
+        assert!(!sent.iter().any(|entry| entry.key.starts_with("rss_")));
+
+        merge_one(&conn, "rss_feed:f1", &feed("f1", "News", 1));
+        assert_eq!(
+            &*sqlite_get_rss_feeds_inner(&conn).unwrap()[0].title,
+            "News"
+        );
+        let sent = collect_sqlite_sync_entries_inner(&conn, false).unwrap();
+        assert!(sent.iter().any(|entry| entry.key == "rss_article:a1"));
+    }
+
+    #[test]
+    fn a_feed_both_devices_added_stays_one_feed() {
+        let conn = setup_db();
+        merge_one(&conn, "rss_feed:mine", &feed("mine", "News", 1));
+        merge_one(
+            &conn,
+            "rss_article:a1",
+            r#"{"id":"a1","feedId":"theirs","title":"T","url":"https://e.x/1"}"#,
+        );
+        merge_one(&conn, "rss_feed:theirs", &feed("theirs", "News", 2));
+        merge_one(
+            &conn,
+            "rss_article:a2",
+            r#"{"id":"a2","feedId":"theirs","title":"T","url":"https://e.x/2"}"#,
+        );
+        assert_eq!(sqlite_get_rss_feeds_inner(&conn).unwrap().len(), 1);
+        let articles = sqlite_get_rss_articles_inner(&conn, Some("mine"), None, None).unwrap();
+        assert_eq!(articles.len(), 2);
+    }
+
+    /// #270: the batch that deletes a feed still carries its articles.
+    #[test]
+    fn articles_of_a_feed_deleted_in_the_same_batch_do_not_return() {
+        let conn = setup_db();
+        let entries = std::collections::HashMap::from([
+            (
+                "tomb:feed:f1".to_string(),
+                r#"{"entityId":"f1","entityType":"feed","deletedAt":"2026-12-01T00:00:00Z"}"#
+                    .to_string(),
+            ),
+            ("rss_feed:f1".to_string(), feed("f1", "News", 1)),
+            (
+                "rss_article:a1".to_string(),
+                r#"{"id":"a1","feedId":"f1","title":"T","url":"https://e.x/1"}"#.to_string(),
+            ),
+        ]);
+        sqlite_merge_sync_entries_inner(&conn, entries).unwrap();
+        let rows: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM rss_feeds) + (SELECT COUNT(*) FROM rss_articles)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    /// #267: an update without them erased the saved flag, dates and full text.
+    #[test]
+    fn a_synced_article_keeps_what_the_update_lacks() {
+        let conn = setup_db();
+        seed_feed(&conn, "f1");
+        merge_one(
+            &conn,
+            "rss_article:a1",
+            r#"{"id":"a1","feedId":"f1","title":"T","url":"https://e.x/1","author":"A","content":"c","fullContent":"full","isSaved":true,"publishedAt":5000,"fetchedAt":6000}"#,
+        );
+        merge_one(
+            &conn,
+            "rss_article:a1",
+            r#"{"id":"a1","feedId":"f1","title":"T","url":"https://e.x/1","author":null,"content":"","publishedAt":null}"#,
+        );
+        let article = &sqlite_get_rss_articles_inner(&conn, None, None, None).unwrap()[0];
+        assert!(article.is_saved);
+        assert_eq!(article.author.as_deref(), Some("A"));
+        assert_eq!(article.published_at, Some(5000));
+        assert_eq!(article.fetched_at, Some(6000));
+        let content = sqlite_get_rss_article_content_inner(&conn, "a1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(&*content.content, "c");
+        assert_eq!(content.full_content.as_deref(), Some("full"));
+
+        merge_one(
+            &conn,
+            "rss_article:a2",
+            r#"{"id":"a2","feedId":"f1","title":"T","url":"https://e.x/2"}"#,
+        );
+        let undated = sqlite_get_rss_article_inner(&conn, "a2").unwrap().unwrap();
+        assert_eq!(undated.published_at, None, "not 1970");
+    }
+
+    /// #266
+    #[test]
+    fn a_word_looked_up_on_both_devices_is_merged_with_all_its_details() {
+        let conn = setup_db();
+        merge_one(
+            &conn,
+            "vocab:mine",
+            r#"{"id":"mine","term":"Ephemeral","normalizedTerm":"ephemeral","language":"en","meanings":[{"provider":"a"}],"providerHistory":["a"],"createdAt":100,"updatedAt":2000,"lookupCount":2,"tags":["x"],"contexts":["one"]}"#,
+        );
+        let result = merge_one(
+            &conn,
+            "vocab:theirs",
+            r#"{"id":"theirs","term":"ephemeral","normalizedTerm":"ephemeral","language":"en","meanings":[{"provider":"b"}],"providerHistory":["b"],"createdAt":200,"updatedAt":1000,"lookupCount":7,"tags":["y"],"contexts":["two"]}"#,
+        );
+        assert_eq!(result.updated_vocabulary, vec!["mine".to_string()]);
+        let terms = sqlite_get_vocabulary_terms_inner(&conn).unwrap();
+        assert_eq!(terms.len(), 1);
+        let term = &terms[0];
+        assert_eq!(&*term.id, "mine");
+        assert_eq!(term.lookup_count, Some(7));
+        assert_eq!(term.tags_json.as_deref(), Some(r#"["x","y"]"#));
+        assert_eq!(term.contexts_json.as_deref(), Some(r#"["one","two"]"#));
+        assert!(term.meanings_json.contains("\"a\"") && term.meanings_json.contains("\"b\""));
+
+        // Sent on with every detail.
+        let sent = collect_sqlite_sync_entries_inner(&conn, false).unwrap();
+        let sent = &sent.iter().find(|e| e.key == "vocab:mine").unwrap().value;
+        let sent: serde_json::Value = serde_json::from_str(sent).unwrap();
+        assert_eq!(sent["lookupCount"], 7);
+        assert_eq!(sent["contexts"], serde_json::json!(["one", "two"]));
+    }
+
+    #[test]
+    fn a_word_without_dates_does_not_replace_a_dated_one() {
+        let conn = setup_db();
+        merge_one(
+            &conn,
+            "vocab:v1",
+            r#"{"id":"v1","term":"word","language":"en","meanings":["mine"],"createdAt":100}"#,
+        );
+        let result = merge_one(
+            &conn,
+            "vocab:v1",
+            r#"{"id":"v1","term":"word","language":"en","meanings":["theirs"]}"#,
+        );
+        assert!(result.updated_vocabulary.is_empty());
+    }
+
+    /// #269: annotations and covers of a book that is stored here under
+    /// another id went to a book that does not exist.
+    #[test]
+    fn annotations_and_cover_follow_a_book_stored_under_another_id() {
+        let conn = setup_db();
+        merge_one(
+            &conn,
+            "book:mine",
+            r#"{"id":"mine","title":"Dune","contentHash":"HASH"}"#,
+        );
+        let anno = |id: &str| {
+            format!(r#"{{"id":"{id}","bookId":"theirs","selectedText":"x","createdAt":5}}"#)
+        };
+        // One arrives before the book is known to be the same.
+        merge_one(&conn, "anno:theirs:early", &anno("early"));
+        let result = sqlite_merge_sync_entries_inner(
+            &conn,
+            std::collections::HashMap::from([
+                ("anno:theirs:a1".to_string(), anno("a1")),
+                (
+                    "book:theirs".to_string(),
+                    r#"{"id":"theirs","title":"Dune","contentHash":"hash"}"#.to_string(),
+                ),
+                (
+                    "cover:theirs".to_string(),
+                    r#"{"id":"theirs","dataUrl":"data:image/png;base64,AAAA","updatedAt":"2026-12-01T00:00:00.000Z"}"#.to_string(),
+                ),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(result.remapped_book_ids, vec!["theirs".to_string()]);
+        // And one later, on its own.
+        merge_one(&conn, "anno:theirs:late", &anno("late"));
+
+        let annotations = sqlite_get_book_annotations_inner(&conn, "mine").unwrap();
+        assert_eq!(annotations.len(), 3);
+        assert!(annotations.iter().all(|a| a.contains(r#""bookId":"mine""#)));
+        assert_eq!(
+            sqlite_get_cover_image_inner(&conn, "mine")
+                .unwrap()
+                .as_deref(),
+            Some("data:image/png;base64,AAAA")
+        );
+        let books: Vec<String> = conn
+            .prepare("SELECT id FROM books")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(books, ["mine"]);
+    }
+
+    /// #268: covers were kept a second time in kv_store, unread.
+    #[test]
+    fn a_synced_cover_is_stored_as_the_books_cover_and_can_be_removed() {
+        let conn = setup_db();
+        merge_one(&conn, "book:b1", r#"{"id":"b1","title":"Dune"}"#);
+        let cover = |data: &str, at: &str, removed: bool| {
+            format!(
+                r#"{{"id":"b1","dataUrl":"data:image/png;base64,{data}","updatedAt":"{at}","removed":{removed}}}"#
+            )
+        };
+        merge_one(
+            &conn,
+            "cover:b1",
+            &cover("AAAA", "2026-12-02T00:00:00.000Z", false),
+        );
+        assert!(kv_value(&conn, "cover:b1").is_none());
+        // An older cover does not replace it.
+        merge_one(
+            &conn,
+            "cover:b1",
+            &cover("BBBB", "2026-12-01T00:00:00.000Z", false),
+        );
+        assert_eq!(
+            sqlite_get_cover_image_inner(&conn, "b1")
+                .unwrap()
+                .as_deref(),
+            Some("data:image/png;base64,AAAA")
+        );
+        merge_one(
+            &conn,
+            "cover:b1",
+            &cover("AAAA", "2026-12-03T00:00:00.000Z", true),
+        );
+        assert!(sqlite_get_cover_image_inner(&conn, "b1").unwrap().is_none());
+
+        // The removal is sent on.
+        let sent = collect_sqlite_sync_entries_inner(&conn, false).unwrap();
+        let sent = &sent.iter().find(|e| e.key == "cover:b1").unwrap().value;
+        let sent: serde_json::Value = serde_json::from_str(sent).unwrap();
+        assert_eq!(sent["removed"], true);
+        assert_eq!(sent["updatedAt"], "2026-12-03T00:00:00.000Z");
+    }
+
+    /// #270: the hash was compared case-sensitively, and a book imported again
+    /// was deleted for as long as the old deletion was remembered.
+    #[test]
+    fn a_deletion_by_content_covers_every_spelling_but_not_a_new_import() {
+        let conn = setup_db();
+        let tombstone = (
+            "tomb:book:old".to_string(),
+            r#"{"entityId":"old","entityType":"book","contentHash":"abc","deletedAt":"2026-12-10T00:00:00Z"}"#.to_string(),
+        );
+        let result = sqlite_merge_sync_entries_inner(
+            &conn,
+            std::collections::HashMap::from([
+                tombstone,
+                (
+                    "book:copy".to_string(),
+                    r#"{"id":"copy","title":"T","contentHash":"ABC","addedAt":"2026-12-01T00:00:00Z"}"#.to_string(),
+                ),
+                (
+                    "book:again".to_string(),
+                    r#"{"id":"again","title":"T","contentHash":"ABC","addedAt":"2026-12-11T00:00:00Z"}"#.to_string(),
+                ),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(result.updated_books, vec!["again".to_string()]);
+    }
+
+    #[test]
+    fn a_never_edited_copy_does_not_replace_an_edited_annotation() {
+        let conn = setup_db();
+        merge_one(
+            &conn,
+            "anno:b1:a1",
+            r#"{"id":"a1","bookId":"b1","noteContent":"mine","createdAt":100,"updatedAt":200}"#,
+        );
+        let result = merge_one(
+            &conn,
+            "anno:b1:a1",
+            r#"{"id":"a1","bookId":"b1","createdAt":100}"#,
+        );
+        assert!(result.updated_annotations.is_empty());
+    }
+
+    #[test]
+    fn an_audiobook_streamed_from_the_web_keeps_its_parts() {
+        let conn = setup_db();
+        merge_one(
+            &conn,
+            "book:b1",
+            r#"{"id":"b1","title":"T","format":"audiobook","audioTrack":{"filePath":"/theirs","parts":[{"url":"https://a.example/1.mp3"},{"url":"file:///etc/passwd"}]}}"#,
+        );
+        let book = stored_book(&conn, "b1");
+        assert_eq!(book["filePath"], "https://a.example/1.mp3");
+        assert_eq!(book["syncedWithoutFile"], false);
+        assert_eq!(book["audioTrack"]["filePath"], "https://a.example/1.mp3");
+        assert_eq!(book["audioTrack"]["parts"].as_array().unwrap().len(), 1);
     }
 
     #[test]

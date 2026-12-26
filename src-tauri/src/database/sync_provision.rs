@@ -77,8 +77,15 @@ pub fn save_provision_hashes_inner(
     save_provision_hashes_to_table(connection, "sync_provision_state", updates)
 }
 
+/// Forgets what was written to the paired docs, so everything is written again.
+/// The app's own flag goes too: it reads it right after the sync node started,
+/// before it can hear `sync-needs-reprovision`.
 pub fn clear_provision_hashes_inner(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute("DELETE FROM sync_provision_state", [])?;
+    connection.execute(
+        "DELETE FROM kv_store WHERE key = 'theorem_sync_provisioned'",
+        [],
+    )?;
     Ok(())
 }
 
@@ -137,6 +144,9 @@ pub fn collect_sqlite_tombstones_inner(
     Ok(out)
 }
 
+/// A blank cover, for the entry that says a book's cover was removed.
+const REMOVED_COVER_PLACEHOLDER: &str = "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%202%203%22%3E%3Crect%20width%3D%222%22%20height%3D%223%22%20fill%3D%22%23d6d3cd%22%2F%3E%3C%2Fsvg%3E";
+
 fn vocabulary_term_to_sync_json(term: &SqliteVocabularyTerm) -> serde_json::Value {
     let meanings: serde_json::Value =
         serde_json::from_str(&term.meanings_json).unwrap_or_else(|_| serde_json::json!([]));
@@ -167,6 +177,17 @@ fn vocabulary_term_to_sync_json(term: &SqliteVocabularyTerm) -> serde_json::Valu
     obj.insert("createdAt".into(), serde_json::json!(term.created_at));
     if let Some(u) = term.updated_at {
         obj.insert("updatedAt".into(), serde_json::json!(u));
+    }
+    if let Some(count) = term.lookup_count {
+        obj.insert("lookupCount".into(), serde_json::json!(count));
+    }
+    for (field, json) in [("tags", &term.tags_json), ("contexts", &term.contexts_json)] {
+        let list = json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok());
+        if let Some(list) = list {
+            obj.insert(field.into(), serde_json::json!(list));
+        }
     }
     serde_json::Value::Object(obj)
 }
@@ -216,25 +237,25 @@ pub fn collect_sqlite_sync_entries_inner(
         let cover_updated_at = book_val.get("coverUpdatedAt").and_then(|v| v.as_str());
         if sync_engine::needs_cover_entry(cover_path, cover_updated_at) {
             let removed = cover_updated_at.is_some() && cover_path.is_none_or(str::is_empty);
-            if !removed {
-                if let Some(data_url) = sqlite_get_cover_image_inner(connection, book_id)? {
-                    if let Some(entry) = sync_engine::build_cover_entry_json(
-                        book_id,
-                        &data_url,
-                        cover_updated_at,
-                        false,
-                    ) {
-                        let marker = match cover_updated_at {
-                            Some(ts) => format!("{ts}:{}", cover_path.unwrap_or("")),
-                            None => cover_path.unwrap_or("").to_string(),
-                        };
-                        candidates.push(ProvisionCandidate {
-                            key: format!("{}{}", sync_engine::COVER_KEY_PREFIX, book_id),
-                            value: entry,
-                            marker,
-                        });
-                    }
-                }
+            // Versions that do not know removals show the placeholder instead.
+            let data_url = if removed {
+                Some(REMOVED_COVER_PLACEHOLDER.to_string())
+            } else {
+                sqlite_get_cover_image_inner(connection, book_id)?
+            };
+            let entry = data_url.and_then(|data_url| {
+                sync_engine::build_cover_entry_json(book_id, &data_url, cover_updated_at, removed)
+            });
+            if let Some(entry) = entry {
+                let marker = match cover_updated_at {
+                    Some(ts) => format!("{ts}:{}", cover_path.unwrap_or("")),
+                    None => cover_path.unwrap_or("").to_string(),
+                };
+                candidates.push(ProvisionCandidate {
+                    key: format!("{}{}", sync_engine::COVER_KEY_PREFIX, book_id),
+                    value: entry,
+                    marker,
+                });
             }
         }
     }
@@ -338,7 +359,11 @@ pub fn collect_sqlite_sync_entries_inner(
 
     let articles = sqlite_get_rss_articles_inner(connection, None, Some(10_000), Some(0))?;
     let mut legacy_articles = Vec::new();
-    for article in &articles {
+    let feed_ids: std::collections::HashSet<&str> = feeds.iter().map(|feed| &*feed.id).collect();
+    for article in articles
+        .iter()
+        .filter(|article| feed_ids.contains(&*article.feed_id))
+    {
         let val = rss_article_to_sync_json(connection, article)?;
         let value = val.to_string();
         candidates.push(ProvisionCandidate {

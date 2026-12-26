@@ -53,9 +53,8 @@ pub struct RustSyncRoundReport {
 }
 
 fn doc_deletion_to_tombstone_entry(deletion: &DeletedDocKey) -> Option<(String, String)> {
-    let (entity_type, entity_id) = if let Some(rest) = deletion.key.strip_prefix("anno:") {
-        let (_, anno_id) = rest.split_once(':')?;
-        ("annotation", anno_id)
+    let (entity_type, entity_id) = if deletion.key.starts_with("anno:") {
+        ("annotation", sync_engine::annotation_id_of(&deletion.key)?)
     } else if let Some(id) = deletion.key.strip_prefix("book:") {
         ("book", id)
     } else if let Some(id) = deletion.key.strip_prefix("annotation:") {
