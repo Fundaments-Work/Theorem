@@ -36,7 +36,7 @@ import {
     wasm_cloud_unlock_key,
     wasm_cloud_zstd_raw_frame,
 } from "../wasm/theorem_core.js";
-import type { CloudSyncOutcome } from "./cloud-sync";
+import { CloudSyncError, type CloudSyncOutcome } from "./cloud-sync";
 
 const SYNC_PROTOCOL = 6;
 const WEB_DEVICE_ID = "web";
@@ -97,6 +97,8 @@ interface PullResponse {
     keyEpoch: number;
     latestSeq: number;
     deltas: PullDeltaDescriptor[];
+    /** Set when older deltas were replaced by a snapshot, which this client cannot read. */
+    checkpointDownloadUrl?: string | null;
     serverTimeMs: number;
 }
 
@@ -118,13 +120,56 @@ interface PushCommitResponse {
     serverTimeMs: number;
 }
 
-async function parseApiError(res: Response, fallback: string): Promise<string> {
+async function parseProblem(res: Response, fallback: string): Promise<{ code?: string; title: string }> {
     try {
-        const body = (await res.json()) as { title?: string };
-        return body.title || fallback;
+        const body = (await res.json()) as { code?: string; title?: string };
+        return { code: body.code, title: body.title || fallback };
     } catch {
-        return fallback;
+        return { title: fallback };
     }
+}
+
+async function parseApiError(res: Response, fallback: string): Promise<string> {
+    return (await parseProblem(res, fallback)).title;
+}
+
+/** Drops the outdated key, so the account shows as locked until it is unlocked again. */
+function keyChanged(uid: string): CloudSyncError {
+    clearUnlockedWebDek(uid);
+    return new CloudSyncError({
+        kind: "conflict",
+        message: "Your sync key changed on another device. Unlock it again to keep syncing.",
+    });
+}
+
+/** Why a push request was refused. After a `retry` one, pulling and pushing again can succeed. */
+async function pushFailure(res: Response, uid: string, fallback: string): Promise<{ error: Error; retry: boolean }> {
+    const { code, title } = await parseProblem(res, fallback);
+    if (code === "key_epoch_mismatch") return { error: keyChanged(uid), retry: false };
+    const message = code === "seq_conflict"
+        ? "Another device was syncing at the same time. Try again in a moment."
+        : title;
+    return { error: new Error(message), retry: res.status === 409 };
+}
+
+/**
+ * Downloads one external object. Null when it is gone for good, so one lost
+ * cover cannot stop sync; any other failure can pass and ends the round,
+ * because entries before the saved position are never pulled again.
+ */
+async function downloadObject(objHmac: string): Promise<Uint8Array | null> {
+    const isGone = (res: Response) => res.status === 404 || res.status === 410;
+    const metaRes = await fetch(
+        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/objects/${encodeURIComponent(objHmac)}`,
+        { credentials: "include" },
+    );
+    if (isGone(metaRes)) return null;
+    if (!metaRes.ok) throw new Error(await parseApiError(metaRes, "Failed to read a synced item"));
+    const { downloadUrl } = (await metaRes.json()) as { downloadUrl: string };
+    const res = await fetch(downloadUrl);
+    if (isGone(res)) return null;
+    if (!res.ok) throw new Error(`Download of a synced item failed (HTTP ${res.status})`);
+    return new Uint8Array(await res.arrayBuffer());
 }
 
 function getUnlockedDek(uid: string): UnlockedDekSession | null {
@@ -593,8 +638,13 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             }
             const pull = (await pullRes.json()) as PullResponse;
             if (pull.keyEpoch && pull.keyEpoch !== currentEpoch) {
-                clearUnlockedWebDek(uid);
-                throw new Error("Cloud encryption key changed on another device. Unlock your sync key again.");
+                throw keyChanged(uid);
+            }
+            if (pull.checkpointDownloadUrl) {
+                throw new CloudSyncError({
+                    kind: "network",
+                    message: "Cloud history was compacted into a checkpoint; reset and re-sync from your primary device to pull the full snapshot",
+                });
             }
             currentEpoch = pull.keyEpoch || currentEpoch;
             latestServerSeq = pull.latestSeq;
@@ -647,23 +697,20 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
                     }
                 }
                 for (const [entryKey, objHmac] of Object.entries(envelope.externalObjects ?? {})) {
-                    const objMetaRes = await fetch(
-                        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/objects/${encodeURIComponent(objHmac)}`,
-                        { credentials: "include" },
-                    );
-                    if (!objMetaRes.ok) continue;
-                    const objMeta = (await objMetaRes.json()) as { downloadUrl: string };
-                    const objRes = await fetch(objMeta.downloadUrl);
-                    if (!objRes.ok) continue;
-                    const objCt = new Uint8Array(await objRes.arrayBuffer());
-                    const objPlain = wasm_cloud_decrypt_object(
-                        dekSession.dekB64,
-                        uid,
-                        currentEpoch,
-                        objHmac,
-                        objCt,
-                    );
-                    mergedBatch[entryKey] = decoder.decode(objPlain);
+                    const objCt = await downloadObject(objHmac);
+                    if (!objCt) continue;
+                    try {
+                        mergedBatch[entryKey] = decoder.decode(wasm_cloud_decrypt_object(
+                            dekSession.dekB64,
+                            uid,
+                            currentEpoch,
+                            objHmac,
+                            objCt,
+                        ));
+                    } catch {
+                        // Damaged where it is stored: another try reads the same bytes.
+                        console.warn(`[cloud-sync] ${entryKey} cannot be decrypted`);
+                    }
                 }
                 pulledDeltas += 1;
             }
@@ -764,7 +811,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             }),
         });
         if (!prepRes.ok) {
-            throw new Error(await parseApiError(prepRes, "Failed to prepare sync upload"));
+            throw (await pushFailure(prepRes, uid, "Failed to prepare sync upload")).error;
         }
         const prep = (await prepRes.json()) as PushPrepareResponse;
 
@@ -798,10 +845,9 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             }),
         });
         if (!commitRes.ok) {
-            if (commitRes.status === 409 && attempt < 2) {
-                continue;
-            }
-            throw new Error(await parseApiError(commitRes, "Failed to commit sync delta"));
+            const { error, retry } = await pushFailure(commitRes, uid, "Failed to commit sync delta");
+            if (retry && attempt < 2) continue;
+            throw error;
         }
         const commit = (await commitRes.json()) as PushCommitResponse;
         lastCloudSeq = commit.seq;

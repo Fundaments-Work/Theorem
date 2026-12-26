@@ -266,3 +266,86 @@ describe("what is already in the cloud", () => {
         expect(JSON.parse(envelope(1).entries["anno:b1:a1"]).noteContent).toBe("mine");
     });
 });
+
+describe("a round that cannot read everything", () => {
+    it("stops at a checkpoint without moving past it", async () => {
+        pushFromAnotherDevice({ "anno:b1:a1": annotation("a1") });
+        useLibraryStore.setState({ annotations: [annotation("mine")] });
+        server.checkpointDownloadUrl = "https://r2/checkpoint";
+        await expect(webCloudSyncNow()).rejects.toThrow(/checkpoint/);
+        expect(saved()?.lastCloudSeq ?? 0).toBe(0);
+        expect(server.prepares).toEqual([]);
+    });
+
+    const stored = async (value: unknown) => {
+        const { createHash } = await import("node:crypto");
+        const bytes = new TextEncoder().encode(JSON.stringify(value));
+        const hmac = createHash("sha256").update(bytes).digest("hex");
+        server.r2.set(`https://r2/users/u1/objects/${hmac}.enc`, bytes);
+        return hmac;
+    };
+
+    it.each([
+        ["/v1/sync/objects/", 500], ["/v1/sync/objects/", 503], ["r2/users/u1/objects", 502], ["r2/users/u1/objects", 403],
+    ])("ends when %s answers %i, and reads the object in a later round", async (text, status) => {
+        pushFromAnotherDevice({}, { "anno:b1:big": await stored(annotation("big", LONG)) });
+        server.statusFor = { text, status };
+        await expect(webCloudSyncNow()).rejects.toThrow();
+        expect(saved()?.lastCloudSeq ?? 0).toBe(0);
+        server.statusFor = null;
+        await webCloudSyncNow();
+        expect(useLibraryStore.getState().annotations.map((a) => a.id)).toEqual(["big"]);
+        expect(saved()!.lastCloudSeq).toBe(1);
+    });
+
+    it.each([
+        ["/v1/sync/objects/", 404], ["/v1/sync/objects/", 410], ["r2/users/u1/objects", 404], ["r2/users/u1/objects", 410],
+    ])("goes on without an object that is gone for good (%s, %i)", async (text, status) => {
+        pushFromAnotherDevice({ "anno:b1:a1": annotation("a1") }, { "anno:b1:big": await stored(annotation("big", LONG)) });
+        server.statusFor = { text, status };
+        await webCloudSyncNow();
+        expect(useLibraryStore.getState().annotations.map((a) => a.id)).toEqual(["a1"]);
+        expect(saved()!.lastCloudSeq).toBe(1);
+    });
+
+    it("goes on without an object that is damaged where it is stored", async () => {
+        const hmac = await stored(annotation("big", LONG));
+        server.r2.set(`https://r2/users/u1/objects/${hmac}.enc`, new Uint8Array([1]));
+        pushFromAnotherDevice({ "anno:b1:a1": annotation("a1") }, { "anno:b1:big": hmac });
+        await webCloudSyncNow();
+        expect(useLibraryStore.getState().annotations.map((a) => a.id)).toEqual(["a1"]);
+        expect(saved()!.lastCloudSeq).toBe(1);
+    });
+});
+
+describe("a refused push", () => {
+    const mismatch = () => reply({ code: "key_epoch_mismatch", title: "stale epoch" }, 409);
+
+    it.each(["prepareReplies", "commitReplies"] as const)("for an outdated key locks sync instead of retrying (%s)", async (replies) => {
+        server[replies] = [mismatch()];
+        useLibraryStore.setState({ annotations: [annotation("a1")] });
+        const error = await webCloudSyncNow().catch((e: unknown) => e);
+        expect(errorKind(error)).toBe("conflict");
+        expect(server.prepares).toHaveLength(1);
+        expect(server.commits).toEqual([]);
+        expect(sessionStorage.getItem(DEK)).toBeNull();
+        expect(await webFetchAccountStatus()).toMatchObject({ signedIn: true, keyUnlocked: false });
+        expect(saved()?.markers ?? {}).toEqual({});
+    });
+
+    it("for another device's push pulls that push and tries again", async () => {
+        useLibraryStore.setState({ annotations: [annotation("mine")] });
+        server.commitReplies = [reply({ code: "seq_conflict" }, 409)];
+        await webCloudSyncNow();
+        expect(server.commits).toHaveLength(1);
+        expect(sessionStorage.getItem(DEK)).not.toBeNull();
+    });
+
+    it("gives up after the third conflict and keeps the change for later", async () => {
+        useLibraryStore.setState({ annotations: [annotation("mine")] });
+        server.commitReplies = [1, 2, 3].map(() => reply({ code: "seq_conflict" }, 409));
+        await expect(webCloudSyncNow()).rejects.toThrow("Another device was syncing");
+        await webCloudSyncNow();
+        expect(Object.keys(envelope(0).entries)).toEqual(["anno:b1:mine"]);
+    });
+});
