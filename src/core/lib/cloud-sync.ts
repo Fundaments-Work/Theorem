@@ -16,6 +16,8 @@ export interface CloudStatus {
     lastCloudSeq: number;
     lastCloudSyncAt: string | null;
     apiOrigin: string;
+    /** Whether the plan includes syncing on its own; unknown until the server said so. */
+    autoSync?: boolean | null;
 }
 
 export interface DeviceLoginStart {
