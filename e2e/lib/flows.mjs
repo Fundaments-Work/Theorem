@@ -19,12 +19,19 @@ export const bookButton = (title) => ({ role: "button", name: `Open ${title}` })
 
 /** Import files through Library → Import/Add Books, answering the file picker with `paths`. */
 export async function importBooks(app, paths, { expectTitles = [] } = {}) {
+    const callsBefore = app.dialogCalls().length;
     app.queueDialog("open", paths);
     // Empty library: "Import Books"; otherwise the toolbar's "Add Books".
-    await app.click({ role: "button", name: /^(Import Books|Add Books)/ });
+    const trigger = { role: "button", name: /^(Import Books|Add Books)/ };
+    await app.click(trigger);
+    // An async banner (e.g. AnnouncementBar resolving after launch) can shift
+    // centered buttons down mid-click so the open dialog is never requested.
+    if (!(await app.waitFor(() => app.dialogCalls().length > callsBefore, { timeout: 2500 }).catch(() => false))) {
+        await app.click(trigger);
+    }
     for (const title of expectTitles) await app.find(bookButton(title), { timeout: 30000 });
     // Done when the button stops saying "Importing..." (metadata and covers are filled in by then).
-    await app.find({ role: "button", name: /^(Import Books|Add Books)/ }, { timeout: 30000 });
+    await app.find(trigger, { timeout: 30000 });
 }
 
 export async function goTo(app, section) {
