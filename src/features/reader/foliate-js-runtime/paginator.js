@@ -253,7 +253,12 @@ class View {
         })
         
         this.#iframe.setAttribute('allowtransparency', 'true')
-        this.#iframe.setAttribute('sandbox', 'allow-same-origin')
+        // WebKit Bug 218086: parent-attached DOM event listeners on an iframe
+        // document/window do not fire without `allow-scripts`. Book documents
+        // still run zero scripts via `sanitizeBookDocument` + CSP `script-src 'none'`.
+        const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+        const needsWebKitEventWorkaround = /AppleWebKit/i.test(ua) && !/(Chrome|Chromium|Edg|OPR|Android|jsdom)/i.test(ua)
+        this.#iframe.setAttribute('sandbox', needsWebKitEventWorkaround ? 'allow-same-origin allow-scripts' : 'allow-same-origin')
         this.#iframe.setAttribute('scrolling', 'no')
     }
     get element() {

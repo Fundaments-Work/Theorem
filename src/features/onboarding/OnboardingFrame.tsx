@@ -33,7 +33,7 @@ export function OnboardingFrame({ label, title, step, total, visual, children, a
                 {Array.from({length:total},(_,index)=>{
                     const line=<span className={cn("block h-0.5 w-full",index===step ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]")} />;
                     return onStepChange
-                        ? <IconButton key={index} label={`Go to step ${index+1}`} aria-current={index===step ? "step" : undefined} className="min-h-11 flex-1" icon={line} onClick={()=>onStepChange(index)} />
+                        ? <IconButton key={index} label={`Go to step ${index+1}`} aria-current={index===step ? "step" : undefined} className="min-h-11 sm:min-h-11 flex-1" icon={line} onClick={()=>onStepChange(index)} />
                         : <span key={index} aria-hidden="true" className="flex-1">{line}</span>;
                 })}
             </div>

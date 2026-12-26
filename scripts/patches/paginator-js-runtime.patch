@@ -160,7 +160,7 @@
  }
  
  const makeMarginals = (length, part) => Array.from({ length }, () => {
-@@ -232,16 +239,21 @@
+@@ -232,16 +239,26 @@
              display: 'flex',
              justifyContent: 'center',
              alignItems: 'center',
@@ -181,11 +181,16 @@
 -        this.#iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
 +        
 +        this.#iframe.setAttribute('allowtransparency', 'true')
-+        this.#iframe.setAttribute('sandbox', 'allow-same-origin')
++        // WebKit Bug 218086: parent-attached DOM event listeners on an iframe
++        // document/window do not fire without `allow-scripts`. Book documents
++        // still run zero scripts via `sanitizeBookDocument` + CSP `script-src 'none'`.
++        const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
++        const needsWebKitEventWorkaround = /AppleWebKit/i.test(ua) && !/(Chrome|Chromium|Edg|OPR|Android|jsdom)/i.test(ua)
++        this.#iframe.setAttribute('sandbox', needsWebKitEventWorkaround ? 'allow-same-origin allow-scripts' : 'allow-same-origin')
          this.#iframe.setAttribute('scrolling', 'no')
      }
      get element() {
-@@ -257,26 +269,26 @@
+@@ -257,26 +274,26 @@
                  const doc = this.document
                  afterLoad?.(doc)
  
@@ -223,7 +228,7 @@
                  resolve()
              }, { once: true })
              this.#iframe.src = src
-@@ -292,12 +304,14 @@
+@@ -292,12 +309,14 @@
      scrolled({ gap, columnWidth }) {
          const vertical = this.#vertical
          const doc = this.document
@@ -238,7 +243,7 @@
          })
          setStylesImportant(doc.body, {
              [vertical ? 'max-height' : 'max-width']: `${columnWidth}px`,
-@@ -311,6 +325,7 @@
+@@ -311,6 +330,7 @@
          this.#size = vertical ? height : width
  
          const doc = this.document
@@ -246,7 +251,7 @@
          setStylesImportant(doc.documentElement, {
              'box-sizing': 'border-box',
              'column-width': `${Math.trunc(columnWidth)}px`,
-@@ -321,13 +336,13 @@
+@@ -321,13 +341,13 @@
                  : { 'height': `${height}px` }),
              'padding': vertical ? `${gap / 2}px 0` : `0 ${gap / 2}px`,
              'overflow': 'hidden',
@@ -263,7 +268,7 @@
              '-webkit-line-box-contain': 'block glyphs replaced',
          })
          setStylesImportant(doc.body, {
-@@ -342,71 +357,81 @@
+@@ -342,71 +362,81 @@
          const { width, height, margin } = this.#layout
          const vertical = this.#vertical
          const doc = this.document
@@ -393,7 +398,7 @@
      }
      set overlayer(overlayer) {
          this.#overlayer = overlayer
-@@ -416,11 +441,11 @@
+@@ -416,11 +446,11 @@
          return this.#overlayer
      }
      destroy() {
@@ -407,7 +412,7 @@
  export class Paginator extends HTMLElement {
      static observedAttributes = [
          'flow', 'gap', 'margin',
-@@ -438,9 +463,9 @@
+@@ -438,9 +468,9 @@
      #rtl = false
      #margin = 0
      #index = -1
@@ -419,7 +424,7 @@
      #styles
      #styleMap = new WeakMap()
      #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
-@@ -449,6 +474,10 @@
+@@ -449,6 +479,10 @@
      #touchState
      #touchScrolled
      #lastVisibleRange
@@ -430,7 +435,7 @@
      constructor() {
          super()
          this.#root.innerHTML = `<style>
-@@ -499,19 +528,43 @@
+@@ -499,19 +533,43 @@
                  }
              }
          }
@@ -476,7 +481,7 @@
          }
          #header {
              grid-column: 3 / 4;
-@@ -568,7 +621,9 @@
+@@ -568,7 +626,9 @@
          this.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
          this.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
          this.addEventListener('touchend', this.#onTouchEnd.bind(this))
@@ -487,7 +492,7 @@
              doc.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
              doc.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
              doc.addEventListener('touchend', this.#onTouchEnd.bind(this))
-@@ -583,40 +638,66 @@
+@@ -583,40 +643,66 @@
                  else setSelectionTo(this.#anchor, -1)
              }
          })
@@ -576,7 +581,7 @@
          })
  
          this.#mediaQueryListener = () => {
-@@ -637,7 +718,7 @@
+@@ -637,7 +723,7 @@
                  this.#top.style.setProperty('--_' + name, value)
                  break
              case 'max-inline-size':
@@ -585,7 +590,7 @@
                  this.#top.style.setProperty('--_' + name, value)
                  this.render()
                  break
-@@ -650,17 +731,48 @@
+@@ -650,17 +736,48 @@
              if (detail.type !== 'text/css') return
              const w = innerWidth
              const h = innerHeight
@@ -645,7 +650,7 @@
          })
      }
      #createView() {
-@@ -680,8 +792,6 @@
+@@ -680,8 +797,6 @@
          this.#rtl = rtl
          this.#top.classList.toggle('vertical', vertical)
  
@@ -654,7 +659,7 @@
          this.#background.style.background = background
  
          const { width, height } = this.#container.getBoundingClientRect()
-@@ -694,28 +804,12 @@
+@@ -694,28 +809,12 @@
          this.#margin = margin
  
          const g = parseFloat(style.getPropertyValue('--_gap')) / 100
@@ -685,7 +690,7 @@
              this.setAttribute('dir', vertical ? 'rtl' : 'ltr')
              this.#top.style.padding = '0'
              const columnWidth = maxInlineSize
-@@ -753,6 +847,23 @@
+@@ -753,6 +852,23 @@
      }
      render() {
          if (!this.#view) return
@@ -709,7 +714,7 @@
          this.#view.render(this.#beforeRender({
              vertical: this.#vertical,
              rtl: this.#rtl,
-@@ -779,7 +890,10 @@
+@@ -779,7 +895,10 @@
          return this.#view.element.getBoundingClientRect()[this.sideProp]
      }
      get start() {
@@ -721,7 +726,7 @@
      }
      get end() {
          return this.start + this.size
-@@ -790,16 +904,41 @@
+@@ -790,16 +909,41 @@
      get pages() {
          return Math.round(this.viewSize / this.size)
      }
@@ -767,7 +772,7 @@
      }
      snap(vx, vy) {
          const velocity = this.#vertical ? vy : vx
-@@ -814,55 +953,158 @@
+@@ -814,55 +958,158 @@
  
          this.#scrollToPage(page, 'snap').then(() => {
              const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
@@ -942,7 +947,7 @@
      #getRectMapper() {
          if (this.scrolled) {
              const size = this.viewSize
-@@ -886,27 +1128,39 @@
+@@ -886,27 +1133,39 @@
              return this.#scrollTo(offset, reason)
          }
          const offset = this.#getRectMapper()(rect).left
@@ -991,7 +996,7 @@
              this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
              this.#afterScroll(reason)
          }
-@@ -919,28 +1173,55 @@
+@@ -919,28 +1178,55 @@
          return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation')
      }
      async #scrollToAnchor(anchor, reason = 'anchor') {
@@ -1063,7 +1068,7 @@
      }
      #getVisibleRange() {
          if (this.scrolled) return getVisibleRange(this.#view.document,
-@@ -952,7 +1233,7 @@
+@@ -952,7 +1238,7 @@
      #afterScroll(reason) {
          const range = this.#getVisibleRange()
          this.#lastVisibleRange = range
@@ -1072,7 +1077,7 @@
          if (reason !== 'selection' && reason !== 'navigation' && reason !== 'anchor')
              this.#anchor = range
          else this.#justAnchored = true
-@@ -969,7 +1250,9 @@
+@@ -969,7 +1255,9 @@
          this.dispatchEvent(new CustomEvent('relocate', { detail }))
      }
      async #display(promise) {
@@ -1083,7 +1088,7 @@
          this.#index = index
          const hasFocus = this.#view?.document?.hasFocus()
          if (src) {
-@@ -979,6 +1262,18 @@
+@@ -979,6 +1267,18 @@
                      const $styleBefore = doc.createElement('style')
                      doc.head.prepend($styleBefore)
                      const $style = doc.createElement('style')
@@ -1102,7 +1107,7 @@
                      doc.head.append($style)
                      this.#styleMap.set(doc, [$styleBefore, $style])
                  }
-@@ -994,14 +1289,27 @@
+@@ -994,14 +1294,27 @@
              }))
              this.#view = view
          }
@@ -1132,7 +1137,7 @@
          if (index === this.#index) await this.#display({ index, anchor, select })
          else {
              const oldIndex = this.#index
-@@ -1015,7 +1323,7 @@
+@@ -1015,7 +1328,7 @@
                  .catch(e => {
                      console.warn(e)
                      console.warn(new Error(`Failed to load section ${index}`))
@@ -1141,7 +1146,7 @@
                  }))
          }
      }
-@@ -1060,14 +1368,24 @@
+@@ -1060,14 +1373,24 @@
      async #turnPage(dir, distance) {
          if (this.#locked) return
          this.#locked = true
@@ -1174,7 +1179,7 @@
      }
      prev(distance) {
          return this.#turnPage(-1, distance)
-@@ -1108,21 +1426,22 @@
+@@ -1108,21 +1431,22 @@
              $style.textContent = style
          } else $style.textContent = styles
  

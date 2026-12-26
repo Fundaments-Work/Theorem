@@ -331,7 +331,7 @@ export function OnboardingFlow({ onComplete, onSkip }: OnboardingFlowProps) {
     }, [onSkip, onComplete]);
 
     return <OnboardingFrame label="Feature guide" title={step.title} step={currentStep} total={steps.length} visual={step.illustration} onSkip={handleSkip} skipLabel="Skip" skipHidden={isLast} onStepChange={setCurrentStep} actions={<>
-        <IconButton label="Back" className="min-h-11 min-w-11" icon={<ArrowLeft className="h-5 w-5" />} onClick={handleBack} disabled={isFirst} />
+        <IconButton label="Back" className="min-h-11 min-w-11 sm:min-h-11 sm:min-w-11" icon={<ArrowLeft className="h-5 w-5" />} onClick={handleBack} disabled={isFirst} />
         <Button variant="primary" className="h-11" onClick={handleNext}>{isLast ? "Get Started" : "Next"}<ArrowRight aria-hidden="true" className="h-4 w-4" /></Button>
     </>}>
         <p className="text-[color:var(--color-text-primary)]">{step.subtitle}</p>

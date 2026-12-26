@@ -82,7 +82,12 @@ export class FixedLayout extends HTMLElement {
             overflow: 'hidden',
         })
         
-        iframe.setAttribute('sandbox', 'allow-same-origin')
+        // WebKit Bug 218086: parent-attached DOM event listeners on an iframe
+        // document/window do not fire without `allow-scripts`. Book documents
+        // still run zero scripts via `sanitizeBookDocument` + CSP `script-src 'none'`.
+        const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+        const needsWebKitEventWorkaround = /AppleWebKit/i.test(ua) && !/(Chrome|Chromium|Edg|OPR|Android|jsdom)/i.test(ua)
+        iframe.setAttribute('sandbox', needsWebKitEventWorkaround ? 'allow-same-origin allow-scripts' : 'allow-same-origin')
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
         if (src && index != null && index >= 0) iframe.dataset.index = String(index)
