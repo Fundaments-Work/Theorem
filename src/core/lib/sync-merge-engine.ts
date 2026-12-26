@@ -6,7 +6,7 @@ import {
     toSqliteVocabularyTerm,
     fromSqliteVocabularyTerm,
 } from "../store";
-import type { Book, DeletionTombstone, RssArticle } from "../types";
+import type { Book, DeletionTombstone, ReadingStats, RssArticle } from "../types";
 import {
     mergeBooks,
     mergeAnnotations,
@@ -54,6 +54,13 @@ import {
     withMergeLock,
 } from "./sync-runtime-state";
 
+/** The annotation id of an `anno:{bookId}:{id}` key; an article's book id is `rss:{articleId}`. */
+function annotationIdOf(key: string): string {
+    const rest = key.slice("anno:".length);
+    const end = rest.startsWith("rss:") ? rest.lastIndexOf(":") : rest.indexOf(":");
+    return rest.slice(end + 1);
+}
+
 /**
  * Deletion records for doc deletions of items this device still has.
  * Doc deletions never expire (deletion records do, after 90 days), so this
@@ -78,7 +85,7 @@ export function tombstonesForDocDeletions(deletions: DocDeletion[]): DeletionTom
             const b = lib.getBook(id);
             if (b) add("book", id, Math.max(epochOf(b.addedAt), epochOf(b.metadataUpdatedAt), epochOf(b.lastReadAt)), at);
         } else if (key.startsWith("anno:") || key.startsWith("annotation:")) {
-            const id = key.startsWith("anno:") ? key.split(":").slice(2).join(":") : key.slice("annotation:".length);
+            const id = key.startsWith("anno:") ? annotationIdOf(key) : key.slice("annotation:".length);
             const a = lib.annotations.find((x) => x.id === id);
             if (a) add("annotation", id, Math.max(epochOf(a.createdAt), epochOf(a.updatedAt)), at);
         } else if (key.startsWith("collection:")) {
@@ -103,8 +110,8 @@ export function tombstonesForDocDeletions(deletions: DocDeletion[]): DeletionTom
 /**
  * The incoming entries with the per-item entries folded into the lists the
  * merge works on: `tomb:*` (and deletions of items, `deletions`) into
- * `deletion_tombstones`, `rss_feed:*` into `rss_feeds`. Older devices' lists
- * are kept in.
+ * `deletion_tombstones`, `rss_feed:*` into `rss_feeds`, `vocab:*` into
+ * `vocabulary`. Older devices' lists are kept in.
  */
 function foldPerItemEntries(
     entries: Record<string, string>,
@@ -112,6 +119,7 @@ function foldPerItemEntries(
 ): Record<string, string> {
     const tombs: DeletionTombstone[] = tombstonesForDocDeletions(deletions);
     const feeds: unknown[] = [];
+    const terms: unknown[] = [];
     const out: Record<string, string> = {};
     for (const [key, value] of Object.entries(entries)) {
         if (key.startsWith(TOMBSTONE_KEY_PREFIX)) {
@@ -124,6 +132,9 @@ function foldPerItemEntries(
                 const f = JSON.parse(value);
                 if (f && typeof f === "object" && !Array.isArray(f)) feeds.push(f);
             } catch (e) { warnMergeFailure("rss feed entry", e); }
+        } else if (key.startsWith(VOCAB_KEY_PREFIX) || key.startsWith("vocabulary:")) {
+            const term = parseSyncEntityEntry(key, value, { requireId: true });
+            if (term) terms.push(term);
         } else {
             out[key] = value;
         }
@@ -143,6 +154,7 @@ function foldPerItemEntries(
     };
     withList("deletion_tombstones", tombs);
     withList("rss_feeds", feeds);
+    withList("vocabulary", terms);
     return out;
 }
 
@@ -346,6 +358,10 @@ async function mergeIncomingDataLocked(
         }
     }
 
+    // SQLite already holds the merged rows: from this merge, or from the
+    // native Cloud Sync round these entries came with.
+    const mergedNatively = nativeReport !== null || Boolean(options?.skipNativeMerge && isTauri());
+
     // What this merge reads; the patch is rebased onto the live store when written.
     let allTombstones = localTombstones;
 
@@ -513,8 +529,10 @@ async function mergeIncomingDataLocked(
 
     if (safeMap["annotations"] || perEntityAnnotations.length > 0) {
         try {
-            if (nativeReport) {
-                if (nativeReport.updatedAnnotations.length > 0 || nativeReport.deletedAnnotations.length > 0) {
+            if (mergedNatively) {
+                // Read back rather than merged again: annotations of a book
+                // stored here under another id were moved to it.
+                if (!nativeReport || nativeReport.updatedAnnotations.length > 0 || nativeReport.deletedAnnotations.length > 0) {
                     const parsed = mergeAnnotations([], await loadStoredAnnotations(), allTombstones);
                     applyLibraryPatch({ annotations: parsed });
                     currentLibState = { ...currentLibState, annotations: parsed };
@@ -569,6 +587,13 @@ async function mergeIncomingDataLocked(
                     ? libraryPatch.deletionTombstones
                     : mergeTombstones(libraryPatch.deletionTombstones, state.deletionTombstones);
             }
+            if (libraryPatch.deletionTombstones) {
+                const deletedBooks = new Set(
+                    libraryPatch.deletionTombstones.filter((t) => t.entityType === "book").map((t) => t.entityId),
+                );
+                const recent = state.recentBooksCache.filter((book) => !deletedBooks.has(book.id));
+                if (recent.length !== state.recentBooksCache.length) next.recentBooksCache = recent;
+            }
             if (libraryPatch.books) {
                 next.books = rebaseMergedList(baseLib.books, libraryPatch.books, state.books,
                     (merged, current) => mergeBooks([merged], [current], tombstonesForRemerge)[0] ?? current);
@@ -594,8 +619,10 @@ async function mergeIncomingDataLocked(
                 releases.push(await acquireBookEditLock(cover.id));
                 try {
                     const local = useLibraryStore.getState().getBook(cover.id);
+                    // Stored natively, under this device's id of the book.
+                    if (!local && mergedNatively) continue;
                     if (epochOf(local?.coverUpdatedAt) > epochOf(cover.updatedAt)) continue;
-                    const path = await applyIncomingCover(cover.id, cover.dataUrl, cover.removed);
+                    const path = await applyIncomingCover(cover.id, cover.dataUrl, cover.removed, Boolean(local?.coverPath));
                     if (path !== null) updatedCovers.set(cover.id, path);
                     else if (cover.updatedAt && cover.updatedAt !== local?.coverUpdatedAt) updatedCovers.set(cover.id, local?.coverPath ?? "");
                 } catch (e) { warnMergeFailure("cover", e); }
@@ -629,10 +656,10 @@ async function mergeIncomingDataLocked(
         }
     }
 
-    if (safeMap["vocabulary"] || (nativeReport && (nativeReport.updatedVocabulary.length > 0 || nativeReport.deletedVocabulary.length > 0))) {
+    if (safeMap["vocabulary"] || (mergedNatively && incomingMap["vocabulary"]) || (nativeReport && (nativeReport.updatedVocabulary.length > 0 || nativeReport.deletedVocabulary.length > 0))) {
         try {
-            if (nativeReport) {
-                if (nativeReport.updatedVocabulary.length > 0 || nativeReport.deletedVocabulary.length > 0) {
+            if (mergedNatively) {
+                if (!nativeReport || nativeReport.updatedVocabulary.length > 0 || nativeReport.deletedVocabulary.length > 0) {
                     const sqliteTerms = await sqliteGetVocabularyTerms();
                     if (sqliteTerms) {
                         applyRemote(() => useVocabularyStore.setState({
@@ -691,6 +718,11 @@ async function mergeIncomingDataLocked(
                 applyRemote(() => useSettingsStore.setState({ settings: merged }));
                 markUpdated("settings");
             }
+            // These settings are as new as the ones they came from: without the
+            // date, an older change from a third device would replace them.
+            if (remoteUpdatedAt && epochOf(remoteUpdatedAt) > epochOf(localSettingsUpdatedAt)) {
+                applyRemote(() => useSettingsStore.setState({ settingsLastModifiedAt: remoteUpdatedAt }));
+            }
         } catch (e) {
             warnMergeFailure("settings", e);
         }
@@ -701,7 +733,7 @@ async function mergeIncomingDataLocked(
             const incoming = JSON.parse(safeMap["reading_stats"]);
             if (incoming && typeof incoming === "object") {
                 const { mergeReadingRhythm } = await import("./reading-rhythm");
-                await mergeReadingRhythm(incoming.rhythm, rhythm => {
+                const mergeStats = (rhythm: ReadingStats["rhythm"]) => {
                     const current = useSettingsStore.getState().stats;
                     const merged = mergeReadingStats(incoming, current);
                     merged.rhythm = rhythm;
@@ -709,7 +741,14 @@ async function mergeIncomingDataLocked(
                         applyRemote(() => useSettingsStore.setState({ stats: merged }));
                         markUpdated("reading_stats");
                     }
-                });
+                };
+                try {
+                    await mergeReadingRhythm(incoming.rhythm, mergeStats);
+                } catch (e) {
+                    // A rhythm this version cannot read must not hold back the rest.
+                    warnMergeFailure("reading rhythm", e);
+                    mergeStats(useSettingsStore.getState().stats.rhythm);
+                }
             }
         } catch (e) {
             warnMergeFailure("reading_stats", e);

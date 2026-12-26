@@ -18,6 +18,7 @@ import {
     importStarDictDictionary,
     removeStarDictDictionary,
 } from "../services/StarDictService";
+import { trackNativeLoad } from "../lib/native-hydration";
 import { scheduleMutationSync } from "../lib/sync-orchestrator";
 import { triggerVaultAutoSync } from "../lib/vault-sync";
 import type {
@@ -37,12 +38,15 @@ export function toSqliteVocabularyTerm(term: VocabularyTerm): SqliteVocabularyTe
         audioUrl: term.audioUrl,
         meaningsJson: JSON.stringify(term.meanings || []),
         providerHistoryJson: JSON.stringify(term.providerHistory || []),
-        sourceBookId: undefined,
-        contextSentence: undefined,
+        sourceBookId: term.sourceBookId,
+        contextSentence: term.contextSentence,
         createdAt: term.createdAt instanceof Date ? term.createdAt.getTime() : new Date(term.createdAt).getTime(),
         updatedAt: term.updatedAt
             ? (term.updatedAt instanceof Date ? term.updatedAt.getTime() : new Date(term.updatedAt).getTime())
             : undefined,
+        lookupCount: term.lookupCount,
+        tagsJson: term.tags ? JSON.stringify(term.tags) : undefined,
+        contextsJson: term.contexts ? JSON.stringify(term.contexts) : undefined,
     };
 }
 
@@ -102,6 +106,16 @@ async function moveMissingLegacyTerms(storedIds: ReadonlySet<string>): Promise<V
     return missing;
 }
 
+function parseStringList(json: string | null | undefined): string[] | undefined {
+    if (!json) return undefined;
+    try {
+        const list: unknown = JSON.parse(json);
+        return Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 export function fromSqliteVocabularyTerm(st: SqliteVocabularyTerm): VocabularyTerm {
     let meanings = [];
     try {
@@ -126,6 +140,11 @@ export function fromSqliteVocabularyTerm(st: SqliteVocabularyTerm): VocabularyTe
         providerHistory: Array.isArray(providerHistory) ? providerHistory : [],
         createdAt: new Date(st.createdAt),
         updatedAt: st.updatedAt ? new Date(st.updatedAt) : undefined,
+        lookupCount: st.lookupCount ?? undefined,
+        tags: parseStringList(st.tagsJson),
+        contexts: parseStringList(st.contextsJson),
+        sourceBookId: st.sourceBookId || undefined,
+        contextSentence: st.contextSentence || undefined,
     };
 }
 
@@ -466,15 +485,13 @@ export const useVocabularyStore = create<VocabularyStore>()(
                 state.activeDownload = null;
 
                 if (isTauri()) {
-                    void sqliteGetVocabularyTerms().then(async (sqliteTerms) => {
+                    // On failure what is in memory stays: an empty list would hide every term.
+                    trackNativeLoad("vocabulary", sqliteGetVocabularyTerms().then(async (sqliteTerms) => {
                         const stored = (sqliteTerms ?? []).map(fromSqliteVocabularyTerm);
                         const legacy = await moveMissingLegacyTerms(new Set(stored.map((term) => term.id)));
                         const terms = legacy.length > 0 ? [...stored, ...legacy] : stored;
                         useVocabularyStore.setState({ vocabularyTerms: terms });
-                    }).catch((error) => {
-                        // Keep what is in memory: an empty list here would hide every term.
-                        console.error("[VocabularyStore] Loading terms from SQLite failed:", error);
-                    });
+                    }));
                 } else {
                     state.vocabularyTerms = (state.vocabularyTerms || []).map((term) => (
                         normalizeVocabularyTerm(term)

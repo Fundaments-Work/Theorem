@@ -636,6 +636,9 @@ export interface SqliteVocabularyTerm {
     contextSentence?: string;
     createdAt: number;
     updatedAt?: number;
+    lookupCount?: number;
+    tagsJson?: string;
+    contextsJson?: string;
 }
 
 /** Rejects when SQLite cannot be read: an empty list would read as "no terms". */

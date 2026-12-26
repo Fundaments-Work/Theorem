@@ -2,6 +2,7 @@ import { normalizeShelfHierarchy } from "../lib/shelf-hierarchy";
 import { writeAllReportingFailures } from "../lib/legacy-sqlite-move";
 import { loadStoredAnnotations } from "../lib/annotation-load";
 import { isTauri } from "../lib/env";
+import { trackNativeLoad } from "../lib/native-hydration";
 import { normalizeTombstone } from "../lib/tombstone-format";
 import { coverDisplayUrl, getCoverImage, INLINE_COVER_MAX_CHARS } from "../lib/storage";
 import {
@@ -314,7 +315,7 @@ export function handleLibraryRehydrate(
     const clearPersistedCopy = () => store.setState({});
 
     if (isTauri()) {
-        void loadStoredAnnotations().then(async (parsed) => {
+        trackNativeLoad("annotations", loadStoredAnnotations().then(async (parsed) => {
             const legacyAnnotations = await moveMissingLegacyRecords<Annotation>(
                 "annotations",
                 new Set(parsed.map((annotation) => annotation.id)),
@@ -342,7 +343,7 @@ export function handleLibraryRehydrate(
             for (const id of purgedIds) {
                 void sqliteDeleteAnnotation(id).catch((e) => console.error("[catch]", e));
             }
-        }).catch((e) => console.error("[catch]", e));
+        }));
     } else {
         const { kept } = reconcileHydratedAnnotations(state.annotations, [], state.deletionTombstones ?? []);
         state.annotations = kept
@@ -364,7 +365,7 @@ export function handleLibraryRehydrate(
     }
 
     if (isTauri()) {
-        void sqliteLoadAllBooks().then(async (bookStrings) => {
+        trackNativeLoad("books", sqliteLoadAllBooks().then(async (bookStrings) => {
             let loadedBooks: Book[] = [];
             if (bookStrings && bookStrings.length > 0) {
                 loadedBooks = bookStrings.map((s) => {
@@ -391,7 +392,7 @@ export function handleLibraryRehydrate(
                 store.setState({ books: loadedBooks });
             }
             hydrateCoversAndFts(loadedBooks, store.getState().recentBooksCache, store);
-        }).catch((e) => console.error("[catch]", e));
+        }));
     } else {
         hydrateCoversAndFts(state.books, state.recentBooksCache, store);
     }

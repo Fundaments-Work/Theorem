@@ -998,9 +998,10 @@ describe("mergeReadingStats", () => {
         expect(mar02!.booksRead.sort()).toEqual(["book-a", "book-b"]); // union
     });
 
-    it("limits daily activity to 84 entries", () => {
+    // #268: the merge kept 84 days while the app keeps a year, so a sync cut the history.
+    it("limits daily activity to the year the app keeps", () => {
         const entries: DailyReadingActivity[] = [];
-        for (let i = 0; i < 100; i++) {
+        for (let i = 0; i < 400; i++) {
             const date = new Date(2025, 0, 1 + i).toISOString().slice(0, 10);
             entries.push({ date, minutes: 10, booksRead: [] });
         }
@@ -1009,7 +1010,7 @@ describe("mergeReadingStats", () => {
         const remote = makeReadingStats({ dailyActivity: [] });
 
         const result = mergeReadingStats(remote, local);
-        expect(result.dailyActivity.length).toBeLessThanOrEqual(84);
+        expect(result.dailyActivity.length).toBe(365);
     });
 
     it("takes latest lastReadDate", () => {

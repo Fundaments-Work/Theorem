@@ -82,7 +82,7 @@ async function settleDeletedElsewhere(
 
 /** Serializes a book for sync entries with all device-local paths stripped. */
 export function serializeBookForSync(book: Book): string {
-    const { filePath: _f, storagePath: _s, coverPath, locations: _l, audioTrack, ...stripped } = book;
+    const { filePath: _f, storagePath: _s, coverPath, locations: _l, sourceFolders: _folders, audioTrack, ...stripped } = book;
     let safeAudioTrack: Omit<NonNullable<Book["audioTrack"]>, "filePath"> | undefined;
     if (audioTrack) {
         const { filePath: _af, ...rest } = audioTrack;
