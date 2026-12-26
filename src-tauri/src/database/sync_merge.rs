@@ -92,11 +92,12 @@ fn upsert_synced_annotation(
         let changed_at = |annotation: &serde_json::Value| {
             parse_sync_date(annotation.get("updatedAt"))
                 .or_else(|| parse_sync_date(annotation.get("createdAt")))
-                .unwrap_or(0)
         };
+        // Without any date here, the incoming copy is taken.
         if existing_val
             .as_ref()
-            .is_some_and(|local| changed_at(local) >= changed_at(incoming))
+            .and_then(changed_at)
+            .is_some_and(|local| local >= changed_at(incoming).unwrap_or(0))
         {
             return Ok(false);
         }

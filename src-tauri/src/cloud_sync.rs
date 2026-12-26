@@ -4268,9 +4268,9 @@ mod tests {
             .with_connection(|conn| {
                 let books = crate::database::sqlite_load_all_books_inner(conn)?;
                 assert!(books.iter().any(|b| b.contains("Topology")));
-                let pulled_cover = crate::database::sqlite_get_kv_inner(conn, "cover:b_1")?
-                    .expect("externalized cover entry synced into kv_store");
-                assert!(pulled_cover.contains(&large_cover));
+                let pulled_cover = crate::database::sqlite_get_cover_image_inner(conn, "b_1")?
+                    .expect("externalized cover entry synced into covers");
+                assert_eq!(pulled_cover, large_cover);
                 let marker_count: i64 =
                     conn.query_row("SELECT COUNT(*) FROM cloud_deleted_markers", [], |r| {
                         r.get(0)
