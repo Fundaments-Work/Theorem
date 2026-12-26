@@ -5,19 +5,28 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/core/lib/reading-records", () => ({queueReadingChunk:vi.fn()}));
 vi.mock("../src/core/lib/reading-rhythm", () => ({prepareReadingRhythm:vi.fn().mockResolvedValue(undefined),recordReadingRhythm:vi.fn().mockResolvedValue(undefined)}));
 import { useReadingTime } from "../src/features/reader/hooks/useReadingTime";
-import { useSettingsStore } from "../src/core/store";
+import { queueReadingChunk } from "../src/core/lib/reading-records";
+import { recordReadingRhythm } from "../src/core/lib/reading-rhythm";
+import { useSettingsStore, useLibraryStore } from "../src/core/store";
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
 let root: Root | undefined;
 const addTime = vi.fn();
-function Probe() { useReadingTime({currentBookId:"book",addReadingTime:addTime}); return null; }
-function mount() { root=createRoot(document.createElement("div")); act(() => root!.render(<Probe />)); }
+let hookApi: ReturnType<typeof useReadingTime> | undefined;
+function Probe({ docId = "book" }: { docId?: string }) {
+    hookApi = useReadingTime({ currentBookId: docId, addReadingTime: addTime });
+    return null;
+}
+function mount(docId = "book") { root=createRoot(document.createElement("div")); act(() => root!.render(<Probe docId={docId} />)); }
 beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026,9,31,12));
     Object.defineProperty(document,"hidden",{value:false,configurable:true});
     useSettingsStore.setState(state => ({stats:{...state.stats,totalReadingTime:0,dailyActivity:[],rhythm:undefined}}));
     addTime.mockClear();
+    vi.mocked(queueReadingChunk).mockClear();
+    vi.mocked(recordReadingRhythm).mockClear();
+    hookApi = undefined;
 });
 afterEach(() => { act(() => root?.unmount()); root=undefined; vi.useRealTimers(); });
 describe("recording visible reading intervals", () => {
@@ -70,6 +79,36 @@ describe("recording visible reading intervals", () => {
         act(() => vi.advanceTimersByTime(60_000));
         expect(useSettingsStore.getState().stats.totalReadingTime).toBe(3);
         act(() => document.dispatchEvent(new Event("pointerdown")));
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(useSettingsStore.getState().stats.totalReadingTime).toBe(4);
+    });
+    it("records daily reading, chunks, and rhythm for RSS feed articles without touching book library state", () => {
+        const realAddTime = useLibraryStore.getState().addReadingTime;
+        function RssProbe() {
+            hookApi = useReadingTime({ currentBookId: "rss:article-42", addReadingTime: realAddTime });
+            return null;
+        }
+        root = createRoot(document.createElement("div"));
+        act(() => root!.render(<RssProbe />));
+        act(() => vi.advanceTimersByTime(90_000));
+        act(() => root!.unmount());
+        root = undefined;
+        const stats = useSettingsStore.getState().stats;
+        expect(stats.totalReadingTime).toBe(1.5);
+        expect(stats.dailyActivity).toEqual([
+            { date: "2026-10-31", minutes: 1.5, booksRead: ["rss:article-42"] },
+        ]);
+        expect(queueReadingChunk).toHaveBeenNthCalledWith(1, "2026-10-31", 1, "rss:article-42");
+        expect(queueReadingChunk).toHaveBeenNthCalledWith(2, "2026-10-31", 0.5, "rss:article-42");
+        expect(recordReadingRhythm).toHaveBeenLastCalledWith("2026-10-31", expect.any(String), 90);
+    });
+    it("treats page turns inside the reader frame as reading activity", () => {
+        mount("rss:article-99");
+        act(() => vi.advanceTimersByTime(180_000));
+        expect(useSettingsStore.getState().stats.totalReadingTime).toBe(3);
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(useSettingsStore.getState().stats.totalReadingTime).toBe(3);
+        act(() => hookApi?.recordPageTurn(180));
         act(() => vi.advanceTimersByTime(60_000));
         expect(useSettingsStore.getState().stats.totalReadingTime).toBe(4);
     });
