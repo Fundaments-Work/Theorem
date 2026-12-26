@@ -1,33 +1,7 @@
-import type { Annotation } from "../types";
-import type { Book } from "../types";
-
-export function buildShareText(
-    annotation: Annotation,
-    book: Pick<Book, "title" | "author"> | undefined,
-): string {
-    const parts: string[] = [];
-
-    if (annotation.selectedText) {
-        parts.push(`"${annotation.selectedText}"`);
-    }
-
-    if (book) {
-        parts.push(`— ${book.title}${book.author ? ` by ${book.author}` : ""}`);
-    }
-
-    if (annotation.noteContent) {
-        parts.push(`\n\nMy note: ${annotation.noteContent}`);
-    }
-
-    parts.push("\n\nShared via Theorem");
-
-    return parts.join(" ");
-}
-
-export function shareOnX(text: string): Window | null {
-    const url = new URL("https://x.com/intent/tweet");
-    url.searchParams.set("text", text);
-    return window.open(url.toString(), "_blank", "noopener,noreferrer");
+export interface ShareSourceMeta {
+    title: string;
+    author: string;
+    source?: string;
 }
 
 export async function captureCardAsImage(element: HTMLElement): Promise<Blob> {

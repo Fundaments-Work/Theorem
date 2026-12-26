@@ -101,7 +101,7 @@ export function ReaderAnnotationsPanel({
             useRssStore.getState().feeds,
             chapterTitle,
         );
-        if (resolved) return { title: resolved.title, author: resolved.author };
+        if (resolved) return { title: resolved.title, author: resolved.author, source: resolved.source };
         return undefined;
     };
 
