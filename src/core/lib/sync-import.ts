@@ -31,10 +31,9 @@ function tombstoneIdSet(
     return ids;
 }
 
-function toEpoch(d: Date | string | undefined | null): number {
+function toEpoch(d: Date | string | number | undefined | null): number {
     if (!d) return 0;
-    const ms =
-        typeof d === "string" ? new Date(d).getTime() : d.getTime();
+    const ms = new Date(d).getTime();
     return Number.isNaN(ms) ? 0 : ms;
 }
 
@@ -53,7 +52,12 @@ export function mergeTombstones(
     for (const t of incoming.map(normalizeTombstone)) {
         const k = key(t);
         const prev = byKey.get(k);
-        if (!prev || toEpoch(t.deletedAt) < toEpoch(prev.deletedAt)) {
+        // A book can leave a shelf, return and leave again: the last removal
+        // counts. Other items are deleted once.
+        const replaces = !prev || (t.entityType === "collection_book"
+            ? toEpoch(t.deletedAt) > toEpoch(prev.deletedAt)
+            : toEpoch(t.deletedAt) < toEpoch(prev.deletedAt));
+        if (replaces) {
             byKey.set(k, t);
         }
     }
@@ -79,12 +83,13 @@ export function mergeBooks(
     for (const t of tombstones) {
         if (t.entityType !== "book" || !t.contentHash) continue;
         const ts = toEpoch(t.deletedAt);
-        const prev = deletedBookHashes.get(t.contentHash) ?? 0;
-        if (ts >= prev) deletedBookHashes.set(t.contentHash, ts);
+        const hash = t.contentHash.toLowerCase();
+        const prev = deletedBookHashes.get(hash) ?? 0;
+        if (ts >= prev) deletedBookHashes.set(hash, ts);
     }
     const isDeletedByHash = (book: Book): boolean => {
         if (!book.contentHash) return false;
-        const deletedAt = deletedBookHashes.get(book.contentHash);
+        const deletedAt = deletedBookHashes.get(book.contentHash.toLowerCase());
         if (deletedAt === undefined) return false;
         const addedAt = toEpoch(book.addedAt);
         return addedAt === 0 || addedAt <= deletedAt;
@@ -368,7 +373,11 @@ export function mergeCollections(
 
         const incTs = toEpoch(inc.updatedAt) || toEpoch(inc.createdAt);
         const matchTs = toEpoch(match.updatedAt) || toEpoch(match.createdAt);
-        const mergedTs = Math.max(incTs, matchTs);
+        // A removal counts against each copy by that copy's own date: a later
+        // edit on one device does not bring a book back from the other's old list.
+        const booksOf = (copy: Collection, ts: number) => copy.bookIds.filter(
+            (id) => !deletedBookIds.has(id) && !isBookRemovedFromCollection(match.id, id, ts),
+        );
         const merged: Collection = {
             ...match,
             smartRules: incTs > matchTs ? inc.smartRules : match.smartRules,
@@ -380,9 +389,7 @@ export function mergeCollections(
                     ? inc.description ?? match.description
                     : match.description ?? inc.description,
             
-            bookIds: (incTs > matchTs ? inc.smartRules : match.smartRules) ? [] : [...new Set([...match.bookIds, ...inc.bookIds])].filter(
-                (id) => !deletedBookIds.has(id) && !isBookRemovedFromCollection(match.id, id, mergedTs),
-            ),
+            bookIds: (incTs > matchTs ? inc.smartRules : match.smartRules) ? [] : [...new Set([...booksOf(match, matchTs), ...booksOf(inc, incTs)])],
             
             updatedAt:
                 incTs > matchTs ? inc.updatedAt ?? inc.createdAt : match.updatedAt ?? match.createdAt,
@@ -557,6 +564,7 @@ export function mergeRssArticles(
             ...match,
             isRead: match.isRead || remapped.isRead,
             isFavorite: match.isFavorite || remapped.isFavorite,
+            isSaved: match.isSaved || remapped.isSaved,
             progress: Math.max(match.progress || 0, remapped.progress || 0) || undefined,
             fullContent: match.fullContent || remapped.fullContent,
             contentSource: match.contentSource || remapped.contentSource,
@@ -577,11 +585,10 @@ export function mergeSettings(
     const remoteTs = toEpoch(incomingUpdatedAt);
     const localTs = toEpoch(localUpdatedAt);
 
-    // deviceSync and vault are device-local configuration: syncing them
-    // would clobber this device's export folder with a peer's path (or its
-    // empty default) on every last-writer-wins round.
-    const deviceSync = existing.deviceSync;
-    const vault = existing.vault;
+    // Device-local configuration: syncing it would replace this device's
+    // folders and command line setting with a peer's (or its empty default)
+    // on every last-writer-wins round.
+    const { deviceSync, vault, scanFolders, cli } = existing;
 
     if (remoteTs > localTs) {
         return {
@@ -589,6 +596,8 @@ export function mergeSettings(
             ...incoming,
             deviceSync,
             vault,
+            scanFolders,
+            cli,
         };
     }
 
@@ -597,6 +606,8 @@ export function mergeSettings(
         ...existing,
         deviceSync,
         vault,
+        scanFolders,
+        cli,
     };
 }
 
@@ -624,7 +635,8 @@ export function mergeReadingStats(
 
     const mergedActivity = [...activityByDate.values()]
         .sort((a, b) => a.date.localeCompare(b.date))
-        .slice(-84);
+        // As many days as the app keeps (settingsStore).
+        .slice(-365);
 
     const currentStreak = calculateCurrentStreak(mergedActivity);
     const longestStreak = Math.max(

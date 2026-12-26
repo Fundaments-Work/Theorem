@@ -4,14 +4,16 @@
 //! blinded object/deletion HMACs, compressed delta batches, and streaming
 //! chunked book blob transfers directly against presigned R2 URLs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::path::Path;
-use std::sync::Mutex as StdMutex;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use futures::StreamExt;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,14 +21,14 @@ use tauri::Manager;
 use theorem_sync_core::{cloud_crypto, sync_engine, sync_protocol};
 use zeroize::Zeroizing;
 
-use crate::cloud_keystore::{self, CloudCredentials};
+use crate::cloud_keystore::{self, CloudAccount, CloudCredentials};
 use crate::database::{
     clear_cloud_provision_hashes_inner, collect_sqlite_sync_entries_inner,
     collect_sqlite_tombstones_inner, load_cloud_provision_hashes_inner,
     materialized_book_path_in_dir, parse_sync_date, save_cloud_provision_hashes_inner,
     sqlite_get_book_metadata_inner, sqlite_merge_sync_entries_with_dir,
-    sqlite_register_materialized_book_inner, sqlite_save_book_metadata_inner, DataStore,
-    ProvisionCandidate,
+    sqlite_register_materialized_book_inner, sqlite_save_book_metadata_inner, with_atomic_write,
+    DataStore, ProvisionCandidate,
 };
 use crate::error::{AppError, ErrorKind, StructuredAppError};
 
@@ -34,16 +36,37 @@ pub const DEFAULT_CLOUD_API_ORIGIN: &str = "https://sync.fundaments.work";
 pub const DEFAULT_CLOUD_PORTAL_ORIGIN: &str = "https://cloud.fundaments.work";
 const EXTERNAL_OBJECT_THRESHOLD_BYTES: usize = 16 * 1024;
 const CLOUD_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const OBJECT_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+/// A download that receives nothing for this long has stalled. There is no
+/// limit on the whole transfer: a large book on a slow connection takes long.
+const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The same for uploads. The last of an upload waits in network buffers, where
+/// its progress cannot be seen, so this is longer.
+const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Pieces an upload is handed to the network in.
+const UPLOAD_PIECE_BYTES: usize = 64 * 1024;
+/// Objects uploaded or downloaded at the same time.
+const OBJECT_CONCURRENCY: usize = 6;
+/// The server sends a keepalive every 25 seconds; without one, the stream is dead.
+const EVENT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_EVENT_LINE_BYTES: usize = 64 * 1024;
 /// Settings waits for this answer before it offers to set up or unlock sync.
 const ACCOUNT_PROFILE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Book uploads that may fail in a row on the network before the round gives
-/// up on the rest: each can take `OBJECT_TRANSFER_TIMEOUT` to fail.
+/// up on the rest: each can take `UPLOAD_IDLE_TIMEOUT` to fail.
 const MAX_CONSECUTIVE_BLOB_NETWORK_FAILURES: usize = 2;
 const MAX_DELTA_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 /// Metadata put inline in one pushed delta; a larger change set is pushed as
 /// several. Escaping can double it, which stays under `MAX_DELTA_PAYLOAD_BYTES`.
 const MAX_DELTA_INLINE_BYTES: usize = 12 * 1024 * 1024;
+/// Objects one push may hold: the server refuses more.
+const MAX_PUSH_OBJECTS: usize = 1_000;
+/// Object bytes in one push, which are encrypted in memory before they upload.
+const MAX_PUSH_OBJECT_BYTES: usize = 64 * 1024 * 1024;
+/// The upload gateway refuses larger book files.
+const MAX_BLOB_FILE_BYTES: u64 = 60 * 1024 * 1024;
+const MAX_ENCRYPTED_BLOB_BYTES: u64 = 256 * 1024 * 1024;
+/// What encryption adds to a chunk of a book file: its length, nonce and tag.
+const BLOB_CHUNK_OVERHEAD_BYTES: u64 = 4 + 12 + 16;
 /// Largest delta read back. Versions before 1.6.5 pushed any size in one delta.
 const MAX_PULLED_DELTA_BYTES: usize = 256 * 1024 * 1024;
 const MAX_SEQ_CONFLICT_RETRIES: usize = 2;
@@ -54,6 +77,10 @@ static CLOUD_SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new((
 static CLOUD_SYNC_CANCEL: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static CLOUD_SYNC_CANCEL_ROUND: StdMutex<Option<String>> = StdMutex::new(None);
 static CLOUD_AUTH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Added to the pause between sign-in polls: 5 seconds each time the server
+/// says `slow_down` (RFC 8628).
+static DEVICE_POLL_EXTRA_SECS: AtomicU64 = AtomicU64::new(0);
+const MAX_DEVICE_POLL_EXTRA_SECS: u64 = 30;
 static CLOUD_EVENT_STREAM_CANCEL: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>> =
     std::sync::Mutex::new(None);
 
@@ -88,6 +115,9 @@ pub struct CloudStatus {
     pub last_cloud_seq: u64,
     pub last_cloud_sync_at: Option<String>,
     pub api_origin: String,
+    /// Whether the plan includes automatic sync, as the server last said;
+    /// `None` when it has not said.
+    pub auto_sync: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -99,6 +129,10 @@ pub struct CloudSyncReport {
     pub last_cloud_seq: u64,
     #[serde(default)]
     pub pulled_entries: HashMap<String, String>,
+    /// Book ID to `blobHash`, for the books whose metadata in SQLite got one
+    /// in this round. The app's own copy of the book needs it too.
+    #[serde(default)]
+    pub uploaded_blob_hashes: HashMap<String, String>,
 }
 
 /// How a round started by the app ended. Entries it pulled are already in
@@ -123,6 +157,8 @@ pub enum CloudSyncPhase {
 }
 
 /// Payload of `cloud-sync-progress`. `total` is 0 when a phase has no count.
+/// While pulling it counts change sets, then also the large entries stored
+/// apart from them, so `total` grows once when those are known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSyncProgress {
@@ -153,6 +189,13 @@ pub struct KeySetupResult {
 #[serde(rename_all = "camelCase")]
 struct AccountProfile {
     key_epoch: Option<u32>,
+    entitlement: Option<Entitlement>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entitlement {
+    auto_sync: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,7 +461,8 @@ pub async fn start_device_login(
     platform: &str,
 ) -> Result<DeviceLoginStart, AppError> {
     let client = crate::http::client().map_err(AppError::network)?;
-    start_device_login_with_client(api_origin, device_name, platform, client).await
+    DEVICE_POLL_EXTRA_SECS.store(0, Ordering::Relaxed);
+    start_device_login_with_client(api_origin, device_name, platform, &client).await
 }
 
 async fn start_device_login_with_client(
@@ -449,14 +493,20 @@ async fn start_device_login_with_client(
         .map_err(|e| AppError::network(format!("invalid device code response: {e}")))
 }
 
+/// Asks whether the sign-in was approved. After a `slow_down` answer this
+/// waits before it asks, which lengthens the caller's own interval.
 pub async fn poll_device_login(
     data_dir: &Path,
     store: &DataStore,
     api_origin: &str,
     device_code: &str,
 ) -> Result<Option<CloudCredentials>, AppError> {
+    let extra = DEVICE_POLL_EXTRA_SECS.load(Ordering::Relaxed);
+    if extra > 0 {
+        tokio::time::sleep(Duration::from_secs(extra)).await;
+    }
     let client = crate::http::client().map_err(AppError::network)?;
-    poll_device_login_with_client(data_dir, store, api_origin, device_code, client).await
+    poll_device_login_with_client(data_dir, store, api_origin, device_code, &client).await
 }
 
 async fn poll_device_login_with_client(
@@ -479,7 +529,13 @@ async fn poll_device_login_with_client(
         .await
         .map_err(AppError::network)?;
 
-    if status.as_u16() == 428 {
+    if status == reqwest::StatusCode::PRECONDITION_REQUIRED {
+        return Ok(None);
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let _ = DEVICE_POLL_EXTRA_SECS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| {
+            Some((s + 5).min(MAX_DEVICE_POLL_EXTRA_SECS))
+        });
         return Ok(None);
     }
     if !status.is_success() {
@@ -523,10 +579,34 @@ async fn poll_device_login_with_client(
     Ok(Some(creds))
 }
 
-async fn ensure_valid_creds_with_client(
+/// The stored credentials, refreshed when they are about to expire or when the
+/// server refused their access token (`rejected`).
+///
+/// Runs as a task of its own: a refresh spends the old refresh token, so a
+/// cancelled round must not drop it before the new one is saved.
+async fn valid_credentials(
     data_dir: &Path,
     api_origin: &str,
     client: &reqwest::Client,
+    rejected: Option<String>,
+) -> Result<CloudCredentials, AppError> {
+    let (data_dir, api_origin, client) = (
+        data_dir.to_path_buf(),
+        api_origin.to_string(),
+        client.clone(),
+    );
+    tokio::spawn(async move {
+        load_or_refresh_credentials(&data_dir, &api_origin, &client, rejected.as_deref()).await
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("credential refresh stopped: {e}")))?
+}
+
+async fn load_or_refresh_credentials(
+    data_dir: &Path,
+    api_origin: &str,
+    client: &reqwest::Client,
+    rejected: Option<&str>,
 ) -> Result<CloudCredentials, AppError> {
     let _auth_guard = CLOUD_AUTH_LOCK.lock().await;
     let creds = cloud_keystore::load_credentials(data_dir)?.ok_or_else(|| {
@@ -535,7 +615,9 @@ async fn ensure_valid_creds_with_client(
             "not signed in to Theorem Cloud Sync",
         )
     })?;
-    if creds.expires_at_ms > now_ms() + 60_000 {
+    // Another request may have replaced the refused token already.
+    let refused = rejected.is_some_and(|token| token == creds.access_token);
+    if !refused && creds.expires_at_ms > now_ms() + 60_000 {
         return Ok(creds);
     }
     let resp = client
@@ -565,19 +647,78 @@ async fn ensure_valid_creds_with_client(
     Ok(updated)
 }
 
-/// The key epoch the server has for this account; 0 when sync was never set up.
-async fn fetch_server_key_epoch(
-    api_origin: &str,
-    creds: &CloudCredentials,
-    client: &reqwest::Client,
-) -> Result<u32, AppError> {
-    let resp = client
-        .get(format!("{api_origin}/v1/me"))
-        .bearer_auth(&creds.access_token)
-        .timeout(ACCOUNT_PROFILE_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| AppError::network(format!("fetch account failed: {e}")))?;
+/// The signed-in account, for requests to the Cloud Sync server. An access
+/// token the server refuses is refreshed once and the request sent again.
+struct Session<'a> {
+    data_dir: &'a Path,
+    api_origin: &'a str,
+    client: &'a reqwest::Client,
+    uid: String,
+    device_id: String,
+    access_token: StdMutex<String>,
+}
+
+impl<'a> Session<'a> {
+    async fn open(
+        data_dir: &'a Path,
+        api_origin: &'a str,
+        client: &'a reqwest::Client,
+    ) -> Result<Self, AppError> {
+        let creds = valid_credentials(data_dir, api_origin, client, None).await?;
+        Ok(Self {
+            data_dir,
+            api_origin,
+            client,
+            uid: creds.uid,
+            device_id: creds.device_id,
+            access_token: StdMutex::new(creds.access_token),
+        })
+    }
+
+    /// Sends the request `build` makes; it is called again for a retry.
+    /// `what` names the request in errors.
+    async fn send(
+        &self,
+        what: &str,
+        build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, AppError> {
+        let token = self
+            .access_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let failed = |e: reqwest::Error| AppError::network(format!("{what} failed: {e}"));
+        let resp = build(self.client)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(failed)?;
+        if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(resp);
+        }
+        drop(resp);
+        let creds =
+            valid_credentials(self.data_dir, self.api_origin, self.client, Some(token)).await?;
+        *self
+            .access_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = creds.access_token.clone();
+        build(self.client)
+            .bearer_auth(&creds.access_token)
+            .send()
+            .await
+            .map_err(failed)
+    }
+}
+
+/// What the server knows about this account.
+async fn fetch_account(session: &Session<'_>) -> Result<AccountProfile, AppError> {
+    let resp = session
+        .send("fetch account", |c| {
+            c.get(format!("{}/v1/me", session.api_origin))
+                .timeout(ACCOUNT_PROFILE_TIMEOUT)
+        })
+        .await?;
     let status = resp.status();
     let bytes = crate::http::read_response_bytes_bounded(resp, 64 * 1024)
         .await
@@ -585,9 +726,28 @@ async fn fetch_server_key_epoch(
     if !status.is_success() {
         return Err(map_http_error(status, &bytes));
     }
-    let profile: AccountProfile = serde_json::from_slice(&bytes)
-        .map_err(|e| AppError::network(format!("invalid account response: {e}")))?;
-    Ok(profile.key_epoch.unwrap_or(0))
+    serde_json::from_slice(&bytes)
+        .map_err(|e| AppError::network(format!("invalid account response: {e}")))
+}
+
+/// The key epoch the server has for this account; 0 when sync was never set up.
+async fn fetch_server_key_epoch(session: &Session<'_>) -> Result<u32, AppError> {
+    Ok(fetch_account(session).await?.key_epoch.unwrap_or(0))
+}
+
+/// Records what the account may do, unless it signed out in the meantime.
+async fn record_account(data_dir: &Path, profile: &AccountProfile) -> Result<(), AppError> {
+    let _auth_guard = CLOUD_AUTH_LOCK.lock().await;
+    if cloud_keystore::load_credentials(data_dir)?.is_none() {
+        return Ok(());
+    }
+    let account = CloudAccount {
+        auto_sync: profile.entitlement.as_ref().and_then(|e| e.auto_sync),
+    };
+    if cloud_keystore::load_account(data_dir) == account {
+        return Ok(());
+    }
+    cloud_keystore::save_account(data_dir, &account)
 }
 
 /// Brings the recorded key epoch in line with the server's, so an account set
@@ -619,7 +779,8 @@ fn apply_server_key_epoch(
     store.with_connection(|conn| adopt_key_epoch(conn, uid, api_origin, server_epoch))
 }
 
-/// [`cloud_status_in`] after asking the server for the key epoch. Offline, or
+/// [`cloud_status_in`] after asking the server for the key epoch and
+/// what the plan includes. Offline, or
 /// while a round runs (which checks the epoch itself), it is the local status.
 pub async fn refreshed_cloud_status_in(
     data_dir: &Path,
@@ -632,14 +793,16 @@ pub async fn refreshed_cloud_status_in(
     }
     let client = crate::http::client().map_err(AppError::network)?;
     let fetched = async {
-        let creds = ensure_valid_creds_with_client(data_dir, api_origin, client).await?;
-        let epoch = fetch_server_key_epoch(api_origin, &creds, client).await?;
-        Ok::<_, AppError>((creds.uid, epoch))
+        let session = Session::open(data_dir, api_origin, &client).await?;
+        let profile = fetch_account(&session).await?;
+        Ok::<_, AppError>((session.uid, profile))
     }
     .await;
     match fetched {
-        Ok((uid, server_epoch)) => {
+        Ok((uid, profile)) => {
+            record_account(data_dir, &profile).await?;
             if let Ok(_guard) = CLOUD_SYNC_LOCK.try_lock() {
+                let server_epoch = profile.key_epoch.unwrap_or(0);
                 apply_server_key_epoch(data_dir, store, api_origin, &uid, server_epoch)?;
             }
         }
@@ -665,6 +828,7 @@ pub fn cloud_status_in(data_dir: &Path, store: &DataStore) -> Result<CloudStatus
             last_cloud_seq,
             last_cloud_sync_at,
             api_origin,
+            auto_sync: cloud_keystore::load_account(data_dir).auto_sync,
         }),
         (Some(c), None) => Ok(CloudStatus {
             signed_in: true,
@@ -675,6 +839,7 @@ pub fn cloud_status_in(data_dir: &Path, store: &DataStore) -> Result<CloudStatus
             last_cloud_seq: 0,
             last_cloud_sync_at: None,
             api_origin: resolve_api_origin(),
+            auto_sync: cloud_keystore::load_account(data_dir).auto_sync,
         }),
         _ => Ok(CloudStatus {
             signed_in: false,
@@ -685,6 +850,7 @@ pub fn cloud_status_in(data_dir: &Path, store: &DataStore) -> Result<CloudStatus
             last_cloud_seq: 0,
             last_cloud_sync_at: None,
             api_origin: resolve_api_origin(),
+            auto_sync: None,
         }),
     }
 }
@@ -712,7 +878,7 @@ pub async fn redeem_coupon_in(
     code: &str,
 ) -> Result<serde_json::Value, AppError> {
     let client = crate::http::client().map_err(AppError::network)?;
-    redeem_coupon_with_client(data_dir, api_origin, code, client).await
+    redeem_coupon_with_client(data_dir, api_origin, code, &client).await
 }
 
 async fn redeem_coupon_with_client(
@@ -721,15 +887,14 @@ async fn redeem_coupon_with_client(
     code: &str,
     client: &reqwest::Client,
 ) -> Result<serde_json::Value, AppError> {
-    let creds = ensure_valid_creds_with_client(data_dir, api_origin, client).await?;
-    let resp = client
-        .post(format!("{api_origin}/v1/me/coupons/redeem"))
-        .bearer_auth(&creds.access_token)
-        .timeout(CLOUD_REQUEST_TIMEOUT)
-        .json(&serde_json::json!({ "code": code.trim() }))
-        .send()
-        .await
-        .map_err(|e| AppError::network(format!("redeem coupon failed: {e}")))?;
+    let session = Session::open(data_dir, api_origin, client).await?;
+    let resp = session
+        .send("redeem coupon", |c| {
+            c.post(format!("{api_origin}/v1/me/coupons/redeem"))
+                .timeout(CLOUD_REQUEST_TIMEOUT)
+                .json(&serde_json::json!({ "code": code.trim() }))
+        })
+        .await?;
     let status = resp.status();
     let bytes = crate::http::read_response_bytes_bounded(resp, 64 * 1024)
         .await
@@ -755,7 +920,7 @@ pub async fn setup_sync_key_in(
         api_origin,
         passphrase,
         reset_existing,
-        client,
+        &client,
     )
     .await
 }
@@ -773,12 +938,10 @@ async fn setup_sync_key_with_client(
             "passphrase must be at least 8 characters",
         ));
     }
-    let creds = ensure_valid_creds_with_client(data_dir, api_origin, client).await?;
+    let session = Session::open(data_dir, api_origin, client).await?;
     let target_epoch = if reset_existing {
         // The epoch recorded here may be older than another device's reset.
-        fetch_server_key_epoch(api_origin, &creds, client)
-            .await?
-            .saturating_add(1)
+        fetch_server_key_epoch(&session).await?.saturating_add(1)
     } else {
         1
     };
@@ -793,12 +956,12 @@ async fn setup_sync_key_with_client(
         cloud_crypto::DEFAULT_KDF_LANES,
     )
     .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-    let wrapped_dek = cloud_crypto::wrap_dek(&dek, &kek, &creds.uid, target_epoch)
+    let wrapped_dek = cloud_crypto::wrap_dek(&dek, &kek, &session.uid, target_epoch)
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
     let subkeys = cloud_crypto::derive_subkeys(&dek)
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
     let key_check_tag =
-        cloud_crypto::compute_key_check_tag(&subkeys.key_check_key, &creds.uid, target_epoch)
+        cloud_crypto::compute_key_check_tag(&subkeys.key_check_key, &session.uid, target_epoch)
             .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
     let recovery_words = cloud_crypto::dek_to_recovery_words(&dek)
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
@@ -818,22 +981,21 @@ async fn setup_sync_key_with_client(
     } else {
         "/v1/sync/key/init"
     };
-    let resp = client
-        .post(format!("{api_origin}{path}"))
-        .bearer_auth(&creds.access_token)
-        .timeout(CLOUD_REQUEST_TIMEOUT)
-        .json(&envelope)
-        .send()
-        .await
-        .map_err(|e| AppError::network(format!("sync key setup failed: {e}")))?;
+    let resp = session
+        .send("sync key setup", |c| {
+            c.post(format!("{api_origin}{path}"))
+                .timeout(CLOUD_REQUEST_TIMEOUT)
+                .json(&envelope)
+        })
+        .await?;
     let status = resp.status();
     let bytes = crate::http::read_response_bytes_bounded(resp, 64 * 1024)
         .await
         .map_err(AppError::network)?;
     if !reset_existing && status == reqwest::StatusCode::CONFLICT {
         // Set up on another device since this one last looked.
-        match fetch_server_key_epoch(api_origin, &creds, client).await {
-            Ok(epoch) => apply_server_key_epoch(data_dir, store, api_origin, &creds.uid, epoch)?,
+        match fetch_server_key_epoch(&session).await {
+            Ok(epoch) => apply_server_key_epoch(data_dir, store, api_origin, &session.uid, epoch)?,
             Err(e) => log::warn!("[cloud-sync] could not read the existing key epoch: {e}"),
         }
         return Err(AppError::new(
@@ -854,7 +1016,7 @@ async fn setup_sync_key_with_client(
         }
         store_cloud_state(
             conn,
-            &creds.uid,
+            &session.uid,
             None,
             api_origin,
             stored.key_epoch,
@@ -882,23 +1044,18 @@ pub async fn unlock_sync_key_in(
         api_origin,
         passphrase,
         recovery_words,
-        client,
+        &client,
     )
     .await
 }
 
-async fn fetch_sync_key_envelope(
-    api_origin: &str,
-    creds: &CloudCredentials,
-    client: &reqwest::Client,
-) -> Result<SyncKeyEnvelope, AppError> {
-    let resp = client
-        .get(format!("{api_origin}/v1/sync/key"))
-        .bearer_auth(&creds.access_token)
-        .timeout(CLOUD_REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| AppError::network(format!("fetch sync key failed: {e}")))?;
+async fn fetch_sync_key_envelope(session: &Session<'_>) -> Result<SyncKeyEnvelope, AppError> {
+    let resp = session
+        .send("fetch sync key", |c| {
+            c.get(format!("{}/v1/sync/key", session.api_origin))
+                .timeout(CLOUD_REQUEST_TIMEOUT)
+        })
+        .await?;
     let status = resp.status();
     let bytes = crate::http::read_response_bytes_bounded(resp, 64 * 1024)
         .await
@@ -927,8 +1084,8 @@ async fn unlock_sync_key_with_client(
     recovery_words: Option<&str>,
     client: &reqwest::Client,
 ) -> Result<u32, AppError> {
-    let creds = ensure_valid_creds_with_client(data_dir, api_origin, client).await?;
-    let env = fetch_sync_key_envelope(api_origin, &creds, client).await?;
+    let session = Session::open(data_dir, api_origin, client).await?;
+    let env = fetch_sync_key_envelope(&session).await?;
 
     let dek: Zeroizing<[u8; 32]> = if let Some(words) = recovery_words {
         cloud_crypto::recovery_words_to_dek(words)
@@ -940,7 +1097,7 @@ async fn unlock_sync_key_with_client(
         let kek =
             cloud_crypto::derive_kek(pw, &salt, env.kdf_mem_kib, env.kdf_iters, env.kdf_lanes)
                 .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-        cloud_crypto::unwrap_dek(&env.wrapped_dek_b64, &kek, &creds.uid, env.key_epoch)
+        cloud_crypto::unwrap_dek(&env.wrapped_dek_b64, &kek, &session.uid, env.key_epoch)
             .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?
     } else {
         return Err(AppError::invalid_input(
@@ -948,7 +1105,7 @@ async fn unlock_sync_key_with_client(
         ));
     };
 
-    if !key_opens_envelope(&dek, &creds.uid, &env)? {
+    if !key_opens_envelope(&dek, &session.uid, &env)? {
         return Err(AppError::new(
             ErrorKind::Crypto,
             "sync key verification tag mismatch (wrong key or passphrase)",
@@ -959,11 +1116,11 @@ async fn unlock_sync_key_with_client(
     store.with_connection(|conn| {
         let (epoch, last_seq) = load_cloud_state(conn)?.map_or((0, 0), |s| (s.3, s.4));
         if epoch != env.key_epoch {
-            return adopt_key_epoch(conn, &creds.uid, api_origin, env.key_epoch);
+            return adopt_key_epoch(conn, &session.uid, api_origin, env.key_epoch);
         }
         store_cloud_state(
             conn,
-            &creds.uid,
+            &session.uid,
             None,
             api_origin,
             env.key_epoch,
@@ -1002,27 +1159,33 @@ fn decompress_zstd(bytes: &[u8]) -> Result<Vec<u8>, AppError> {
     Ok(out)
 }
 
-/// Splits changed entries into deltas of at most `max_inline` inline bytes.
-/// Entries stored as separate objects only count with their key. Always
+/// Splits changed entries into deltas of at most `max_inline` inline bytes,
+/// `MAX_PUSH_OBJECTS` objects and `MAX_PUSH_OBJECT_BYTES` in those objects.
+/// Entries stored as separate objects count inline only with their key. Always
 /// returns at least one (possibly empty) delta, for a push of deletions only.
 fn split_into_deltas(
     changed: Vec<(String, String, String)>,
     max_inline: usize,
 ) -> Vec<Vec<(String, String, String)>> {
     let mut deltas = vec![Vec::new()];
-    let mut size = 0;
+    let (mut size, mut objects, mut object_bytes) = (0, 0, 0);
     for entry in changed {
-        let inline = if entry.1.len() > EXTERNAL_OBJECT_THRESHOLD_BYTES {
-            0
+        let (inline, object) = if entry.1.len() > EXTERNAL_OBJECT_THRESHOLD_BYTES {
+            (0, entry.1.len())
         } else {
-            entry.1.len()
+            (entry.1.len(), 0)
         };
         let entry_size = entry.0.len() + inline;
-        if size > 0 && size + entry_size > max_inline {
+        let full = size + entry_size > max_inline
+            || (object > 0
+                && (objects == MAX_PUSH_OBJECTS || object_bytes + object > MAX_PUSH_OBJECT_BYTES));
+        if size > 0 && full {
             deltas.push(Vec::new());
-            size = 0;
+            (size, objects, object_bytes) = (0, 0, 0);
         }
         size += entry_size;
+        objects += usize::from(object > 0);
+        object_bytes += object;
         if let Some(delta) = deltas.last_mut() {
             delta.push(entry);
         }
@@ -1038,6 +1201,204 @@ fn is_gone(status: reqwest::StatusCode) -> bool {
         status,
         reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE
     )
+}
+
+/// Waits for one step of a transfer, at most `limit`.
+async fn within<T>(
+    limit: Duration,
+    what: &str,
+    step: impl std::future::Future<Output = reqwest::Result<T>>,
+) -> Result<T, AppError> {
+    match tokio::time::timeout(limit, step).await {
+        Ok(done) => done.map_err(|e| AppError::network(format!("{what} failed: {e}"))),
+        Err(_) => Err(AppError::network(format!(
+            "{what} stalled for {} seconds",
+            limit.as_secs()
+        ))),
+    }
+}
+
+/// Downloads an object of at most `max_bytes` into memory.
+async fn download_object(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: usize,
+    what: &str,
+) -> Result<(reqwest::StatusCode, Vec<u8>), AppError> {
+    let mut resp = within(DOWNLOAD_IDLE_TIMEOUT, what, client.get(url).send()).await?;
+    let mut body = Vec::new();
+    while let Some(chunk) = within(DOWNLOAD_IDLE_TIMEOUT, what, resp.chunk()).await? {
+        if body.len() + chunk.len() > max_bytes {
+            return Err(AppError::network(format!(
+                "{what} failed: larger than {max_bytes} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((resp.status(), body))
+}
+
+/// Cuts data into the pieces an upload is sent in.
+fn upload_pieces(data: Vec<u8>) -> impl Iterator<Item = std::io::Result<Vec<u8>>> + Send {
+    (0..data.len())
+        .step_by(UPLOAD_PIECE_BYTES)
+        .map(move |start| {
+            let end = data.len().min(start + UPLOAD_PIECE_BYTES);
+            Ok(data[start..end].to_vec())
+        })
+}
+
+/// Uploads `pieces`, `len` bytes in all, to a presigned URL (without the
+/// account's Authorization header). Fails when none is taken for `idle`.
+async fn upload_object(
+    client: &reqwest::Client,
+    url: &str,
+    len: u64,
+    pieces: impl Iterator<Item = std::io::Result<Vec<u8>>> + Send + 'static,
+    idle: Duration,
+    what: &str,
+) -> Result<(), AppError> {
+    let taken = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&taken);
+    let pieces = pieces.inspect(move |_| {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let send = client
+        .put(url)
+        .header(reqwest::header::CONTENT_LENGTH, len)
+        .body(reqwest::Body::wrap_stream(futures::stream::iter(pieces)))
+        .send();
+    tokio::pin!(send);
+    let mut seen = 0;
+    let put = loop {
+        if let Ok(done) = tokio::time::timeout(idle, &mut send).await {
+            break done.map_err(|e| AppError::network(format!("{what} failed: {e}")))?;
+        }
+        let now = taken.load(Ordering::Relaxed);
+        if now == seen {
+            return Err(AppError::network(format!(
+                "{what} stalled for {} seconds",
+                idle.as_secs()
+            )));
+        }
+        seen = now;
+    };
+    if !put.status().is_success() {
+        return Err(AppError::network(format!(
+            "{what} failed: HTTP {}",
+            put.status().as_u16()
+        )));
+    }
+    Ok(())
+}
+
+/// Reads an entry stored as an object of its own. `None` when the server no
+/// longer has it or it cannot be decrypted: another try would read the same.
+async fn fetch_external_object(
+    session: &Session<'_>,
+    r2_client: &reqwest::Client,
+    batch_key: &[u8; 32],
+    key_epoch: u32,
+    obj_hmac: &str,
+) -> Result<Option<String>, AppError> {
+    let resp = session
+        .send("fetch object URL", |c| {
+            c.get(format!("{}/v1/sync/objects/{obj_hmac}", session.api_origin))
+                .timeout(CLOUD_REQUEST_TIMEOUT)
+        })
+        .await?;
+    let status = resp.status();
+    if is_gone(status) {
+        return Ok(None);
+    }
+    let bytes = crate::http::read_response_bytes_bounded(resp, 64 * 1024)
+        .await
+        .map_err(AppError::network)?;
+    if !status.is_success() {
+        return Err(map_http_error(status, &bytes));
+    }
+    let target: ObjectDownloadResponse = serde_json::from_slice(&bytes)
+        .map_err(|e| AppError::network(format!("invalid object download URL: {e}")))?;
+    let (status, ciphertext) = download_object(
+        r2_client,
+        &target.download_url,
+        MAX_DELTA_PAYLOAD_BYTES,
+        "object download",
+    )
+    .await?;
+    if is_gone(status) {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(AppError::network(format!(
+            "object download failed: HTTP {}",
+            status.as_u16()
+        )));
+    }
+    Ok(cloud_crypto::decrypt_external_object(
+        batch_key,
+        &session.uid,
+        key_epoch,
+        obj_hmac,
+        &ciphertext,
+    )
+    .ok()
+    .and_then(|plain| String::from_utf8(plain).ok()))
+}
+
+/// Adds the entries stored as objects to `batch`, a few at a time. `wanted`
+/// lists the objects each entry had in this pull, the newest last: only that
+/// one is fetched, once however many entries share it, and an older one takes
+/// its place when the server no longer has it. `done` steps were counted before.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_external_objects(
+    session: &Session<'_>,
+    r2_client: &reqwest::Client,
+    batch_key: &[u8; 32],
+    key_epoch: u32,
+    mut wanted: HashMap<String, Vec<String>>,
+    batch: &mut HashMap<String, String>,
+    mut done: usize,
+    progress: ProgressSink<'_>,
+) -> Result<(), AppError> {
+    let mut total = done;
+    while !wanted.is_empty() {
+        let mut keys_of: HashMap<String, Vec<String>> = HashMap::new();
+        wanted.retain(|key, objects| {
+            let Some(object) = objects.pop() else {
+                return false;
+            };
+            keys_of.entry(object).or_default().push(key.clone());
+            true
+        });
+        total += keys_of.len();
+        let mut fetched =
+            futures::stream::iter(keys_of.into_iter().map(|(obj_hmac, keys)| async move {
+                let value =
+                    fetch_external_object(session, r2_client, batch_key, key_epoch, &obj_hmac)
+                        .await?;
+                Ok::<_, AppError>((keys, value))
+            }))
+            .buffer_unordered(OBJECT_CONCURRENCY);
+        while let Some(object) = fetched.next().await {
+            let (keys, value) = object?;
+            done += 1;
+            progress(CloudSyncProgress {
+                phase: CloudSyncPhase::Pulling,
+                done,
+                total,
+            });
+            let Some(value) = value else {
+                log::warn!("[cloud-sync] {keys:?} is gone from the cloud or cannot be decrypted");
+                continue;
+            };
+            for key in keys {
+                wanted.remove(&key);
+                batch.insert(key, value.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The markers of the entries this device holds exactly as it pulled them:
@@ -1067,12 +1428,27 @@ fn markers_of_pulled_entries(
         .collect()
 }
 
-/// The deletions of books and annotations made on this device, as merge
+/// Pulled covers, to be recorded by their value: the app stores them after the
+/// round, so there is no entry of this device to compare them with yet.
+fn pulled_covers(pulled: &HashMap<String, String>) -> Vec<(String, String)> {
+    pulled
+        .iter()
+        .filter(|(key, _)| key.starts_with(sync_engine::COVER_KEY_PREFIX))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+/// The deletions made on this device of items stored in SQLite, as merge
 /// entries. Another device may still upload an item it does not know is gone.
 fn local_deletions(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
     Ok(collect_sqlite_tombstones_inner(conn)?
         .into_iter()
-        .filter(|t| matches!(t.entity_type.as_str(), "book" | "annotation"))
+        .filter(|t| {
+            matches!(
+                t.entity_type.as_str(),
+                "book" | "annotation" | "vocabulary" | "feed" | "rss_feed" | "rss_article"
+            )
+        })
         .map(|t| {
             (
                 format!("tomb:{}:{}", t.entity_type, t.entity_id),
@@ -1082,6 +1458,49 @@ fn local_deletions(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>>
         .collect())
 }
 
+/// Forgets what was uploaded for items this device no longer has, so that one
+/// restored later (undo, a new import) is uploaded again even when its content
+/// is what the cloud had before the deletion. Items pulled in this round stay:
+/// the app may not have stored them yet.
+fn forget_missing_items(
+    conn: &Connection,
+    candidates: &[ProvisionCandidate],
+    pulled: &HashMap<String, String>,
+    known_hashes: &mut HashMap<String, String>,
+) -> rusqlite::Result<()> {
+    let present: HashSet<&str> = candidates.iter().map(|c| c.key.as_str()).collect();
+    let missing: Vec<String> = known_hashes
+        .keys()
+        .filter(|key| !present.contains(key.as_str()) && !pulled.contains_key(*key))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    with_atomic_write(conn, || {
+        let mut stmt = conn.prepare("DELETE FROM cloud_provision_state WHERE entity_key = ?1")?;
+        for key in &missing {
+            stmt.execute(params![key])?;
+        }
+        Ok(())
+    })?;
+    for key in &missing {
+        known_hashes.remove(key);
+    }
+    Ok(())
+}
+
+/// Whether this device's copy of an entry must wait for the next round. The
+/// app merges pulled settings and reading statistics into its own after the
+/// round, so until then the copy in SQLite is the one from before the merge
+/// (on a new device, the defaults), and pushing it would replace what was pulled.
+fn waits_for_app_merge(key: &str, pulled: &HashMap<String, String>) -> bool {
+    matches!(
+        key,
+        sync_engine::SETTINGS_KEY | sync_engine::READING_STATS_KEY
+    ) && pulled.contains_key(key)
+}
+
 pub async fn run_cloud_sync_round_in(
     data_dir: &Path,
     store: &DataStore,
@@ -1089,7 +1508,7 @@ pub async fn run_cloud_sync_round_in(
 ) -> Result<CloudSyncReport, AppError> {
     let api_client = crate::http::client().map_err(AppError::network)?;
     let r2_client = crate::http::direct_object_client().map_err(AppError::network)?;
-    run_cloud_sync_round_with_clients(data_dir, store, api_origin, api_client, r2_client).await
+    run_cloud_sync_round_with_clients(data_dir, store, api_origin, &api_client, &r2_client).await
 }
 
 async fn run_cloud_sync_round_with_clients(
@@ -1196,7 +1615,7 @@ async fn cloud_sync_round(
 ) -> Result<(), AppError> {
     report_phase(progress, CloudSyncPhase::Connecting);
     let _sync_guard = CLOUD_SYNC_LOCK.lock().await;
-    let creds = ensure_valid_creds_with_client(data_dir, api_origin, api_client).await?;
+    let session = Session::open(data_dir, api_origin, api_client).await?;
     let dek = cloud_keystore::load_dek(data_dir)?.ok_or_else(|| {
         AppError::new(
             ErrorKind::Crypto,
@@ -1208,7 +1627,7 @@ async fn cloud_sync_round(
 
     let state = store.with_connection(load_cloud_state)?;
     let (mut last_cloud_seq, mut local_key_epoch) = match state {
-        Some((uid, _, _, epoch, seq, _)) if uid == creds.uid => (seq, epoch),
+        Some((uid, _, _, epoch, seq, _)) if uid == session.uid => (seq, epoch),
         _ => (0, 0),
     };
 
@@ -1218,20 +1637,20 @@ async fn cloud_sync_round(
         // 1. Paginate unseen deltas since `last_cloud_seq`.
         let mut pull_since = last_cloud_seq;
         let mut merged_batch: HashMap<String, String> = HashMap::new();
+        let mut external_objects: HashMap<String, Vec<String>> = HashMap::new();
         let mut pulled_markers: Vec<DeletedMarkerWire> = Vec::new();
         let mut latest_server_seq;
         let mut key_epoch;
 
         loop {
-            let pull_resp = api_client
-                .get(format!(
-                    "{api_origin}/v1/sync/pull?since={pull_since}&limit=100"
-                ))
-                .bearer_auth(&creds.access_token)
-                .timeout(CLOUD_REQUEST_TIMEOUT)
-                .send()
-                .await
-                .map_err(|e| AppError::network(format!("cloud pull failed: {e}")))?;
+            let pull_resp = session
+                .send("cloud pull", |c| {
+                    c.get(format!(
+                        "{api_origin}/v1/sync/pull?since={pull_since}&limit=100"
+                    ))
+                    .timeout(CLOUD_REQUEST_TIMEOUT)
+                })
+                .await?;
             let pull_status = pull_resp.status();
             let pull_bytes = crate::http::read_response_bytes_bounded(pull_resp, 2 * 1024 * 1024)
                 .await
@@ -1250,14 +1669,14 @@ async fn cloud_sync_round(
                 pull.key_epoch > local_key_epoch
             } else {
                 pull.key_epoch > 0 && {
-                    let env = fetch_sync_key_envelope(api_origin, &creds, api_client).await?;
-                    !key_opens_envelope(&dek, &creds.uid, &env)?
+                    let env = fetch_sync_key_envelope(&session).await?;
+                    !key_opens_envelope(&dek, &session.uid, &env)?
                 }
             };
             if key_outdated {
                 cloud_keystore::clear_dek(data_dir);
                 let _ = store.with_connection(|conn| {
-                    adopt_key_epoch(conn, &creds.uid, api_origin, pull.key_epoch)
+                    adopt_key_epoch(conn, &session.uid, api_origin, pull.key_epoch)
                 });
                 return Err(AppError::new(
                     ErrorKind::Conflict,
@@ -1279,24 +1698,19 @@ async fn cloud_sync_round(
                     done: report.pulled_deltas + 1,
                     total: expected_deltas,
                 });
-                let dl_resp = r2_client
-                    .get(&delta.download_url)
-                    .timeout(OBJECT_TRANSFER_TIMEOUT)
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        AppError::network(format!("download delta seq {}: {e}", delta.seq))
-                    })?;
-                let dl_status = dl_resp.status();
-                let ct = crate::http::read_response_bytes_bounded(dl_resp, MAX_DELTA_PAYLOAD_BYTES)
-                    .await
-                    .map_err(AppError::network)?;
+                let (dl_status, ct) = download_object(
+                    r2_client,
+                    &delta.download_url,
+                    MAX_DELTA_PAYLOAD_BYTES,
+                    "change set download",
+                )
+                .await?;
                 if !dl_status.is_success() {
                     return Err(map_http_error(dl_status, &ct));
                 }
                 let compressed = cloud_crypto::decrypt_delta_payload(
                     &subkeys.batch_key,
-                    &creds.uid,
+                    &session.uid,
                     pull.key_epoch,
                     &delta.device_id,
                     &ct,
@@ -1310,6 +1724,7 @@ async fn cloud_sync_round(
                     sync_engine::clamp_timestamp_ms(env.sent_at_ms, pull.server_time_ms, 300_000);
 
                 for (k, v) in env.entries {
+                    external_objects.remove(&k);
                     merged_batch.insert(k, v);
                 }
                 for entity_key in env.deleted_keys {
@@ -1326,69 +1741,10 @@ async fn cloud_sync_round(
                     }
                 }
                 for (entry_key, obj_hmac) in env.external_objects {
-                    let url_resp = api_client
-                        .get(format!("{api_origin}/v1/sync/objects/{obj_hmac}"))
-                        .bearer_auth(&creds.access_token)
-                        .timeout(CLOUD_REQUEST_TIMEOUT)
-                        .send()
-                        .await
-                        .map_err(|e| {
-                            AppError::network(format!("fetch object URL {entry_key}: {e}"))
-                        })?;
-                    let url_status = url_resp.status();
-                    if is_gone(url_status) {
-                        log::warn!("[cloud-sync] {entry_key} is no longer in the cloud");
-                        continue;
-                    }
-                    let url_bytes = crate::http::read_response_bytes_bounded(url_resp, 64 * 1024)
-                        .await
-                        .map_err(AppError::network)?;
-                    if !url_status.is_success() {
-                        return Err(map_http_error(url_status, &url_bytes));
-                    }
-                    let obj_dl: ObjectDownloadResponse = serde_json::from_slice(&url_bytes)
-                        .map_err(|e| {
-                            AppError::network(format!("invalid object download URL: {e}"))
-                        })?;
-                    let obj_resp = r2_client
-                        .get(&obj_dl.download_url)
-                        .timeout(OBJECT_TRANSFER_TIMEOUT)
-                        .send()
-                        .await
-                        .map_err(|e| {
-                            AppError::network(format!("download object {entry_key}: {e}"))
-                        })?;
-                    let obj_status = obj_resp.status();
-                    if is_gone(obj_status) {
-                        log::warn!("[cloud-sync] {entry_key} is no longer in the cloud");
-                        continue;
-                    }
-                    let obj_ct =
-                        crate::http::read_response_bytes_bounded(obj_resp, MAX_DELTA_PAYLOAD_BYTES)
-                            .await
-                            .map_err(AppError::network)?;
-                    if !obj_status.is_success() {
-                        return Err(AppError::network(format!(
-                            "download object {entry_key}: HTTP {}",
-                            obj_status.as_u16()
-                        )));
-                    }
-                    let plain = cloud_crypto::decrypt_external_object(
-                        &subkeys.batch_key,
-                        &creds.uid,
-                        pull.key_epoch,
-                        &obj_hmac,
-                        &obj_ct,
-                    )
-                    .ok()
-                    .and_then(|plain| String::from_utf8(plain).ok());
-                    match plain {
-                        Some(value) => {
-                            merged_batch.insert(entry_key, value);
-                        }
-                        // Damaged where it is stored: another try reads the same bytes.
-                        None => log::warn!("[cloud-sync] {entry_key} cannot be decrypted"),
-                    }
+                    external_objects
+                        .entry(entry_key)
+                        .or_default()
+                        .push(obj_hmac);
                 }
                 report.pulled_deltas += 1;
             }
@@ -1400,6 +1756,18 @@ async fn cloud_sync_round(
             }
             pull_since = page_max;
         }
+
+        fetch_external_objects(
+            &session,
+            r2_client,
+            &subkeys.batch_key,
+            key_epoch,
+            external_objects,
+            &mut merged_batch,
+            report.pulled_deltas,
+            progress,
+        )
+        .await?;
 
         if !pulled_markers.is_empty() {
             store.with_connection(|conn| {
@@ -1436,7 +1804,7 @@ async fn cloud_sync_round(
         let _ = store.with_connection(|conn| {
             store_cloud_state(
                 conn,
-                &creds.uid,
+                &session.uid,
                 None,
                 api_origin,
                 key_epoch,
@@ -1450,10 +1818,8 @@ async fn cloud_sync_round(
         // book-file blob uploads to finish.
         match push_local_delta(
             store,
-            api_origin,
-            api_client,
+            &session,
             r2_client,
-            &creds,
             &subkeys,
             key_epoch,
             &mut last_cloud_seq,
@@ -1473,10 +1839,8 @@ async fn cloud_sync_round(
         upload_missing_book_blobs(
             data_dir,
             store,
-            api_origin,
-            api_client,
+            &session,
             r2_client,
-            &creds,
             &subkeys,
             key_epoch,
             &mut last_cloud_seq,
@@ -1491,7 +1855,7 @@ async fn cloud_sync_round(
     store.with_connection(|conn| {
         store_cloud_state(
             conn,
-            &creds.uid,
+            &session.uid,
             None,
             api_origin,
             load_cloud_state(conn)?.map(|s| s.3).unwrap_or(1).max(1),
@@ -1510,10 +1874,8 @@ enum PushOutcome {
 #[allow(clippy::too_many_arguments)]
 async fn push_local_delta(
     store: &DataStore,
-    api_origin: &str,
-    api_client: &reqwest::Client,
+    session: &Session<'_>,
     r2_client: &reqwest::Client,
-    creds: &CloudCredentials,
     subkeys: &theorem_sync_core::cloud_crypto::CloudSubkeys,
     key_epoch: u32,
     last_cloud_seq: &mut u64,
@@ -1521,12 +1883,17 @@ async fn push_local_delta(
     progress: ProgressSink<'_>,
     retry_on_conflict: bool,
 ) -> Result<PushOutcome, AppError> {
+    let api_origin = session.api_origin;
     let (candidates, known_hashes, tombstones, existing_deleted_by_hmac) =
         store.with_connection(|conn| {
-            let c = collect_sqlite_sync_entries_inner(conn, false)?;
+            let mut c = collect_sqlite_sync_entries_inner(conn, false)?;
+            save_cloud_provision_hashes_inner(conn, &pulled_covers(&report.pulled_entries))?;
+            // After the covers: a copy already stored here has its own marker.
             let pulled = markers_of_pulled_entries(&c, &report.pulled_entries);
             save_cloud_provision_hashes_inner(conn, &pulled)?;
-            let h = load_cloud_provision_hashes_inner(conn)?;
+            let mut h = load_cloud_provision_hashes_inner(conn)?;
+            forget_missing_items(conn, &c, &report.pulled_entries, &mut h)?;
+            c.retain(|entry| !waits_for_app_merge(&entry.key, &report.pulled_entries));
             let t = collect_sqlite_tombstones_inner(conn)?;
             let mut stmt =
                 conn.prepare("SELECT entity_hmac, deleted_at_ms FROM cloud_deleted_markers")?;
@@ -1593,7 +1960,7 @@ async fn push_local_delta(
         let deleted_markers = batch_deleted_markers;
         let mut inline_entries = HashMap::new();
         let mut external_objects = HashMap::new();
-        let mut ext_ciphertexts: Vec<(String, String, Vec<u8>)> = Vec::new();
+        let mut ext_ciphertexts: Vec<(String, Vec<u8>)> = Vec::new();
         let mut obj_specs = Vec::new();
         let mut marker_updates = Vec::new();
 
@@ -1607,7 +1974,7 @@ async fn push_local_delta(
                         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
                 let obj_ct = cloud_crypto::encrypt_external_object(
                     &subkeys.batch_key,
-                    &creds.uid,
+                    &session.uid,
                     key_epoch,
                     &obj_hmac,
                     value.as_bytes(),
@@ -1617,8 +1984,8 @@ async fn push_local_delta(
                     obj_hmac: obj_hmac.clone(),
                     size_bytes: u64::try_from(obj_ct.len()).unwrap_or(0),
                 });
-                external_objects.insert(key.clone(), obj_hmac.clone());
-                ext_ciphertexts.push((key, obj_hmac, obj_ct));
+                external_objects.insert(key, obj_hmac.clone());
+                ext_ciphertexts.push((obj_hmac, obj_ct));
             } else {
                 inline_entries.insert(key, value);
             }
@@ -1627,8 +1994,8 @@ async fn push_local_delta(
         let envelope = DeltaEnvelopePayload {
             format_version: 1,
             protocol: sync_protocol::SYNC_PROTOCOL,
-            uid: creds.uid.clone(),
-            device_id: creds.device_id.clone(),
+            uid: session.uid.clone(),
+            device_id: session.device_id.clone(),
             key_epoch,
             sent_at_ms: now_ms(),
             entries: inline_entries,
@@ -1640,27 +2007,27 @@ async fn push_local_delta(
         let compressed = compress_zstd(&env_json)?;
         let delta_ct = cloud_crypto::encrypt_delta_payload(
             &subkeys.batch_key,
-            &creds.uid,
+            &session.uid,
             key_epoch,
-            &creds.device_id,
+            &session.device_id,
             &compressed,
         )
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
 
-        let prep_resp = api_client
-            .post(format!("{api_origin}/v1/sync/push/prepare"))
-            .bearer_auth(&creds.access_token)
-            .timeout(CLOUD_REQUEST_TIMEOUT)
-            .json(&serde_json::json!({
-                "keyEpoch": key_epoch,
-                "deltaSizeBytes": delta_ct.len(),
-                "objects": obj_specs,
-            }))
-            .send()
-            .await
-            .map_err(|e| AppError::network(format!("push prepare failed: {e}")))?;
+        let prep_resp = session
+            .send("push prepare", |c| {
+                c.post(format!("{api_origin}/v1/sync/push/prepare"))
+                    .timeout(CLOUD_REQUEST_TIMEOUT)
+                    .json(&serde_json::json!({
+                        "keyEpoch": key_epoch,
+                        "deltaSizeBytes": delta_ct.len(),
+                        "objects": obj_specs,
+                    }))
+            })
+            .await?;
         let prep_status = prep_resp.status();
-        let prep_bytes = crate::http::read_response_bytes_bounded(prep_resp, 1024 * 1024)
+        // A presigned URL is about 1 KB, and there can be `MAX_PUSH_OBJECTS`.
+        let prep_bytes = crate::http::read_response_bytes_bounded(prep_resp, 4 * 1024 * 1024)
             .await
             .map_err(AppError::network)?;
         if !prep_status.is_success() {
@@ -1674,37 +2041,29 @@ async fn push_local_delta(
             .object_targets
             .iter()
             .filter_map(|target| {
-                ext_ciphertexts
+                let at = ext_ciphertexts
                     .iter()
-                    .find(|(_, hmac, _)| target.key.contains(hmac))
-                    .map(|(_, _, ct)| (target.upload_url.clone(), ct.clone()))
+                    .position(|(hmac, _)| target.key.contains(hmac))?;
+                let (_, ct) = ext_ciphertexts.swap_remove(at);
+                Some((target.upload_url.clone(), ct))
             })
             .collect();
         let total_objects = upload_jobs.len();
         if total_objects > 0 {
-            use futures::StreamExt;
             let mut completed_objects = 0usize;
-            let mut stream = futures::stream::iter(upload_jobs.into_iter().map(|(url, ct)| {
-                let r2_client = r2_client.clone();
-                async move {
-                    let put = r2_client
-                        .put(&url)
-                        .header("content-length", ct.len().to_string())
-                        .timeout(OBJECT_TRANSFER_TIMEOUT)
-                        .body(ct)
-                        .send()
-                        .await
-                        .map_err(|e| AppError::network(format!("object upload failed: {e}")))?;
-                    if !put.status().is_success() {
-                        return Err(AppError::network(format!(
-                            "R2 object PUT returned HTTP {}",
-                            put.status().as_u16()
-                        )));
-                    }
-                    Ok::<(), AppError>(())
-                }
-            }))
-            .buffer_unordered(6);
+            let mut stream =
+                futures::stream::iter(upload_jobs.into_iter().map(|(url, ct)| async move {
+                    upload_object(
+                        r2_client,
+                        &url,
+                        ct.len() as u64,
+                        upload_pieces(ct),
+                        UPLOAD_IDLE_TIMEOUT,
+                        "object upload",
+                    )
+                    .await
+                }))
+                .buffer_unordered(OBJECT_CONCURRENCY);
             while let Some(res) = stream.next().await {
                 res?;
                 completed_objects += 1;
@@ -1715,34 +2074,29 @@ async fn push_local_delta(
                 });
             }
         }
-        let delta_put = r2_client
-            .put(&prep.delta_target.upload_url)
-            .header("content-length", delta_ct.len().to_string())
-            .timeout(OBJECT_TRANSFER_TIMEOUT)
-            .body(delta_ct)
-            .send()
-            .await
-            .map_err(|e| AppError::network(format!("delta upload failed: {e}")))?;
-        if !delta_put.status().is_success() {
-            return Err(AppError::network(format!(
-                "R2 delta PUT returned HTTP {}",
-                delta_put.status().as_u16()
-            )));
-        }
+        upload_object(
+            r2_client,
+            &prep.delta_target.upload_url,
+            delta_ct.len() as u64,
+            upload_pieces(delta_ct),
+            UPLOAD_IDLE_TIMEOUT,
+            "change set upload",
+        )
+        .await?;
 
-        let commit_resp = api_client
-            .post(format!("{api_origin}/v1/sync/push/commit"))
-            .bearer_auth(&creds.access_token)
-            .timeout(CLOUD_REQUEST_TIMEOUT)
-            .json(&serde_json::json!({
-                    "reservationId": prep.reservation_id,
-                    "keyEpoch": key_epoch,
-                "baseSeq": *last_cloud_seq,
-                "deletedMarkers": deleted_markers,
-            }))
-            .send()
-            .await
-            .map_err(|e| AppError::network(format!("push commit failed: {e}")))?;
+        let base_seq = *last_cloud_seq;
+        let commit_resp = session
+            .send("push commit", |c| {
+                c.post(format!("{api_origin}/v1/sync/push/commit"))
+                    .timeout(CLOUD_REQUEST_TIMEOUT)
+                    .json(&serde_json::json!({
+                        "reservationId": prep.reservation_id,
+                        "keyEpoch": key_epoch,
+                        "baseSeq": base_seq,
+                        "deletedMarkers": deleted_markers,
+                    }))
+            })
+            .await?;
         let commit_status = commit_resp.status();
         let commit_bytes = crate::http::read_response_bytes_bounded(commit_resp, 64 * 1024)
             .await
@@ -1772,6 +2126,12 @@ async fn push_local_delta(
 
         store.with_connection(|conn| {
                 save_cloud_provision_hashes_inner(conn, &marker_updates)?;
+                // Now, not at the end of the round: the server announces this
+                // push to the event stream while books still upload.
+                conn.execute(
+                    "UPDATE cloud_sync_state SET last_cloud_seq = ?1 WHERE id = 1",
+                    params![i64::try_from(commit.seq).unwrap_or(0)],
+                )?;
                 for (entity_key, marker) in deleted_keys.iter().zip(&deleted_markers) {
                     conn.execute(
                         "INSERT INTO cloud_deleted_markers (entity_key, entity_hmac, deleted_at_ms)
@@ -1792,10 +2152,8 @@ async fn push_local_delta(
 async fn upload_missing_book_blobs(
     data_dir: &Path,
     store: &DataStore,
-    api_origin: &str,
-    api_client: &reqwest::Client,
+    session: &Session<'_>,
     r2_client: &reqwest::Client,
-    creds: &CloudCredentials,
     subkeys: &theorem_sync_core::cloud_crypto::CloudSubkeys,
     key_epoch: u32,
     last_cloud_seq: &mut u64,
@@ -1848,7 +2206,7 @@ async fn upload_missing_book_blobs(
             continue;
         };
         if let Ok(meta_fs) = std::fs::metadata(&file_path) {
-            if meta_fs.len() > 60 * 1024 * 1024 {
+            if meta_fs.len() > MAX_BLOB_FILE_BYTES {
                 log::info!(
                     "[cloud-sync] skipping blob upload for {book_id} (size {} exceeds 60 MiB gateway limit)",
                     meta_fs.len()
@@ -1856,56 +2214,50 @@ async fn upload_missing_book_blobs(
                 continue;
             }
         }
-        uploads.push((book_id, meta_json, file_path));
+        uploads.push((book_id, content_hash(&meta), file_path));
     }
 
     let total = uploads.len();
     let mut network_failures = 0;
     let mut uploaded_since_flush = 0usize;
     const BLOB_METADATA_FLUSH_INTERVAL: usize = 10;
-    for (index, (book_id, meta_json, file_path)) in uploads.into_iter().enumerate() {
+    for (index, (book_id, content_hash, file_path)) in uploads.into_iter().enumerate() {
         progress(CloudSyncProgress {
             phase: CloudSyncPhase::UploadingBooks,
             done: index + 1,
             total,
         });
         match upload_book_blob_with_clients(
-            data_dir, store, api_origin, &book_id, &file_path, api_client, r2_client,
+            data_dir,
+            store,
+            session.api_origin,
+            &book_id,
+            &file_path,
+            session.client,
+            r2_client,
         )
         .await
         {
             Ok(()) => {
                 network_failures = 0;
                 uploaded_since_flush += 1;
-                let _ = store.with_connection(|conn| {
-                    let blob_hash: Option<String> = conn
-                        .query_row(
-                            "SELECT blob_hash FROM cloud_blob_state WHERE book_id = ?1",
-                            params![&book_id],
-                            |row| row.get(0),
-                        )
-                        .optional()?;
-                    if let Some(hash) = blob_hash {
-                        if let Some(mut obj) = serde_json::from_str::<serde_json::Value>(&meta_json)
-                            .ok()
-                            .filter(|v| v.is_object())
-                        {
-                            if obj.get("blobHash").and_then(|v| v.as_str()) != Some(hash.as_str()) {
-                                obj["blobHash"] = serde_json::Value::String(hash);
-                                sqlite_save_book_metadata_inner(conn, &book_id, &obj.to_string())?;
-                            }
-                        }
+                match store.with_connection(|conn| {
+                    record_uploaded_blob_hash(conn, &book_id, content_hash.as_deref())
+                }) {
+                    Ok(Some(hash)) => {
+                        report.uploaded_blob_hashes.insert(book_id, hash);
                     }
-                    Ok(())
-                });
+                    Ok(None) => {}
+                    Err(e) => {
+                        log::warn!("[cloud-sync] could not record the upload of {book_id}: {e}");
+                    }
+                }
                 if uploaded_since_flush >= BLOB_METADATA_FLUSH_INTERVAL {
                     uploaded_since_flush = 0;
                     let _ = push_local_delta(
                         store,
-                        api_origin,
-                        api_client,
+                        session,
                         r2_client,
-                        creds,
                         subkeys,
                         key_epoch,
                         last_cloud_seq,
@@ -1941,10 +2293,8 @@ async fn upload_missing_book_blobs(
     if uploaded_since_flush > 0 {
         let _ = push_local_delta(
             store,
-            api_origin,
-            api_client,
+            session,
             r2_client,
-            creds,
             subkeys,
             key_epoch,
             last_cloud_seq,
@@ -1956,8 +2306,146 @@ async fn upload_missing_book_blobs(
     }
 }
 
-/// Streams and encrypts a personal book file in bounded `2 MiB` AEAD chunks and
-/// uploads it directly to R2. Returning `QuotaExceeded` never affects metadata sync.
+fn content_hash(meta: &serde_json::Value) -> Option<String> {
+    meta.get("contentHash")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+/// Puts the hash of an uploaded book file into the book's metadata as it is
+/// now: it may have been edited, or the book deleted, during the upload.
+/// Returns the hash when that changed the metadata. When the book now holds
+/// another file than `uploaded_content`, that one is left to the next round.
+fn record_uploaded_blob_hash(
+    conn: &Connection,
+    book_id: &str,
+    uploaded_content: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    with_atomic_write(conn, || {
+        let hash: Option<String> = conn
+            .query_row(
+                "SELECT blob_hash FROM cloud_blob_state WHERE book_id = ?1",
+                params![book_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let meta = sqlite_get_book_metadata_inner(conn, book_id)?
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .filter(serde_json::Value::is_object);
+        let (Some(hash), Some(mut meta)) = (hash, meta) else {
+            return Ok(None);
+        };
+        if let (Some(uploaded), Some(now)) = (uploaded_content, content_hash(&meta)) {
+            if uploaded != now {
+                conn.execute(
+                    "DELETE FROM cloud_blob_state WHERE book_id = ?1",
+                    params![book_id],
+                )?;
+                return Ok(None);
+            }
+        }
+        if meta.get("blobHash").and_then(|v| v.as_str()) == Some(hash.as_str()) {
+            return Ok(None);
+        }
+        meta["blobHash"] = serde_json::Value::String(hash.clone());
+        sqlite_save_book_metadata_inner(conn, book_id, &meta.to_string())?;
+        Ok(Some(hash))
+    })
+}
+
+/// Records that the cloud holds a book's file, so it is not uploaded again.
+fn mark_blob_ready(
+    conn: &Connection,
+    book_id: &str,
+    blob_hash: &str,
+    blob_hmac: &str,
+    size: u64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO cloud_blob_state (book_id, blob_hash, blob_hmac, remote_status, size_bytes, updated_at)
+         VALUES (?1, ?2, ?3, 'ready', ?4, unixepoch())
+         ON CONFLICT(book_id) DO UPDATE SET
+             blob_hash = excluded.blob_hash,
+             blob_hmac = excluded.blob_hmac,
+             remote_status = 'ready',
+             size_bytes = excluded.size_bytes,
+             updated_at = unixepoch()",
+        params![book_id, blob_hash, blob_hmac, i64::try_from(size).unwrap_or(0)],
+    )?;
+    Ok(())
+}
+
+/// A book file read and encrypted one chunk at a time, each chunk after its
+/// length. The last chunk is only given out when the whole file still has the
+/// hash it is stored under.
+struct EncryptedBookFile {
+    file: std::fs::File,
+    blob_key: Zeroizing<[u8; 32]>,
+    uid: String,
+    key_epoch: u32,
+    blob_hmac: String,
+    sha: [u8; 32],
+    hasher: Sha256,
+    unread: u64,
+    next_chunk: u64,
+    ended: bool,
+}
+
+impl EncryptedBookFile {
+    fn encrypted_len(file_len: u64) -> u64 {
+        let chunks = file_len
+            .div_ceil(cloud_crypto::DEFAULT_BLOB_CHUNK_BYTES as u64)
+            .max(1);
+        file_len + chunks * BLOB_CHUNK_OVERHEAD_BYTES
+    }
+
+    fn encrypt_next(&mut self) -> std::io::Result<Vec<u8>> {
+        let len = self
+            .unread
+            .min(cloud_crypto::DEFAULT_BLOB_CHUNK_BYTES as u64);
+        let mut chunk = vec![0; len as usize];
+        self.file.read_exact(&mut chunk)?;
+        self.unread -= len;
+        self.hasher.update(&chunk);
+        self.ended = self.unread == 0;
+        if self.ended && self.hasher.finalize_reset()[..] != self.sha[..] {
+            return Err(std::io::Error::other("the book file changed"));
+        }
+        let ct = cloud_crypto::encrypt_blob_chunk(
+            &self.blob_key,
+            &self.uid,
+            self.key_epoch,
+            &self.blob_hmac,
+            self.next_chunk,
+            self.ended,
+            &chunk,
+        )
+        .map_err(std::io::Error::other)?;
+        self.next_chunk += 1;
+        let ct_len = u32::try_from(ct.len()).map_err(std::io::Error::other)?;
+        let mut framed = Vec::with_capacity(4 + ct.len());
+        framed.extend_from_slice(&ct_len.to_le_bytes());
+        framed.extend_from_slice(&ct);
+        Ok(framed)
+    }
+}
+
+impl Iterator for EncryptedBookFile {
+    type Item = std::io::Result<Vec<u8>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.ended {
+            return None;
+        }
+        let chunk = self.encrypt_next();
+        self.ended |= chunk.is_err();
+        Some(chunk)
+    }
+}
+
+/// Encrypts a personal book file in `2 MiB` AEAD chunks while it uploads
+/// directly to R2, so only one chunk is in memory. Returning `QuotaExceeded`
+/// (also for a file over the gateway's limit) never affects metadata sync.
 pub async fn upload_book_blob_in(
     data_dir: &Path,
     store: &DataStore,
@@ -1968,7 +2456,13 @@ pub async fn upload_book_blob_in(
     let api_client = crate::http::client().map_err(AppError::network)?;
     let r2_client = crate::http::direct_object_client().map_err(AppError::network)?;
     upload_book_blob_with_clients(
-        data_dir, store, api_origin, book_id, file_path, api_client, r2_client,
+        data_dir,
+        store,
+        api_origin,
+        book_id,
+        file_path,
+        &api_client,
+        &r2_client,
     )
     .await
 }
@@ -1982,7 +2476,7 @@ async fn upload_book_blob_with_clients(
     api_client: &reqwest::Client,
     r2_client: &reqwest::Client,
 ) -> Result<(), AppError> {
-    let creds = ensure_valid_creds_with_client(data_dir, api_origin, api_client).await?;
+    let session = Session::open(data_dir, api_origin, api_client).await?;
     let dek = cloud_keystore::load_dek(data_dir)?
         .ok_or_else(|| AppError::new(ErrorKind::Crypto, "Cloud Sync key is locked"))?;
     let subkeys = cloud_crypto::derive_subkeys(&dek)
@@ -1993,48 +2487,42 @@ async fn upload_book_blob_with_clients(
         .unwrap_or(1)
         .max(1);
 
-    let raw = std::fs::read(file_path).map_err(|e| AppError::io(format!("read book file: {e}")))?;
-    let sha: [u8; 32] = Sha256::digest(&raw).into();
+    let mut file =
+        std::fs::File::open(file_path).map_err(|e| AppError::io(format!("open book file: {e}")))?;
+    let read_error = |e: std::io::Error| AppError::io(format!("read book file: {e}"));
+    let file_len = file.metadata().map_err(read_error)?.len();
+    if file_len > MAX_BLOB_FILE_BYTES {
+        return Err(AppError::new(
+            ErrorKind::QuotaExceeded,
+            "this book is larger than Cloud Sync can store (60 MiB)",
+        ));
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(read_error)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    drop(buffer);
+    let sha: [u8; 32] = hasher.finalize().into();
     let blob_hmac = cloud_crypto::blinded_blob_hmac(&subkeys.index_key, &sha)
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+    let encrypted_len = EncryptedBookFile::encrypted_len(file_len);
 
-    let mut encrypted = Vec::new();
-    let chunks: Vec<&[u8]> = if raw.is_empty() {
-        vec![&[][..]]
-    } else {
-        raw.chunks(cloud_crypto::DEFAULT_BLOB_CHUNK_BYTES).collect()
-    };
-    let total_chunks = chunks.len();
-    for (idx, chunk) in chunks.into_iter().enumerate() {
-        let is_final = idx + 1 == total_chunks;
-        let ct = cloud_crypto::encrypt_blob_chunk(
-            &subkeys.blob_key,
-            &creds.uid,
-            key_epoch,
-            &blob_hmac,
-            idx as u64,
-            is_final,
-            chunk,
-        )
-        .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-        let chunk_len = u32::try_from(ct.len())
-            .map_err(|_| AppError::internal("encrypted chunk exceeded u32"))?;
-        encrypted.extend_from_slice(&chunk_len.to_le_bytes());
-        encrypted.extend_from_slice(&ct);
-    }
-
-    let prep_resp = api_client
-        .post(format!("{api_origin}/v1/sync/blobs/prepare"))
-        .bearer_auth(&creds.access_token)
-        .timeout(CLOUD_REQUEST_TIMEOUT)
-        .json(&serde_json::json!({
-            "keyEpoch": key_epoch,
-            "blobHmac": blob_hmac,
-            "sizeBytes": encrypted.len(),
-        }))
-        .send()
-        .await
-        .map_err(|e| AppError::network(format!("blob prepare failed: {e}")))?;
+    let prep_resp = session
+        .send("blob prepare", |c| {
+            c.post(format!("{api_origin}/v1/sync/blobs/prepare"))
+                .timeout(CLOUD_REQUEST_TIMEOUT)
+                .json(&serde_json::json!({
+                    "keyEpoch": key_epoch,
+                    "blobHmac": blob_hmac,
+                    "sizeBytes": encrypted_len,
+                }))
+        })
+        .await?;
     let prep_status = prep_resp.status();
     let prep_bytes = crate::http::read_response_bytes_bounded(prep_resp, 64 * 1024)
         .await
@@ -2052,33 +2540,48 @@ async fn upload_book_blob_with_clients(
         let reservation_id = prep
             .reservation_id
             .ok_or_else(|| AppError::network("missing blob reservation id"))?;
-        let put = r2_client
-            .put(&target.upload_url)
-            .header("content-length", encrypted.len().to_string())
-            .timeout(OBJECT_TRANSFER_TIMEOUT)
-            .body(encrypted.clone())
-            .send()
-            .await
-            .map_err(|e| AppError::network(format!("blob upload failed: {e}")))?;
-        if !put.status().is_success() {
-            return Err(AppError::network(format!(
-                "R2 blob PUT returned HTTP {}",
-                put.status().as_u16()
-            )));
-        }
+        std::io::Seek::rewind(&mut file).map_err(read_error)?;
+        let encrypted = EncryptedBookFile {
+            file,
+            blob_key: Zeroizing::new(subkeys.blob_key),
+            uid: session.uid.clone(),
+            key_epoch,
+            blob_hmac: blob_hmac.clone(),
+            sha,
+            hasher: Sha256::new(),
+            unread: file_len,
+            next_chunk: 0,
+            ended: false,
+        };
+        let pieces = encrypted.flat_map(
+            |chunk| -> Box<dyn Iterator<Item = std::io::Result<Vec<u8>>> + Send> {
+                match chunk {
+                    Ok(chunk) => Box::new(upload_pieces(chunk)),
+                    Err(e) => Box::new(std::iter::once(Err(e))),
+                }
+            },
+        );
+        upload_object(
+            r2_client,
+            &target.upload_url,
+            encrypted_len,
+            pieces,
+            UPLOAD_IDLE_TIMEOUT,
+            "blob upload",
+        )
+        .await?;
 
-        let commit = api_client
-            .post(format!("{api_origin}/v1/sync/blobs/commit"))
-            .bearer_auth(&creds.access_token)
-            .timeout(CLOUD_REQUEST_TIMEOUT)
-            .json(&serde_json::json!({
-                "reservationId": reservation_id,
-                "keyEpoch": key_epoch,
-                "blobHmac": blob_hmac,
-            }))
-            .send()
-            .await
-            .map_err(|e| AppError::network(format!("blob commit failed: {e}")))?;
+        let commit = session
+            .send("blob commit", |c| {
+                c.post(format!("{api_origin}/v1/sync/blobs/commit"))
+                    .timeout(CLOUD_REQUEST_TIMEOUT)
+                    .json(&serde_json::json!({
+                        "reservationId": reservation_id,
+                        "keyEpoch": key_epoch,
+                        "blobHmac": blob_hmac,
+                    }))
+            })
+            .await?;
         if !commit.status().is_success() {
             let st = commit.status();
             let b = crate::http::read_response_bytes_bounded(commit, 64 * 1024)
@@ -2090,18 +2593,7 @@ async fn upload_book_blob_with_clients(
 
     let blob_hash_hex = hex::encode(sha);
     store.with_connection(|conn| {
-        conn.execute(
-            "INSERT INTO cloud_blob_state (book_id, blob_hash, blob_hmac, remote_status, size_bytes, updated_at)
-             VALUES (?1, ?2, ?3, 'ready', ?4, unixepoch())
-             ON CONFLICT(book_id) DO UPDATE SET
-                 blob_hash = excluded.blob_hash,
-                 blob_hmac = excluded.blob_hmac,
-                 remote_status = 'ready',
-                 size_bytes = excluded.size_bytes,
-                 updated_at = unixepoch()",
-            params![book_id, blob_hash_hex, blob_hmac, raw.len() as i64],
-        )?;
-        Ok(())
+        mark_blob_ready(conn, book_id, &blob_hash_hex, &blob_hmac, file_len)
     })
 }
 
@@ -2115,11 +2607,66 @@ pub async fn download_book_blob_in(
     let api_client = crate::http::client().map_err(AppError::network)?;
     let r2_client = crate::http::direct_object_client().map_err(AppError::network)?;
     download_book_blob_with_clients(
-        data_dir, store, api_origin, blob_hmac, dest_path, api_client, r2_client,
+        data_dir,
+        store,
+        api_origin,
+        blob_hmac,
+        dest_path,
+        &api_client,
+        &r2_client,
     )
     .await
 }
 
+/// Decrypts a book blob into `out` as it arrives, one chunk in memory at a
+/// time. Whether a chunk is the last is part of its encryption, so each is
+/// opened once it is known if anything follows it.
+async fn receive_book_blob(
+    resp: &mut reqwest::Response,
+    out: &mut impl Write,
+    open_chunk: impl Fn(u64, bool, &[u8]) -> Result<Vec<u8>, AppError>,
+) -> Result<(), AppError> {
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut received = 0_u64;
+    let mut chunk_index = 0_u64;
+    loop {
+        let bytes = within(DOWNLOAD_IDLE_TIMEOUT, "blob download", resp.chunk()).await?;
+        let ended = bytes.is_none();
+        if let Some(bytes) = bytes {
+            received += bytes.len() as u64;
+            if received > MAX_ENCRYPTED_BLOB_BYTES {
+                return Err(AppError::network("the book in the cloud is too large"));
+            }
+            buffer.extend_from_slice(&bytes);
+        }
+        while let Some(header) = buffer.first_chunk::<4>() {
+            let end = 4_u64 + u64::from(u32::from_le_bytes(*header));
+            let have = buffer.len() as u64;
+            let is_final = ended && have == end;
+            if have <= end && !is_final {
+                break;
+            }
+            let end = end as usize;
+            let plain = open_chunk(chunk_index, is_final, &buffer[4..end])?;
+            out.write_all(&plain)
+                .map_err(|e| AppError::io(format!("write book: {e}")))?;
+            buffer.drain(..end);
+            chunk_index += 1;
+        }
+        if ended {
+            break;
+        }
+    }
+    if chunk_index == 0 || !buffer.is_empty() {
+        return Err(AppError::new(
+            ErrorKind::Crypto,
+            "the book in the cloud is incomplete",
+        ));
+    }
+    Ok(())
+}
+
+/// Replaces `dest_path` only once the whole blob was received and decrypted.
 async fn download_book_blob_with_clients(
     data_dir: &Path,
     store: &DataStore,
@@ -2129,7 +2676,7 @@ async fn download_book_blob_with_clients(
     api_client: &reqwest::Client,
     r2_client: &reqwest::Client,
 ) -> Result<(), AppError> {
-    let creds = ensure_valid_creds_with_client(data_dir, api_origin, api_client).await?;
+    let session = Session::open(data_dir, api_origin, api_client).await?;
     let dek = cloud_keystore::load_dek(data_dir)?
         .ok_or_else(|| AppError::new(ErrorKind::Crypto, "Cloud Sync key is locked"))?;
     let subkeys = cloud_crypto::derive_subkeys(&dek)
@@ -2140,13 +2687,12 @@ async fn download_book_blob_with_clients(
         .unwrap_or(1)
         .max(1);
 
-    let resp = api_client
-        .get(format!("{api_origin}/v1/sync/blobs/{blob_hmac}"))
-        .bearer_auth(&creds.access_token)
-        .timeout(CLOUD_REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| AppError::network(format!("blob download URL failed: {e}")))?;
+    let resp = session
+        .send("blob download URL", |c| {
+            c.get(format!("{api_origin}/v1/sync/blobs/{blob_hmac}"))
+                .timeout(CLOUD_REQUEST_TIMEOUT)
+        })
+        .await?;
     let st = resp.status();
     let bytes = crate::http::read_response_bytes_bounded(resp, 64 * 1024)
         .await
@@ -2157,64 +2703,42 @@ async fn download_book_blob_with_clients(
     let dl: BlobDownloadResponse = serde_json::from_slice(&bytes)
         .map_err(|e| AppError::network(format!("invalid blob download response: {e}")))?;
 
-    let r2_resp = r2_client
-        .get(&dl.download_url)
-        .timeout(OBJECT_TRANSFER_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| AppError::network(format!("R2 blob download failed: {e}")))?;
+    let mut r2_resp = within(
+        DOWNLOAD_IDLE_TIMEOUT,
+        "blob download",
+        r2_client.get(&dl.download_url).send(),
+    )
+    .await?;
     if !r2_resp.status().is_success() {
         return Err(AppError::network(format!(
             "R2 blob GET returned HTTP {}",
             r2_resp.status().as_u16()
         )));
     }
-    let encrypted = crate::http::read_response_bytes_bounded(r2_resp, 256 * 1024 * 1024)
-        .await
-        .map_err(AppError::network)?;
-    if encrypted.is_empty() {
-        return Err(AppError::new(
-            ErrorKind::Crypto,
-            "empty encrypted book blob",
-        ));
-    }
 
-    let mut plain = Vec::new();
-    let mut cursor = 0usize;
-    let mut chunk_idx = 0_u64;
-    while cursor < encrypted.len() {
-        if cursor + 4 > encrypted.len() {
-            return Err(AppError::new(ErrorKind::Crypto, "truncated chunk header"));
-        }
-        let len = u32::from_le_bytes(
-            encrypted[cursor..cursor + 4]
-                .try_into()
-                .map_err(|_| AppError::new(ErrorKind::Crypto, "invalid chunk header"))?,
-        ) as usize;
-        cursor += 4;
-        if cursor + len > encrypted.len() {
-            return Err(AppError::new(ErrorKind::Crypto, "truncated chunk body"));
-        }
-        let is_final = cursor + len == encrypted.len();
-        let dec = cloud_crypto::decrypt_blob_chunk(
+    let write_error = |e: std::io::Error| AppError::io(format!("write book: {e}"));
+    let dir = dest_path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(write_error)?;
+    // Imports clear `.part` files that a crash left in the book cache.
+    let mut part = tempfile::Builder::new()
+        .prefix("cloud-")
+        .suffix(".part")
+        .tempfile_in(dir)
+        .map_err(write_error)?;
+    receive_book_blob(&mut r2_resp, &mut part, |index, is_final, chunk| {
+        cloud_crypto::decrypt_blob_chunk(
             &subkeys.blob_key,
-            &creds.uid,
+            &session.uid,
             key_epoch,
             blob_hmac,
-            chunk_idx,
+            index,
             is_final,
-            &encrypted[cursor..cursor + len],
+            chunk,
         )
-        .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
-        plain.extend_from_slice(&dec);
-        cursor += len;
-        chunk_idx += 1;
-    }
-
-    if let Some(parent) = dest_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    std::fs::write(dest_path, &plain).map_err(|e| AppError::io(format!("write book: {e}")))?;
+        .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))
+    })
+    .await?;
+    part.persist(dest_path).map_err(|e| write_error(e.error))?;
     Ok(())
 }
 
@@ -2341,8 +2865,8 @@ pub async fn cloud_sync_now(
         &dir,
         &store,
         &resolve_api_origin(),
-        api_client,
-        r2_client,
+        &api_client,
+        &r2_client,
         &progress,
         RoundCancel {
             notify: &CLOUD_SYNC_CANCEL,
@@ -2399,9 +2923,119 @@ pub async fn cloud_download_book_blob(
     Ok(())
 }
 
-/// Downloads an encrypted book blob by `book_id` into `book-cache/{id}.book`,
-/// derives `blob_hmac` from the book's `blobHash` + `index_key`, and registers
-/// the materialized file in SQLite. Returns the local file path.
+/// Splits an event stream into lines, holding at most one unfinished line.
+#[derive(Default)]
+struct EventLines {
+    unfinished: Vec<u8>,
+}
+
+impl EventLines {
+    /// The lines `bytes` completes; `None` when a line has no end in sight.
+    fn push(&mut self, bytes: &[u8]) -> Option<Vec<String>> {
+        let mut lines = Vec::new();
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            if self.unfinished.len() + part.len() > MAX_EVENT_LINE_BYTES {
+                return None;
+            }
+            self.unfinished.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                lines.push(String::from_utf8_lossy(&self.unfinished).trim().to_string());
+                self.unfinished.clear();
+            }
+        }
+        Some(lines)
+    }
+}
+
+/// The position an event line announces, as a number or as `{"seq":…}`.
+fn event_seq(line: &str) -> Option<u64> {
+    let data = line.strip_prefix("data:")?.trim();
+    data.parse().ok().or_else(|| {
+        serde_json::from_str::<serde_json::Value>(data)
+            .ok()?
+            .get("seq")?
+            .as_u64()
+    })
+}
+
+/// Whether an announced position is news. A key reset starts the account again
+/// from 0, which is news to a device that had pulled something.
+fn is_news(seq: u64, known: u64) -> bool {
+    seq > known || (seq == 0 && known > 0)
+}
+
+enum EventStreamEnd {
+    /// Trying again cannot help: signed out, not allowed, or no such endpoint.
+    Refused,
+    /// The connection failed or ended; `heard` when it had worked before.
+    Lost { heard: bool },
+}
+
+/// Follows the event stream until it ends and reports each new position.
+async fn follow_event_stream(
+    data_dir: &Path,
+    store: &DataStore,
+    api_origin: &str,
+    client: &reqwest::Client,
+    idle: Duration,
+    on_news: &(dyn Fn(u64) + Send + Sync),
+) -> EventStreamEnd {
+    let refused = |e: &AppError| matches!(e.kind(), ErrorKind::Unauthorized | ErrorKind::Forbidden);
+    let known_seq = || {
+        store
+            .with_connection(load_cloud_state)
+            .ok()
+            .flatten()
+            .map_or(0, |s| s.4)
+    };
+    let session = match Session::open(data_dir, api_origin, client).await {
+        Ok(session) => session,
+        Err(e) if refused(&e) => return EventStreamEnd::Refused,
+        Err(_) => return EventStreamEnd::Lost { heard: false },
+    };
+    let since = known_seq();
+    // `send` refreshes a refused session once; refused again, it is over.
+    let answer = tokio::time::timeout(
+        idle,
+        session.send("event stream", |c| {
+            c.get(format!("{api_origin}/v1/sync/events?sinceSeq={since}"))
+                .header("accept", "text/event-stream")
+        }),
+    )
+    .await;
+    let mut resp = match answer {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) if refused(&e) => return EventStreamEnd::Refused,
+        Ok(Err(_)) | Err(_) => return EventStreamEnd::Lost { heard: false },
+    };
+    if matches!(resp.status().as_u16(), 401 | 403 | 404 | 405 | 501) {
+        return EventStreamEnd::Refused;
+    }
+    if !resp.status().is_success() {
+        return EventStreamEnd::Lost { heard: false };
+    }
+    let mut heard = false;
+    let mut lines = EventLines::default();
+    while let Ok(Some(bytes)) = within(idle, "event stream", resp.chunk()).await {
+        heard = true;
+        let Some(lines) = lines.push(&bytes) else {
+            log::warn!("[cloud-sync] the event stream sent a line without end");
+            break;
+        };
+        for seq in lines.iter().filter_map(|line| event_seq(line)) {
+            if !is_news(seq, known_seq()) {
+                continue;
+            }
+            // A running round may be what moved the position: let it record that.
+            drop(CLOUD_SYNC_LOCK.lock().await);
+            if is_news(seq, known_seq()) {
+                on_news(seq);
+            }
+        }
+    }
+    EventStreamEnd::Lost { heard }
+}
+
 #[tauri::command]
 pub async fn cloud_stop_event_stream() -> Result<(), StructuredAppError> {
     stop_event_stream_internal();
@@ -2421,105 +3055,32 @@ pub async fn cloud_start_event_stream(app: tauri::AppHandle) -> Result<(), Struc
         .unwrap_or_else(|e| e.into_inner()) = Some(tx);
 
     tokio::spawn(async move {
-        let Ok(client) = crate::http::client() else {
-            return;
+        let on_news = |seq: u64| {
+            let _ = app.emit("cloud-sync-seq-advanced", serde_json::json!({ "seq": seq }));
         };
         let mut backoff_ms: u64 = 1_000;
         loop {
-            if *rx.borrow() {
-                break;
-            }
-            let creds = match ensure_valid_creds_with_client(&dir, &api_origin, client).await {
-                Ok(c) => c,
-                Err(e) if matches!(e.kind(), ErrorKind::Unauthorized | ErrorKind::Forbidden) => {
-                    break;
-                }
-                Err(_) => {
-                    let jitter = now_ms().unsigned_abs() % 500;
-                    tokio::select! {
-                        _ = rx.changed() => break,
-                        _ = tokio::time::sleep(Duration::from_millis(backoff_ms + jitter)) => {}
-                    }
-                    backoff_ms = std::cmp::min(backoff_ms * 2, 60_000);
-                    continue;
-                }
+            // Asked for each time: a network change replaces the client.
+            let Ok(client) = crate::http::client() else {
+                return;
             };
-            let since_seq = store
-                .with_connection(load_cloud_state)
-                .ok()
-                .flatten()
-                .map(|s| s.4)
-                .unwrap_or(0);
-
-            let req = client
-                .get(format!("{api_origin}/v1/sync/events?sinceSeq={since_seq}"))
-                .bearer_auth(&creds.access_token)
-                .header("accept", "text/event-stream");
-
-            let resp = tokio::select! {
-                _ = rx.changed() => break,
-                r = req.send() => r,
+            let end = tokio::select! {
+                _ = rx.changed() => return,
+                end = follow_event_stream(
+                    &dir, &store, &api_origin, &client, EVENT_STREAM_IDLE_TIMEOUT, &on_news,
+                ) => end,
             };
-
-            match resp {
-                Ok(mut r) if r.status().is_success() => {
-                    backoff_ms = 1_000;
-                    let mut buf = String::new();
-                    loop {
-                        let chunk = tokio::select! {
-                            _ = rx.changed() => break,
-                            c = r.chunk() => c,
-                        };
-                        match chunk {
-                            Ok(Some(bytes)) => {
-                                buf.push_str(&String::from_utf8_lossy(&bytes));
-                                while let Some(pos) = buf.find('\n') {
-                                    let line = buf[..pos].trim().to_string();
-                                    buf.drain(..=pos);
-                                    if let Some(data) = line.strip_prefix("data:") {
-                                        let data = data.trim();
-                                        let seq = data.parse::<u64>().ok().or_else(|| {
-                                            serde_json::from_str::<serde_json::Value>(data)
-                                                .ok()
-                                                .and_then(|v| v.get("seq").and_then(|s| s.as_u64()))
-                                        });
-                                        if let Some(seq) = seq {
-                                            let known_seq = store
-                                                .with_connection(load_cloud_state)
-                                                .ok()
-                                                .flatten()
-                                                .map(|s| s.4)
-                                                .unwrap_or(since_seq);
-                                            if seq > known_seq {
-                                                let _ = app.emit(
-                                                    "cloud-sync-seq-advanced",
-                                                    serde_json::json!({ "seq": seq }),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Ok(None) | Err(_) => break,
-                        }
-                    }
-                }
-                Ok(r) if matches!(r.status().as_u16(), 404 | 405 | 501) => {
-                    // Server SSE endpoint not deployed yet; stop quietly.
-                    break;
-                }
-                Ok(_) | Err(_) => {}
-            }
-
-            if *rx.borrow() {
-                break;
+            match end {
+                EventStreamEnd::Refused => return,
+                EventStreamEnd::Lost { heard: true } => backoff_ms = 1_000,
+                EventStreamEnd::Lost { heard: false } => {}
             }
             let jitter = now_ms().unsigned_abs() % 500;
             tokio::select! {
-                _ = rx.changed() => break,
+                _ = rx.changed() => return,
                 _ = tokio::time::sleep(Duration::from_millis(backoff_ms + jitter)) => {}
             }
-            backoff_ms = std::cmp::min(backoff_ms * 2, 60_000);
+            backoff_ms = (backoff_ms * 2).min(60_000);
         }
     });
 
@@ -2532,59 +3093,83 @@ pub async fn cloud_download_book(
     book_id: String,
 ) -> Result<String, StructuredAppError> {
     let (dir, store) = app_store(&app)?;
-    let dek = cloud_keystore::load_dek(&dir)?
+    let api_client = crate::http::client().map_err(AppError::network)?;
+    let r2_client = crate::http::direct_object_client().map_err(AppError::network)?;
+    let dest = download_book_with_clients(
+        &dir,
+        &store,
+        &resolve_api_origin(),
+        &book_id,
+        &api_client,
+        &r2_client,
+    )
+    .await?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// Downloads a book's file from the cloud into `book-cache/{id}.book` and
+/// registers it in SQLite, also as a file the cloud has. The book's
+/// `blobHash` tells which blob it is. Returns the local path.
+async fn download_book_with_clients(
+    data_dir: &Path,
+    store: &DataStore,
+    api_origin: &str,
+    book_id: &str,
+    api_client: &reqwest::Client,
+    r2_client: &reqwest::Client,
+) -> Result<PathBuf, AppError> {
+    let dek = cloud_keystore::load_dek(data_dir)?
         .ok_or_else(|| AppError::new(ErrorKind::Crypto, "Cloud Sync key is locked"))?;
     let subkeys = cloud_crypto::derive_subkeys(&dek)
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
 
-    let blob_hmac = store.with_connection(|conn| {
-        if let Some(meta_json) = sqlite_get_book_metadata_inner(conn, &book_id)? {
-            if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_json) {
-                if let Some(hash_hex) = meta
+    let blob = store.with_connection(|conn| {
+        let from_metadata = sqlite_get_book_metadata_inner(conn, book_id)?
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|meta| {
+                let hash = meta
                     .get("blobHash")
-                    .or_else(|| meta.get("contentHash"))
-                    .and_then(|v| v.as_str())
-                {
-                    if let Ok(raw_hash) = hex::decode(hash_hex) {
-                        if raw_hash.len() == 32 {
-                            let mut sha = [0u8; 32];
-                            sha.copy_from_slice(&raw_hash);
-                            if let Ok(hmac) =
-                                cloud_crypto::blinded_blob_hmac(&subkeys.index_key, &sha)
-                            {
-                                return Ok(Some(hmac));
-                            }
-                        }
-                    }
-                }
-            }
+                    .or_else(|| meta.get("contentHash"))?
+                    .as_str()?;
+                let sha: [u8; 32] = hex::decode(hash).ok()?.try_into().ok()?;
+                let hmac = cloud_crypto::blinded_blob_hmac(&subkeys.index_key, &sha).ok()?;
+                Some((hex::encode(sha), hmac))
+            });
+        if from_metadata.is_some() {
+            return Ok(from_metadata);
         }
         conn.query_row(
-            "SELECT blob_hmac FROM cloud_blob_state WHERE book_id = ?1",
-            params![&book_id],
-            |row| row.get(0),
+            "SELECT blob_hash, blob_hmac FROM cloud_blob_state WHERE book_id = ?1",
+            params![book_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
     })?;
-
-    let blob_hmac = blob_hmac.ok_or_else(|| {
+    let (blob_hash, blob_hmac): (String, String) = blob.ok_or_else(|| {
         AppError::new(
             ErrorKind::NotFound,
             format!("no cloud blob hash recorded for book {book_id}"),
         )
     })?;
 
-    let dest = materialized_book_path_in_dir(&dir, &book_id);
-    download_book_blob_in(&dir, &store, &resolve_api_origin(), &blob_hmac, &dest).await?;
-    store.with_connection(|conn| sqlite_register_materialized_book_inner(conn, &book_id))?;
-    Ok(dest.to_string_lossy().to_string())
+    let dest = materialized_book_path_in_dir(data_dir, book_id);
+    download_book_blob_with_clients(
+        data_dir, store, api_origin, &blob_hmac, &dest, api_client, r2_client,
+    )
+    .await?;
+    let size = std::fs::metadata(&dest).map_or(0, |m| m.len());
+    store.with_connection(|conn| {
+        sqlite_register_materialized_book_inner(conn, book_id)?;
+        mark_blob_ready(conn, book_id, &blob_hash, &blob_hmac, size)
+    })?;
+    Ok(dest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::database::sqlite_set_kv_inner;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -2602,6 +3187,19 @@ mod tests {
         /// Requests the server answers with HTTP 500.
         fail_path: Option<&'static str>,
         failed_requests: usize,
+        /// Every request, as "METHOD path".
+        requests: Vec<String>,
+        /// Requests that take a moment, and the most of them open at once.
+        slow_path: Option<&'static str>,
+        slow_open: usize,
+        slow_peak: usize,
+        /// Access tokens answered with HTTP 401.
+        rejected_tokens: Vec<String>,
+        /// Runs once, when a request for the path arrives.
+        on_request: Option<(&'static str, Box<dyn FnOnce(&mut MockServerState) + Send>)>,
+        /// The status the device login poll answers with instead of tokens.
+        login_status: Option<u16>,
+        entitlement: Option<serde_json::Value>,
     }
 
     impl MockServerState {
@@ -2616,7 +3214,7 @@ mod tests {
 
     async fn read_http_request(
         stream: &mut tokio::net::TcpStream,
-    ) -> Option<(String, String, String, Vec<u8>)> {
+    ) -> Option<(String, String, String, String, Vec<u8>)> {
         let mut buf = Vec::new();
         let mut tmp = [0_u8; 4096];
         let header_end;
@@ -2638,14 +3236,18 @@ mod tests {
         let method = parts.next()?.to_string();
         let path = parts.next()?.to_string();
         let mut content_length = 0usize;
-        // Test tokens name their device: "tok_dev_b" and "tok_b" are "dev_b".
+        // Test tokens name their device: "tok_dev_b", "tok_b" and the
+        // refreshed "tok_dev_b~2" are "dev_b".
         let mut device_id = "dev_a".to_string();
+        let mut token = String::new();
         for line in lines {
             if let Some((k, v)) = line.split_once(':') {
                 if k.trim().eq_ignore_ascii_case("content-length") {
                     content_length = v.trim().parse().unwrap_or(0);
                 } else if k.trim().eq_ignore_ascii_case("authorization") {
-                    if let Some(name) = v.trim().strip_prefix("Bearer tok_") {
+                    token = v.trim().trim_start_matches("Bearer ").to_string();
+                    if let Some(name) = token.strip_prefix("tok_") {
+                        let name = name.split('~').next().unwrap_or_default();
                         device_id = format!("dev_{}", name.trim_start_matches("dev_"));
                     }
                 }
@@ -2659,7 +3261,7 @@ mod tests {
             buf.extend_from_slice(&tmp[..n]);
         }
         let body = buf[header_end..header_end + content_length].to_vec();
-        Some((method, path, device_id, body))
+        Some((method, path, device_id, token, body))
     }
 
     async fn write_http_response(
@@ -2698,11 +3300,39 @@ mod tests {
                 let state = Arc::clone(&state);
                 let origin = origin_clone.clone();
                 tokio::spawn(async move {
-                    let Some((method, path, device_id, body)) =
+                    let Some((method, path, device_id, token, body)) =
                         read_http_request(&mut stream).await
                     else {
                         return;
                     };
+                    let rejected = {
+                        let mut guard = state.lock().unwrap();
+                        guard.requests.push(format!("{method} {path}"));
+                        if guard
+                            .on_request
+                            .as_ref()
+                            .is_some_and(|(p, _)| path.starts_with(p))
+                        {
+                            let (_, run) = guard.on_request.take().unwrap();
+                            run(&mut guard);
+                        }
+                        guard.rejected_tokens.contains(&token)
+                    };
+                    if rejected {
+                        let body = br#"{"code":"unauthorized","title":"Expired"}"#;
+                        write_http_response(&mut stream, 401, "application/problem+json", body)
+                            .await;
+                        return;
+                    }
+                    if matches_path(state.lock().unwrap().slow_path, &path) {
+                        {
+                            let mut guard = state.lock().unwrap();
+                            guard.slow_open += 1;
+                            guard.slow_peak = guard.slow_peak.max(guard.slow_open);
+                        }
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        state.lock().unwrap().slow_open -= 1;
+                    }
                     let hang = matches_path(state.lock().unwrap().hang_path, &path);
                     if hang {
                         std::future::pending::<()>().await;
@@ -2719,8 +3349,35 @@ mod tests {
                                 "uid": "u_e2ee",
                                 "email": null,
                                 "keyEpoch": state.lock().unwrap().key_epoch(),
+                                "entitlement": state.lock().unwrap().entitlement,
                             });
                             (200, "application/json", serde_json::to_vec(&resp).unwrap())
+                        }
+                        ("POST", "/v1/auth/token/refresh") => {
+                            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                            let device = v["refreshToken"]
+                                .as_str()
+                                .unwrap()
+                                .trim_start_matches("ref_")
+                                .to_string();
+                            let resp = serde_json::json!({
+                                "accessToken": format!("tok_{device}~2"),
+                                "refreshToken": format!("ref_{device}"),
+                                "uid": "u_e2ee",
+                                "deviceId": device,
+                                "expiresIn": 3600,
+                            });
+                            (200, "application/json", serde_json::to_vec(&resp).unwrap())
+                        }
+                        ("POST", "/v1/auth/device/token")
+                            if state.lock().unwrap().login_status.is_some() =>
+                        {
+                            let status = state.lock().unwrap().login_status.unwrap();
+                            (
+                                status,
+                                "application/problem+json",
+                                br#"{"code":"slow_down","title":"Slow down"}"#.to_vec(),
+                            )
                         }
                         ("POST", "/v1/auth/device/token") => {
                             let resp = serde_json::json!({
@@ -2776,6 +3433,23 @@ mod tests {
                                     br#"{"code":"not_found","title":"none"}"#.to_vec(),
                                 )
                             }
+                        }
+                        ("POST", "/v1/sync/push/prepare")
+                            if serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+                                ["objects"]
+                                .as_array()
+                                .is_some_and(|objects| {
+                                    let bytes: u64 =
+                                        objects.iter().filter_map(|o| o["sizeBytes"].as_u64()).sum();
+                                    objects.len() > 1_000 || bytes > 64 * 1024 * 1024
+                                }) =>
+                        {
+                            (
+                                400,
+                                "application/problem+json",
+                                br#"{"code":"invalid","title":"too many objects in a single push"}"#
+                                    .to_vec(),
+                            )
                         }
                         ("POST", "/v1/sync/push/prepare") => {
                             let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -3094,12 +3768,11 @@ mod tests {
 
         let second = TestDevice::signed_in("dev_b");
         assert_eq!(second.status().key_epoch, 0);
-        let creds = cloud_keystore::load_credentials(second.path())
-            .unwrap()
-            .unwrap();
-        let epoch = fetch_server_key_epoch(&origin, &creds, &test_client())
+        let client = test_client();
+        let session = Session::open(second.path(), &origin, &client)
             .await
             .unwrap();
+        let epoch = fetch_server_key_epoch(&session).await.unwrap();
         second.apply_epoch(epoch);
         let status = second.status();
         assert_eq!((status.key_epoch, status.key_unlocked), (1, false));
@@ -3110,10 +3783,11 @@ mod tests {
     async fn an_account_without_a_sync_key_has_epoch_zero() {
         let (_, origin, server) = mock_server(MockServerState::default()).await;
         let device = TestDevice::signed_in("dev_a");
-        let creds = cloud_keystore::load_credentials(device.path())
-            .unwrap()
+        let client = test_client();
+        let session = Session::open(device.path(), &origin, &client)
+            .await
             .unwrap();
-        let epoch = fetch_server_key_epoch(&origin, &creds, &test_client()).await;
+        let epoch = fetch_server_key_epoch(&session).await;
         assert_eq!(epoch.unwrap(), 0);
         server.abort();
     }
@@ -3594,9 +4268,9 @@ mod tests {
             .with_connection(|conn| {
                 let books = crate::database::sqlite_load_all_books_inner(conn)?;
                 assert!(books.iter().any(|b| b.contains("Topology")));
-                let pulled_cover = crate::database::sqlite_get_kv_inner(conn, "cover:b_1")?
-                    .expect("externalized cover entry synced into kv_store");
-                assert!(pulled_cover.contains(&large_cover));
+                let pulled_cover = crate::database::sqlite_get_cover_image_inner(conn, "b_1")?
+                    .expect("externalized cover entry synced into covers");
+                assert_eq!(pulled_cover, large_cover);
                 let marker_count: i64 =
                     conn.query_row("SELECT COUNT(*) FROM cloud_deleted_markers", [], |r| {
                         r.get(0)
@@ -3769,6 +4443,20 @@ mod tests {
         assert_eq!(split_into_deltas(Vec::new(), 10), [Vec::new()]);
         let split = split_into_deltas(vec![entry("a", 5), entry("b", 4), entry("c", 1)], 10);
         assert_eq!(keys(split), [vec!["a"], vec!["b", "c"]]);
+        // So do the number of objects and their size.
+        let object = |i: usize, len: usize| entry(&format!("o{i}"), len);
+        let small = EXTERNAL_OBJECT_THRESHOLD_BYTES + 1;
+        let many = (0..=MAX_PUSH_OBJECTS).map(|i| object(i, small)).collect();
+        let split = keys(split_into_deltas(many, usize::MAX));
+        assert_eq!(
+            split.iter().map(Vec::len).collect::<Vec<_>>(),
+            [MAX_PUSH_OBJECTS, 1]
+        );
+        let mib = 1024 * 1024;
+        let large = (0..65).map(|i| object(i, mib)).collect();
+        let split = keys(split_into_deltas(large, usize::MAX));
+        assert_eq!(split.iter().map(Vec::len).collect::<Vec<_>>(), [64, 1]);
+
         // One entry over the limit still goes, alone; an object counts little.
         let object = EXTERNAL_OBJECT_THRESHOLD_BYTES + 1;
         let split = split_into_deltas(vec![entry("a", 50), entry("b", object), entry("c", 5)], 10);
@@ -3848,5 +4536,777 @@ mod tests {
         logout.await.unwrap();
         assert_eq!(device.state(), (0, 0));
         assert!(!device.status().signed_in);
+    }
+
+    fn save_book(device: &TestDevice, id: &str, meta: &serde_json::Value) {
+        device
+            .store
+            .with_connection(|conn| sqlite_save_book_metadata_inner(conn, id, &meta.to_string()))
+            .unwrap();
+    }
+
+    fn book_meta(device: &TestDevice, id: &str) -> serde_json::Value {
+        let raw = device
+            .store
+            .with_connection(|conn| sqlite_get_book_metadata_inner(conn, id))
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    fn set_kv(device: &TestDevice, key: &str, value: &serde_json::Value) {
+        device
+            .store
+            .with_connection(|conn| sqlite_set_kv_inner(conn, key, &value.to_string()))
+            .unwrap();
+    }
+
+    fn set_tombstones(device: &TestDevice, tombstones: serde_json::Value) {
+        let state = serde_json::json!({ "state": { "deletionTombstones": tombstones } });
+        set_kv(device, "zustand:theorem-library", &state);
+    }
+
+    #[tokio::test]
+    async fn large_entries_download_side_by_side_each_once_with_progress() {
+        let (state, origin, server) = mock_server(MockServerState::default()).await;
+        const BOOKS: usize = 12;
+        let first = device_with_books(BOOKS, EXTERNAL_OBJECT_THRESHOLD_BYTES + 1);
+        first
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        first.sync(&origin).await.unwrap();
+        // Edited and changed back: three deltas name an object for this book.
+        let original = book_meta(&first, "book-0");
+        let mut edited = original.clone();
+        edited["title"] = "Edited".into();
+        for meta in [&edited, &original] {
+            save_book(&first, "book-0", meta);
+            first.sync(&origin).await.unwrap();
+        }
+
+        let second = TestDevice::signed_in("dev_b");
+        second.unlock(&origin, "passphrase one").await.unwrap();
+        {
+            let mut guard = state.lock().unwrap();
+            guard.requests.clear();
+            guard.slow_path = Some("/v1/sync/objects/");
+        }
+        let seen = Mutex::new(Vec::new());
+        let client = test_client();
+        let progress = |update: CloudSyncProgress| {
+            if update.phase == CloudSyncPhase::Pulling {
+                seen.lock().unwrap().push((update.done, update.total));
+            }
+        };
+        run_cancellable_round(
+            second.path(),
+            &second.store,
+            &origin,
+            &client,
+            &client,
+            &progress,
+            RoundCancel {
+                notify: &tokio::sync::Notify::new(),
+                round_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(book_meta(&second, "book-0")["title"], "Title 0");
+        let guard = state.lock().unwrap();
+        let fetched = guard
+            .requests
+            .iter()
+            .filter(|r| r.starts_with("GET /v1/sync/objects/"))
+            .count();
+        assert_eq!(fetched, BOOKS);
+        assert!((2..=6).contains(&guard.slow_peak), "{}", guard.slow_peak);
+        let seen = seen.lock().unwrap();
+        assert!(seen.len() >= BOOKS, "{seen:?}");
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "{seen:?}");
+        let last = seen.last().unwrap();
+        assert_eq!(last.0, last.1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn more_large_entries_than_one_push_may_hold_all_arrive() {
+        let (state, origin, server) = mock_server(MockServerState::default()).await;
+        let first = device_with_books(1_001, EXTERNAL_OBJECT_THRESHOLD_BYTES + 1);
+        first
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        assert_eq!(first.sync(&origin).await.unwrap().pushed_seq, Some(2));
+        assert_eq!(state.lock().unwrap().objects.len(), 1_001);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_edit_made_while_a_book_uploads_is_kept() {
+        let (state, origin, server) = mock_server(MockServerState {
+            blob_quota_bytes: 1024 * 1024,
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        device
+            .setup_key(&origin, "the passphrase", false)
+            .await
+            .unwrap();
+        device.add_book("b1", true);
+        let store = device.store.clone();
+        state.lock().unwrap().on_request = Some((
+            "/v1/sync/blobs/commit",
+            Box::new(move |_| {
+                store
+                    .with_connection(|conn| {
+                        sqlite_save_book_metadata_inner(
+                            conn,
+                            "b1",
+                            r#"{"id":"b1","title":"Renamed","author":"A","format":"epub","addedAt":1000,"tags":[],"progress":0.5}"#,
+                        )
+                    })
+                    .unwrap();
+            }),
+        ));
+        device.sync(&origin).await.unwrap();
+        let meta = book_meta(&device, "b1");
+        assert_eq!(meta["title"], "Renamed");
+        assert_eq!(meta["progress"], 0.5);
+        assert_eq!(meta["blobHash"], hex::encode(Sha256::digest(b"PK b1")));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_position_is_recorded_before_books_upload() {
+        let (state, origin, server) = mock_server(MockServerState {
+            blob_quota_bytes: 1024 * 1024,
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        device
+            .setup_key(&origin, "the passphrase", false)
+            .await
+            .unwrap();
+        device.add_book("b1", true);
+        let store = device.store.clone();
+        let recorded = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&recorded);
+        state.lock().unwrap().on_request = Some((
+            "/v1/sync/blobs/prepare",
+            Box::new(move |_| {
+                *seen.lock().unwrap() = store.with_connection(load_cloud_state).unwrap();
+            }),
+        ));
+        device.sync(&origin).await.unwrap();
+        let recorded = recorded.lock().unwrap().take().unwrap();
+        assert_eq!(recorded.4, 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn words_and_articles_deleted_here_are_not_brought_back() {
+        let (_, origin, server) = mock_server(MockServerState::default()).await;
+        let first = TestDevice::signed_in("dev_a");
+        first
+            .store
+            .with_connection(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO vocabulary (id, term, normalized_term, language, meanings_json, provider_history_json, created_at)
+                     VALUES ('v1', 'word', 'word', 'en', '[]', '[]', 1), ('v2', 'kept', 'kept', 'en', '[]', '[]', 1);
+                     INSERT INTO rss_feeds (id, title, url, added_at, updated_at) VALUES ('f1', 'Feed', 'https://f.example/', 1, 1);
+                     INSERT INTO rss_articles (id, feed_id, title, url, fetched_at, updated_at) VALUES ('a1', 'f1', 'Article', 'https://f.example/1', 1, 1);",
+                )
+            })
+            .unwrap();
+        first
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        first.sync(&origin).await.unwrap();
+
+        let second = TestDevice::signed_in("dev_b");
+        second.unlock(&origin, "passphrase one").await.unwrap();
+        let at = "2026-12-01T00:00:00.000Z";
+        set_tombstones(
+            &second,
+            serde_json::json!([
+                { "entityType": "vocabulary", "entityId": "v1", "deletedAt": at },
+                { "entityType": "rss_article", "entityId": "a1", "deletedAt": at },
+            ]),
+        );
+        second.sync(&origin).await.unwrap();
+        let ids = |table: &str| -> Vec<String> {
+            second
+                .store
+                .with_connection(|conn| {
+                    conn.prepare(&format!("SELECT id FROM {table} ORDER BY id"))?
+                        .query_map([], |row| row.get(0))?
+                        .collect()
+                })
+                .unwrap()
+        };
+        assert_eq!(ids("vocabulary"), ["v2"]);
+        assert!(ids("rss_articles").is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_item_restored_after_its_deletion_synced_is_uploaded_again() {
+        let (_, origin, server) = mock_server(MockServerState::default()).await;
+        let first = TestDevice::signed_in("dev_a");
+        first.add_book("b1", false);
+        first.add_book("b2", false);
+        first
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        first.sync(&origin).await.unwrap();
+        let second = TestDevice::signed_in("dev_b");
+        second.unlock(&origin, "passphrase one").await.unwrap();
+        second.sync(&origin).await.unwrap();
+
+        first
+            .store
+            .with_connection(|conn| conn.execute("DELETE FROM book_metadata", []))
+            .unwrap();
+        set_tombstones(
+            &first,
+            serde_json::json!([
+                { "entityType": "book", "entityId": "b1", "deletedAt": "2026-12-01T00:00:00.000Z" },
+                { "entityType": "book", "entityId": "b2", "deletedAt": "2026-12-01T00:00:00.000Z" },
+            ]),
+        );
+        first.sync(&origin).await.unwrap();
+        second.sync(&origin).await.unwrap();
+        assert!(!second.has_book("b1") && !second.has_book("b2"));
+
+        // Restored with the very content that was uploaded before, on the
+        // device that deleted it and on the one that received the deletion.
+        for (device, id) in [(&first, "b1"), (&second, "b2")] {
+            set_tombstones(device, serde_json::json!([]));
+            device.add_book(id, false);
+            assert!(device.sync(&origin).await.unwrap().pushed_seq.is_some());
+        }
+        server.abort();
+    }
+
+    fn set_settings(device: &TestDevice, theme: &str, pages: u32) {
+        set_kv(
+            device,
+            "zustand:theorem-settings",
+            &serde_json::json!({ "state": {
+                "settings": { "theme": theme },
+                "settingsLastModifiedAt": "2026-12-01T00:00:00.000Z",
+                "stats": { "pages": pages },
+            } }),
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_just_pulled_are_not_replaced_by_this_devices_defaults() {
+        let (state, origin, server) = mock_server(MockServerState::default()).await;
+        let first = TestDevice::signed_in("dev_a");
+        set_settings(&first, "dark", 100);
+        first
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        first.sync(&origin).await.unwrap();
+
+        let second = TestDevice::signed_in("dev_b");
+        set_settings(&second, "light", 0);
+        second.unlock(&origin, "passphrase one").await.unwrap();
+        let report = second.sync(&origin).await.unwrap();
+        assert!(report.pulled_entries["settings"].contains("dark"));
+        assert_eq!(report.pushed_seq, None);
+        assert_eq!(state.lock().unwrap().deltas.len(), 1);
+
+        // Once the app merged them, the result goes up in the next round.
+        set_settings(&second, "dark", 120);
+        second.sync(&origin).await.unwrap();
+        let pulled = first.sync(&origin).await.unwrap().pulled_entries;
+        assert!(pulled["reading_stats"].contains("120"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_is_refreshed_once_and_the_round_goes_on() {
+        let (state, origin, server) = mock_server(MockServerState {
+            blob_quota_bytes: 1024 * 1024,
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        device
+            .setup_key(&origin, "the passphrase", false)
+            .await
+            .unwrap();
+        device.add_book("b1", true);
+        // Revoked in the middle of the round, long before its recorded expiry.
+        state.lock().unwrap().on_request = Some((
+            "/v1/sync/push/commit",
+            Box::new(|server| server.rejected_tokens.push("tok_dev_a".to_string())),
+        ));
+        device.sync(&origin).await.unwrap();
+        assert_eq!(state.lock().unwrap().blobs.len(), 1);
+        let refreshes = |state: &Arc<Mutex<MockServerState>>| {
+            let guard = state.lock().unwrap();
+            guard
+                .requests
+                .iter()
+                .filter(|r| r.contains("/token/refresh"))
+                .count()
+        };
+        assert_eq!(refreshes(&state), 1);
+
+        // The new session is refused too: the round fails, without a loop.
+        state
+            .lock()
+            .unwrap()
+            .rejected_tokens
+            .push("tok_dev_a~2".to_string());
+        let error = device.sync(&origin).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unauthorized);
+        assert_eq!(refreshes(&state), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_login_poll_told_to_slow_down_keeps_waiting() {
+        let (_, origin, server) = mock_server(MockServerState {
+            login_status: Some(429),
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        let polled = poll_device_login_with_client(
+            device.path(),
+            &device.store,
+            &origin,
+            "code",
+            &test_client(),
+        )
+        .await;
+        assert!(polled.unwrap().is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_older_copy_stands_in_for_a_large_entry_that_is_gone() {
+        let (state, origin, server) = mock_server(MockServerState::default()).await;
+        let first = device_with_books(1, EXTERNAL_OBJECT_THRESHOLD_BYTES + 1);
+        first
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        first.sync(&origin).await.unwrap();
+        let older: Vec<String> = state.lock().unwrap().objects.keys().cloned().collect();
+        let mut edited = book_meta(&first, "book-0");
+        edited["title"] = "Edited".into();
+        save_book(&first, "book-0", &edited);
+        first.sync(&origin).await.unwrap();
+        state
+            .lock()
+            .unwrap()
+            .objects
+            .retain(|hmac, _| older.contains(hmac));
+
+        let second = TestDevice::signed_in("dev_b");
+        second.unlock(&origin, "passphrase one").await.unwrap();
+        second.sync(&origin).await.unwrap();
+        assert_eq!(book_meta(&second, "book-0")["title"], "Title 0");
+        assert_eq!(second.state().1, 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_book_replaced_or_deleted_while_it_uploads_does_not_get_its_hash() {
+        let device = TestDevice::signed_in("dev_a");
+        let record = |id: &str, uploaded: Option<&str>| {
+            device
+                .store
+                .with_connection(|conn| {
+                    mark_blob_ready(conn, id, "f00d", "hmac", 1)?;
+                    record_uploaded_blob_hash(conn, id, uploaded)
+                })
+                .unwrap()
+        };
+        let ready = |id: &str| -> i64 {
+            device
+                .store
+                .with_connection(|conn| {
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM cloud_blob_state WHERE book_id = ?1",
+                        params![id],
+                        |row| row.get(0),
+                    )
+                })
+                .unwrap()
+        };
+        save_book(
+            &device,
+            "b1",
+            &serde_json::json!({ "id": "b1", "contentHash": "new" }),
+        );
+        assert_eq!(record("b1", Some("old")), None);
+        assert_eq!(ready("b1"), 0, "the new file is still to upload");
+        assert_eq!(record("b1", Some("new")).as_deref(), Some("f00d"));
+        assert_eq!(record("b1", Some("new")), None, "nothing left to change");
+        assert_eq!(record("gone", None), None);
+        assert!(!device.has_book("gone"));
+    }
+
+    /// A book over several encrypted chunks, uploaded by one device.
+    async fn uploaded_book(
+        origin: &str,
+        state: &Arc<Mutex<MockServerState>>,
+    ) -> (TestDevice, Vec<u8>) {
+        let device = TestDevice::signed_in("dev_a");
+        device
+            .setup_key(origin, "the passphrase", false)
+            .await
+            .unwrap();
+        let content: Vec<u8> = (0..cloud_crypto::DEFAULT_BLOB_CHUNK_BYTES * 2 + 5)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        device.add_book("b1", true);
+        std::fs::write(materialized_book_path_in_dir(device.path(), "b1"), &content).unwrap();
+        let report = device.sync(origin).await.unwrap();
+        assert_eq!(
+            report.uploaded_blob_hashes["b1"],
+            hex::encode(Sha256::digest(&content))
+        );
+        assert_eq!(
+            state.lock().unwrap().blobs.values().next().unwrap().len() as u64,
+            EncryptedBookFile::encrypted_len(content.len() as u64)
+        );
+        (device, content)
+    }
+
+    #[tokio::test]
+    async fn a_downloaded_book_is_whole_and_is_not_uploaded_again() {
+        let (state, origin, server) = mock_server(MockServerState {
+            blob_quota_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        })
+        .await;
+        let (_, content) = uploaded_book(&origin, &state).await;
+        let second = TestDevice::signed_in("dev_b");
+        second.unlock(&origin, "the passphrase").await.unwrap();
+        second.sync(&origin).await.unwrap();
+        let client = test_client();
+        let path = download_book_with_clients(
+            second.path(),
+            &second.store,
+            &origin,
+            "b1",
+            &client,
+            &client,
+        )
+        .await
+        .unwrap();
+        assert!(std::fs::read(&path).unwrap() == content);
+
+        state.lock().unwrap().requests.clear();
+        second.sync(&origin).await.unwrap();
+        let guard = state.lock().unwrap();
+        assert!(
+            !guard.requests.iter().any(|r| r.contains("/blobs/")),
+            "{:?}",
+            guard.requests
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_damaged_book_blob_leaves_no_file_behind() {
+        let (state, origin, server) = mock_server(MockServerState {
+            blob_quota_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        })
+        .await;
+        let (device, _) = uploaded_book(&origin, &state).await;
+        let (key, whole) = {
+            let guard = state.lock().unwrap();
+            let (key, blob) = guard
+                .r2_store
+                .iter()
+                .find(|(key, _)| key.starts_with("blob_"))
+                .unwrap();
+            (key.clone(), blob.clone())
+        };
+        let hmac = key.trim_start_matches("blob_").to_string();
+        let one_chunk = cloud_crypto::DEFAULT_BLOB_CHUNK_BYTES + BLOB_CHUNK_OVERHEAD_BYTES as usize;
+        let client = test_client();
+        let dest = device.path().join("downloads").join("b1.book");
+        // Nothing, half a length, half a chunk, and whole chunks without the last.
+        for len in [0, 2, one_chunk - 1, one_chunk, one_chunk * 2] {
+            state
+                .lock()
+                .unwrap()
+                .r2_store
+                .insert(key.clone(), whole[..len].to_vec());
+            let error = download_book_blob_with_clients(
+                device.path(),
+                &device.store,
+                &origin,
+                &hmac,
+                &dest,
+                &client,
+                &client,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Crypto, "{len}");
+            let left = std::fs::read_dir(dest.parent().unwrap()).unwrap().count();
+            assert_eq!(left, 0, "{len}");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_book_over_the_gateway_limit_is_refused_before_it_is_read() {
+        let (state, origin, server) = mock_server(MockServerState {
+            blob_quota_bytes: u64::MAX,
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        device
+            .setup_key(&origin, "the passphrase", false)
+            .await
+            .unwrap();
+        let path = device.path().join("huge.pdf");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_BLOB_FILE_BYTES + 1)
+            .unwrap();
+        let client = test_client();
+        let error = upload_book_blob_with_clients(
+            device.path(),
+            &device.store,
+            &origin,
+            "huge",
+            &path,
+            &client,
+            &client,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::QuotaExceeded);
+        assert!(state.lock().unwrap().blobs.is_empty());
+        server.abort();
+    }
+
+    #[test]
+    fn a_book_file_that_changes_during_the_upload_never_completes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book");
+        let encrypt = |content: &[u8]| -> Vec<std::io::Result<Vec<u8>>> {
+            std::fs::write(&path, content).unwrap();
+            EncryptedBookFile {
+                file: std::fs::File::open(&path).unwrap(),
+                blob_key: Zeroizing::new([1; 32]),
+                uid: "u".to_string(),
+                key_epoch: 1,
+                blob_hmac: "h".to_string(),
+                sha: Sha256::digest(b"the book").into(),
+                hasher: Sha256::new(),
+                unread: 8,
+                next_chunk: 0,
+                ended: false,
+            }
+            .collect()
+        };
+        assert!(encrypt(b"the book").iter().all(Result::is_ok));
+        for changed in [&b"the BOOK"[..], b"the"] {
+            let chunks = encrypt(changed);
+            assert_eq!(chunks.len(), 1);
+            assert!(chunks[0].is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transfer_ends_when_it_stalls_and_not_before() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        // Reads the first request slowly to its end; never answers the second.
+        let server = tokio::spawn(async move {
+            let (mut slow, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0; 256 * 1024];
+            let first = slow.read(&mut buf).await.unwrap();
+            let head = buf[..first].windows(4).position(|w| w == b"\r\n\r\n");
+            let mut body = first - (head.expect("the head comes first") + 4);
+            while body < 4 * 1024 * 1024 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                body += slow.read(&mut buf).await.unwrap();
+            }
+            write_http_response(&mut slow, 200, "text/plain", b"").await;
+            let _silent = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let client = test_client();
+        let put = |bytes: usize| {
+            let (client, url) = (client.clone(), url.clone());
+            async move {
+                let idle = Duration::from_millis(200);
+                upload_object(
+                    &client,
+                    &url,
+                    bytes as u64,
+                    upload_pieces(vec![0; bytes]),
+                    idle,
+                    "test upload",
+                )
+                .await
+            }
+        };
+        let started = std::time::Instant::now();
+        put(4 * 1024 * 1024).await.unwrap();
+        assert!(started.elapsed() > Duration::from_millis(200));
+        let error = put(10).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Network);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_status_says_whether_the_plan_syncs_by_itself() {
+        let (state, origin, server) = mock_server(MockServerState::default()).await;
+        let device = TestDevice::signed_in("dev_a");
+        assert_eq!(device.status().auto_sync, None);
+        for (entitlement, expected) in [
+            (
+                serde_json::json!({ "plan": "free", "autoSync": false }),
+                Some(false),
+            ),
+            (
+                serde_json::json!({ "plan": "beta", "autoSync": true }),
+                Some(true),
+            ),
+            (serde_json::json!({ "plan": "beta" }), None),
+        ] {
+            state.lock().unwrap().entitlement = Some(entitlement);
+            let client = test_client();
+            let session = Session::open(device.path(), &origin, &client)
+                .await
+                .unwrap();
+            let profile = fetch_account(&session).await.unwrap();
+            record_account(device.path(), &profile).await.unwrap();
+            // Kept for a later start without a connection.
+            assert_eq!(device.status().auto_sync, expected);
+        }
+        let json = serde_json::to_value(device.status()).unwrap();
+        assert!(json.get("autoSync").is_some_and(serde_json::Value::is_null));
+
+        cloud_keystore::save_account(
+            device.path(),
+            &CloudAccount {
+                auto_sync: Some(true),
+            },
+        )
+        .unwrap();
+        logout_in(device.path(), &device.store).unwrap();
+        assert_eq!(cloud_keystore::load_account(device.path()).auto_sync, None);
+        server.abort();
+    }
+
+    #[test]
+    fn event_lines_survive_any_split_and_have_a_limit() {
+        let stream =
+            "event: seq\r\ndata: {\"seq\":7,\"note\":\"é\"}\n\n: keepalive\ndata: 9\ndata: x\n";
+        for size in 1..stream.len() {
+            let mut lines = EventLines::default();
+            let seqs: Vec<u64> = stream
+                .as_bytes()
+                .chunks(size)
+                .flat_map(|chunk| lines.push(chunk).unwrap())
+                .filter_map(|line| event_seq(&line))
+                .collect();
+            assert_eq!(seqs, [7, 9], "{size}");
+        }
+        let mut lines = EventLines::default();
+        assert!(lines.push(&vec![b'a'; MAX_EVENT_LINE_BYTES]).is_some());
+        assert!(lines.push(b"a").is_none());
+    }
+
+    #[test]
+    fn a_position_of_zero_announces_a_key_reset() {
+        assert!(is_news(5, 4));
+        assert!(!is_news(4, 4) && !is_news(3, 4));
+        assert!(is_news(0, 4));
+        assert!(!is_news(0, 0));
+    }
+
+    #[tokio::test]
+    async fn the_event_stream_reports_news_and_ends_when_it_goes_silent() {
+        let device = TestDevice::signed_in("dev_a");
+        device.record_state(1, 4);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, path, ..) = read_http_request(&mut stream).await.unwrap();
+            assert_eq!(path, "/v1/sync/events?sinceSeq=4");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: 4\ndata: {\"seq\":6}\ndata: {\"seq\":0}\n")
+                .await
+                .unwrap();
+            // Open but silent, as after a change of network.
+            std::future::pending::<()>().await;
+        });
+        let seen = Mutex::new(Vec::new());
+        let client = test_client();
+        let end = tokio::time::timeout(
+            Duration::from_secs(20),
+            follow_event_stream(
+                device.path(),
+                &device.store,
+                &origin,
+                &client,
+                Duration::from_millis(500),
+                &|seq| seen.lock().unwrap().push(seq),
+            ),
+        )
+        .await
+        .expect("a silent stream ends");
+        assert!(matches!(end, EventStreamEnd::Lost { heard: true }));
+        assert_eq!(*seen.lock().unwrap(), [6, 0]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_event_stream_refreshes_the_session_once_and_stops() {
+        let (state, origin, server) = mock_server(MockServerState {
+            rejected_tokens: vec!["tok_dev_a".to_string(), "tok_dev_a~2".to_string()],
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        let client = test_client();
+        let end = follow_event_stream(
+            device.path(),
+            &device.store,
+            &origin,
+            &client,
+            Duration::from_secs(10),
+            &|_| {},
+        )
+        .await;
+        assert!(matches!(end, EventStreamEnd::Refused));
+        let requests = state.lock().unwrap().requests.clone();
+        assert_eq!(
+            requests,
+            [
+                "GET /v1/sync/events?sinceSeq=0",
+                "POST /v1/auth/token/refresh",
+                "GET /v1/sync/events?sinceSeq=0",
+            ]
+        );
+        server.abort();
     }
 }

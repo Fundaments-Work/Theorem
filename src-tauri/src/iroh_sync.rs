@@ -187,7 +187,10 @@ pub fn subscribe_doc_events<R: tauri::Runtime>(
         let batcher = EntryBatcher::new(app.clone());
         let mut subscribe_failures = 0u32;
         let mut stream_deaths = 0u32;
-        const MAX_SUBSCRIBE_RETRIES: u32 = 3;
+        // About half an hour: a phone coming back from sleep can take longer
+        // than a few seconds, and without this task live changes stop arriving
+        // until the app restarts. A doc that is really gone still ends it.
+        const MAX_SUBSCRIBE_RETRIES: u32 = 30;
         const MAX_STREAM_DEATHS: u32 = 10;
         let mut backoff_ms: u64 = 1000;
         loop {
@@ -199,10 +202,13 @@ pub fn subscribe_doc_events<R: tauri::Runtime>(
                         log::error!("[iroh-sync] Failed to subscribe to doc events after {MAX_SUBSCRIBE_RETRIES} retries: {e}. Giving up.");
                         break;
                     }
+                    let wait = std::time::Duration::from_secs(1 << subscribe_failures.min(6))
+                        .min(std::time::Duration::from_secs(60));
                     log::warn!(
-                        "[iroh-sync] Failed to subscribe to doc events: {e}, retrying in 1s..."
+                        "[iroh-sync] Failed to subscribe to doc events: {e}, retrying in {} s...",
+                        wait.as_secs()
                     );
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    tokio::time::sleep(wait).await;
                     continue;
                 }
             };

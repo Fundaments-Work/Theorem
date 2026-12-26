@@ -16,6 +16,8 @@ export interface CloudStatus {
     lastCloudSeq: number;
     lastCloudSyncAt: string | null;
     apiOrigin: string;
+    /** Whether the plan includes automatic sync, as the server last said; null when unknown. */
+    autoSync?: boolean | null;
 }
 
 export interface DeviceLoginStart {
@@ -43,6 +45,8 @@ export interface CloudSyncOutcome {
     pulledEntries?: Record<string, string>;
     cancelled?: boolean;
     failure?: CloudCommandFailure | null;
+    /** The file hash of each book the round uploaded, by book ID. */
+    uploadedBlobHashes?: Record<string, string>;
 }
 
 /** Payload of `cloud-sync-progress`; `total` is 0 when a phase has no count. */

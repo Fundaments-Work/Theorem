@@ -14,6 +14,16 @@ use crate::error::{AppError, ErrorKind};
 const SECRETS_DIR: &str = "cloud-secrets";
 const CREDENTIALS_FILE: &str = "session.json";
 const DEK_FILE: &str = "dek.bin";
+const ACCOUNT_FILE: &str = "account.json";
+
+/// What the server last said about the account, for when it cannot be asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAccount {
+    /// Whether the plan includes automatic sync; `None` when not known.
+    #[serde(default)]
+    pub auto_sync: Option<bool>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +102,20 @@ pub fn load_dek(app_data_dir: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, AppE
     Ok(Some(Zeroizing::new(arr)))
 }
 
+pub fn save_account(app_data_dir: &Path, account: &CloudAccount) -> Result<(), AppError> {
+    let json = serde_json::to_vec(account)
+        .map_err(|e| AppError::internal(format!("serialize cloud account: {e}")))?;
+    write_private_bytes(&secrets_dir(app_data_dir).join(ACCOUNT_FILE), &json)
+}
+
+/// The recorded account. A missing or unreadable record is an unknown account.
+pub fn load_account(app_data_dir: &Path) -> CloudAccount {
+    std::fs::read(secrets_dir(app_data_dir).join(ACCOUNT_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
 pub fn clear_dek(app_data_dir: &Path) {
     let _ = std::fs::remove_file(secrets_dir(app_data_dir).join(DEK_FILE));
 }
@@ -100,4 +124,5 @@ pub fn clear_all_secrets(app_data_dir: &Path) {
     let dir = secrets_dir(app_data_dir);
     let _ = std::fs::remove_file(dir.join(CREDENTIALS_FILE));
     let _ = std::fs::remove_file(dir.join(DEK_FILE));
+    let _ = std::fs::remove_file(dir.join(ACCOUNT_FILE));
 }

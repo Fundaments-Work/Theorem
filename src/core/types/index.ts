@@ -420,6 +420,9 @@ export interface VocabularyTerm {
     lookupCount?: number;
     tags?: string[];
     contexts?: string[];
+    /** Where the word was looked up (kept from older versions). */
+    sourceBookId?: string;
+    contextSentence?: string;
 }
 
 export interface InstalledDictionary {

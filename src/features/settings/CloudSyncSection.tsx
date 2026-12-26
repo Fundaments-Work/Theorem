@@ -624,6 +624,8 @@ export function CloudSyncSection() {
         setBusy("coupon");
         try {
             const claims = await cloudRedeemCoupon(trimmed);
+            // The new plan can include automatic sync.
+            void cloudAuthStatus(true).then(setStatus).catch(() => undefined);
             setCouponCode("");
             const plan = typeof claims.plan === "string" ? claims.plan : "active";
             setNotice(`Coupon applied (${plan}).`);

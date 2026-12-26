@@ -9,6 +9,7 @@ import {
 import { scheduleMutationSync } from "../lib/sync-orchestrator";
 import type { RssFeed, RssArticle, DeletionTombstone } from "../types";
 import { isTauri } from "../lib/env";
+import { trackNativeLoad } from "../lib/native-hydration";
 import { useLibraryStore } from "./libraryStore";
 import { useUIStore } from "./uiStore";
 import { useSettingsStore } from "./settingsStore";
@@ -70,6 +71,135 @@ function rssArticleRow(a: RssArticle) {
         isSaved: a.isSaved ?? false,
         progress: a.progress,
     };
+}
+
+/** Resolves once a store read its persisted copy. */
+function hydrated(store: { persist: { hasHydrated(): boolean; onFinishHydration(done: () => void): () => void } }): Promise<void> {
+    if (store.persist.hasHydrated()) return Promise.resolve();
+    return new Promise((resolve) => {
+        const stop = store.persist.onFinishHydration(() => {
+            stop();
+            resolve();
+        });
+    });
+}
+
+/** How many of the newest articles are loaded at startup. */
+const STARTUP_ARTICLES = 1000;
+
+/**
+ * SQLite holds the feeds and articles; the persisted copy only fills the
+ * screen until they are read. What it has and SQLite does not was deleted or
+ * cleaned up, here or by a sync, and is dropped, except feeds an earlier
+ * version received from another device and never stored: those are stored now.
+ */
+async function loadRssFromSqlite(): Promise<void> {
+    const {
+        sqliteCleanupOldRssArticles, sqliteGetRssArticle, sqliteGetRssArticles, sqliteGetRssFeeds, sqliteSaveRssFeed,
+    } = await import("../lib/sqlite-storage");
+    // Both say what may be loaded: how long to keep articles, and what was deleted.
+    await Promise.all([hydrated(useSettingsStore), hydrated(useLibraryStore)]);
+    const { settings } = useSettingsStore.getState();
+    if (settings?.rssRetentionDays > 0) {
+        // Before reading, or the articles it removes would be loaded again.
+        await sqliteCleanupOldRssArticles(settings.rssRetentionDays, settings.rssKeepUnread).catch((err) => {
+            console.error("[RssStore] Article retention cleanup failed:", err);
+        });
+    }
+
+    const persisted = useRssStore.getState();
+    const [dbFeeds, dbArticles] = await Promise.all([
+        sqliteGetRssFeeds(),
+        sqliteGetRssArticles(undefined, STARTUP_ARTICLES, 0),
+    ]);
+    const isDeleted = (type: "feed" | "rss_article", id: string) =>
+        useLibraryStore.getState().deletionTombstones.some((t) => t.entityType === type && t.entityId === id);
+
+    const storedFeedIds = new Set(dbFeeds.map((feed) => feed.id));
+    for (const feed of persisted.feeds) {
+        if (storedFeedIds.has(feed.id) || isDeleted("feed", feed.id)) continue;
+        await sqliteSaveRssFeed({
+            id: feed.id,
+            title: feed.title,
+            url: feed.url,
+            siteUrl: feed.siteUrl,
+            description: feed.description,
+            iconUrl: feed.iconUrl,
+            lastFetched: feed.lastFetched ? new Date(feed.lastFetched).getTime() : undefined,
+            addedAt: feed.addedAt ? new Date(feed.addedAt).getTime() : Date.now(),
+            errorMessage: feed.errorMessage,
+            unreadCount: feed.unreadCount ?? 0,
+        });
+    }
+
+    // An empty answer is also what a failed read gives: nothing is dropped then.
+    const gone = new Set<string>();
+    if (dbArticles.length > 0) {
+        const loaded = new Set(dbArticles.map((article) => article.id));
+        for (const article of persisted.articles) {
+            if (loaded.has(article.id)) continue;
+            // Older than what was loaded: ask for it.
+            const exists = dbArticles.length >= STARTUP_ARTICLES && await sqliteGetRssArticle(article.id);
+            if (!exists) gone.add(article.id);
+        }
+    }
+
+    useRssStore.setState((current) => {
+        const feeds = current.feeds.filter((feed) => storedFeedIds.has(feed.id) || !isDeleted("feed", feed.id));
+        const feedIds = new Set(feeds.map((feed) => feed.id));
+        for (const df of dbFeeds) {
+            // Removed while this was loading.
+            if (feedIds.has(df.id) || isDeleted("feed", df.id)) continue;
+            feeds.push({
+                id: df.id,
+                title: df.title,
+                url: df.url,
+                siteUrl: df.siteUrl,
+                description: df.description,
+                iconUrl: df.iconUrl,
+                lastFetched: df.lastFetched ? new Date(df.lastFetched) : undefined,
+                addedAt: df.addedAt ? new Date(df.addedAt) : new Date(),
+                errorMessage: df.errorMessage,
+                unreadCount: df.unreadCount,
+            });
+        }
+
+        const articleMap = new Map(
+            current.articles.filter((article) => !gone.has(article.id)).map((article) => [article.id, article]),
+        );
+        for (const da of dbArticles) {
+            const existing = articleMap.get(da.id);
+            if (existing) {
+                articleMap.set(da.id, {
+                    ...existing,
+                    isRead: da.isRead,
+                    isFavorite: da.isFavorite,
+                    isSaved: da.isSaved,
+                    ...(da.progress != null ? { progress: da.progress } : {}),
+                });
+                continue;
+            }
+            if (isDeleted("rss_article", da.id) || isDeleted("feed", da.feedId)) continue;
+            articleMap.set(da.id, {
+                id: da.id,
+                feedId: da.feedId,
+                title: da.title,
+                author: da.author,
+                url: da.url,
+                content: "",
+                summary: da.summary,
+                contentSource: da.contentSource as 'feed' | 'extracted' | undefined,
+                imageUrl: da.imageUrl,
+                publishedAt: da.publishedAt ? new Date(da.publishedAt) : undefined,
+                fetchedAt: da.fetchedAt ? new Date(da.fetchedAt) : new Date(),
+                isRead: da.isRead,
+                isFavorite: da.isFavorite,
+                isSaved: da.isSaved,
+                progress: da.progress,
+            });
+        }
+        return { feeds, articles: [...articleMap.values()] };
+    });
 }
 
 const rssArticleSortCache = new WeakMap<RssArticle[], {
@@ -901,82 +1031,7 @@ export const useRssStore = create<RssStore>()(
             version: 1,
             storage: deferredJsonStorage,
             onRehydrateStorage: () => () => {
-                if (!isTauri()) return;
-                import("../lib/sqlite-storage").then(async ({ sqliteGetRssFeeds, sqliteGetRssArticles, sqliteCleanupOldRssArticles }) => {
-                    try {
-                        const settings = useSettingsStore.getState().settings;
-                        if (settings?.rssRetentionDays > 0) {
-                            sqliteCleanupOldRssArticles(settings.rssRetentionDays, settings.rssKeepUnread).catch((err) => {
-                                console.error("[RssStore] Article retention cleanup failed:", err);
-                            });
-                        }
-
-                        const [dbFeeds, dbArticles] = await Promise.all([
-                            sqliteGetRssFeeds(),
-                            sqliteGetRssArticles(undefined, 1000, 0),
-                        ]);
-
-                        if (dbFeeds.length > 0 || dbArticles.length > 0) {
-                            useRssStore.setState(current => {
-                                const feedMap = new Map(current.feeds.map(f => [f.id, f]));
-                                for (const df of dbFeeds) {
-                                    if (!feedMap.has(df.id)) {
-                                        feedMap.set(df.id, {
-                                            id: df.id,
-                                            title: df.title,
-                                            url: df.url,
-                                            siteUrl: df.siteUrl,
-                                            description: df.description,
-                                            iconUrl: df.iconUrl,
-                                            lastFetched: df.lastFetched ? new Date(df.lastFetched) : undefined,
-                                            addedAt: df.addedAt ? new Date(df.addedAt) : new Date(),
-                                            errorMessage: df.errorMessage,
-                                            unreadCount: df.unreadCount,
-                                        });
-                                    }
-                                }
-
-                                const articleMap = new Map(current.articles.map(a => [a.id, a]));
-                                for (const da of dbArticles) {
-                                    const existing = articleMap.get(da.id);
-                                    if (!existing) {
-                                        articleMap.set(da.id, {
-                                            id: da.id,
-                                            feedId: da.feedId,
-                                            title: da.title,
-                                            author: da.author,
-                                            url: da.url,
-                                            content: "",
-                                            summary: da.summary,
-                                            contentSource: da.contentSource as 'feed' | 'extracted' | undefined,
-                                            imageUrl: da.imageUrl,
-                                            publishedAt: da.publishedAt ? new Date(da.publishedAt) : undefined,
-                                            fetchedAt: da.fetchedAt ? new Date(da.fetchedAt) : new Date(),
-                                            isRead: da.isRead,
-                                            isFavorite: da.isFavorite,
-                                            isSaved: da.isSaved,
-                                            progress: da.progress,
-                                        });
-                                    } else {
-                                        existing.isRead = da.isRead;
-                                        existing.isFavorite = da.isFavorite;
-                                        existing.isSaved = da.isSaved;
-                                        if (da.progress != null) existing.progress = da.progress;
-                                    }
-                                }
-
-                                return {
-                                    feeds: Array.from(feedMap.values()),
-                                    articles: Array.from(articleMap.values()),
-                                };
-                            });
-                        }
-                    } catch (e) {
-                        console.error("[RssStore] SQLite rehydration failed:", e);
-                    }
-                }).catch((e) => {
-                    console.error("[RssStore] SQLite rehydration failed:", e);
-                });
+                if (isTauri()) trackNativeLoad("feeds", loadRssFromSqlite());
             },
             partialize: memoizePartialize((state) => [state.feeds, state.articles], (state) => {
                 const annotations = useLibraryStore.getState?.()?.annotations;
