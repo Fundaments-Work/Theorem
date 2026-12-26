@@ -16,7 +16,7 @@ export interface CloudStatus {
     lastCloudSeq: number;
     lastCloudSyncAt: string | null;
     apiOrigin: string;
-    /** Whether the plan includes syncing on its own; unknown until the server said so. */
+    /** Whether the plan includes automatic sync, as the server last said; null when unknown. */
     autoSync?: boolean | null;
 }
 
