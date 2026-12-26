@@ -9,9 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.6.5] - 2026-12-26 (Pre-release)
 
+### Features & Enhancements
+
+- **Editorial Share Highlight card** — Redesigned highlight share cards in `4:5` Instagram Portrait (default) and `9:16` Story formats with top-left title and `Author · Source` attribution, left-aligned serif typography, click-or-type accent-underlined emphasis phrases, structured `NOTE` blocks for attached notes, automatically saved footer labels and handles, and direct Share Highlight opening without theme variants or Share on X options.
+
 ### Security
 
-- **Web reader & book content isolation** — Stripped script execution (`allow-scripts` removed from paginator and fixed-layout reader iframes), executable elements, event handlers, obfuscated scriptable URL schemes, and dangerous CSS (`expression()`, `-moz-binding`, `behavior:`, unsafe imports) across EPUB, MOBI/KF8, FB2, article HTML, and OPDS/book sanitization, backed by document CSP injection and `public/_headers` response security headers.
+- **Web reader & book content isolation** — Stripped script execution (`allow-scripts` removed from paginator and fixed-layout reader iframes on Chromium/Android/WebView2/jsdom, and gated strictly to WebKitGTK/AppleWebKit under `script-src 'none'` CSP so selection and click listeners remain functional), executable elements, event handlers, obfuscated scriptable URL schemes, and dangerous CSS (`expression()`, `-moz-binding`, `behavior:`, unsafe imports) across EPUB, MOBI/KF8, FB2, article HTML, and OPDS/book sanitization paired with `public/_headers` response security headers.
 - **Desktop filesystem & IPC scope hardening** — Removed broad `$HOME/**` and `**` capabilities and asset protocol wildcards, scoping Tauri FS/asset permissions to app directories and user-selected `$DOWNLOAD/Theorem/**` paths while authorizing native IPC file/PDF/EPUB/MOBI/CBR reads exclusively against app directories, active Tauri FS scopes, or registered library books.
 - **Hardened web catalog proxies** — Restricted `/api/opds` and `/api/gutenberg` to verified same-origin requests, normalized trailing-dot hostnames and additional reserved/documentation IPv4 ranges, cleared forwarded authorization on cross-origin redirects, sanitized `WWW-Authenticate` headers, rejected unsupported Gutenberg MIME types with `415`, and enforced streaming byte limits and upstream timeouts.
 - **Linux installer checksum & temp directory hardening** — Replaced the predictable `/tmp/theorem-install` download directory with `mktemp -d` cleanup traps, quoted PID termination loops, and mandatory `SHA256SUMS` verification in `install-linux.sh` (with `--allow-unverified` opt-out) paired with CI generation of `SHA256SUMS` in the release workflow.
@@ -33,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Generated audiobooks** — An audiobook that finishes after its reader was closed is attached to the book.
 - **Large libraries** — Saving a book no longer reads the whole search index, the first sync no longer reads the whole library for every new book, and an import no longer rewrites its queue twice for every file.
 - **Android CI and CodeQL builds** — Route Gradle's Maven Central repositories through Google's official mirror with repository retries in CodeQL and release Android builds, avoiding intermittent Maven Central HTTP 429 failures on shared GitHub runners.
+- **Feed reading goal tracking & desktop/mobile UI polish** — Count active RSS article reading toward daily reading minutes, streaks, heatmaps, and SQLite `reading_sessions` chunks (and refresh idle timers on iframe page turns); fix onboarding header control tap targets, route container overflow/scrolling for Settings, Statistics, and Annotations, and anchor toast notifications to the top below the titlebar on narrow screens so bottom actions stay unobstructed.
 
 ## [1.6.4] - 2026-12-24 (Pre-release)
 
