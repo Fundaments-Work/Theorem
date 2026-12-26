@@ -208,13 +208,24 @@ export async function runDeviceSync(
 /** Whether Cloud Sync may run on its own (last known). */
 let _cloudSyncReadyCached = false;
 let _cloudRateLimitedUntil = 0;
+/** Asks the server what the plan includes, once per start; the answer is kept natively. */
+let _cloudPlanRequest: Promise<unknown> | null = null;
+let _cloudPlanAnswered = false;
+/** The newest server position a finished round has pulled and merged. */
+let _mergedCloudSeq = 0;
 
 /** Whether a Cloud Sync round can run, and whether the plan lets it run without being asked. */
 async function cloudSyncReadiness(): Promise<{ ready: boolean; automatic: boolean }> {
     if (!isTauri()) return { ready: false, automatic: false };
     try {
         const { cloudAuthStatus } = await import("./cloud-sync");
-        const status = await cloudAuthStatus();
+        let status = await cloudAuthStatus();
+        if (status.signedIn && !_cloudPlanAnswered) {
+            _cloudPlanRequest ??= cloudAuthStatus(true).catch(() => undefined);
+            await _cloudPlanRequest;
+            _cloudPlanAnswered = true;
+            status = await cloudAuthStatus();
+        }
         const ready = Boolean(status.signedIn && status.keyUnlocked);
         // Unknown (an older server, or not asked yet) counts as allowed.
         const automatic = ready && status.autoSync !== false;
@@ -229,13 +240,19 @@ const isCloudAutoSyncReady = async (): Promise<boolean> => (await cloudSyncReadi
 
 /** The server has something new: sync, after the running Cloud Sync round if there is one (it may have pulled already). */
 let _cloudRoundQueued = false;
-async function syncWithCloudAfterRunningRound(): Promise<void> {
+/** The newest position announced; 0 means that the key was reset, which always needs a round. */
+let _announcedCloudSeq: number | null = null;
+async function syncWithCloudAfterRunningRound(seq: number): Promise<void> {
+    _announcedCloudSeq = seq === 0 || _announcedCloudSeq === 0 ? 0 : Math.max(seq, _announcedCloudSeq ?? 0);
     if (_cloudRoundQueued || !(await isCloudAutoSyncReady())) return;
     if (_currentRound?.peerDeviceId === CLOUD_PEER_ID) {
         _cloudRoundQueued = true;
         await _currentRound.promise.catch(() => undefined);
         _cloudRoundQueued = false;
     }
+    const announced = _announcedCloudSeq;
+    _announcedCloudSeq = null;
+    if (announced !== null && announced > 0 && announced <= _mergedCloudSeq) return;
     await runCloudSync();
 }
 
@@ -280,6 +297,15 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
         } finally {
             nativeStarted = false;
         }
+        const uploaded = report.uploadedBlobHashes ?? {};
+        if (Object.keys(uploaded).length > 0) {
+            // SQLite has the hashes already; without them here, the next save of a book would drop its own.
+            useLibraryStore.setState((state) => ({
+                books: state.books.map((book) => (
+                    uploaded[book.id] ? { ...book, blobHash: uploaded[book.id] } : book
+                )),
+            }));
+        }
         const pulledEntries = report.pulledEntries ?? {};
         const pulledKeys = Object.keys(pulledEntries);
         if (pulledKeys.length > 0) {
@@ -300,6 +326,7 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
                     .catch(() => undefined);
             }
         }
+        _mergedCloudSeq = report.lastCloudSeq;
         if (cancelled() || report.cancelled) {
             setStatus("idle", SYNC_CANCELLED);
             return cancelledResult();
@@ -1122,8 +1149,8 @@ export async function startAutoSync(): Promise<() => void> {
                     .catch(() => {});
             }));
 
-            cleanups.push(await listen<{ seq?: number }>("cloud-sync-seq-advanced", () => {
-                void syncWithCloudAfterRunningRound();
+            cleanups.push(await listen<{ seq?: number }>("cloud-sync-seq-advanced", (event) => {
+                void syncWithCloudAfterRunningRound(event.payload?.seq ?? 0);
             }));
             if (document.visibilityState === "visible") {
                 void isCloudAutoSyncReady().then((ready) => {

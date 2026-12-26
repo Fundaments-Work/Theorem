@@ -45,6 +45,8 @@ export interface CloudSyncOutcome {
     pulledEntries?: Record<string, string>;
     cancelled?: boolean;
     failure?: CloudCommandFailure | null;
+    /** The file hash of each book the round uploaded, by book ID. */
+    uploadedBlobHashes?: Record<string, string>;
 }
 
 /** Payload of `cloud-sync-progress`; `total` is 0 when a phase has no count. */

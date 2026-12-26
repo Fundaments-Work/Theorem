@@ -206,6 +206,7 @@ pub async fn iroh_start(app: tauri::AppHandle) -> Result<IrohNodeIdResponse, Str
 /// so relay and direct paths re-probe promptly without a full restart.
 #[tauri::command]
 pub async fn iroh_network_change() -> Result<(), String> {
+    crate::http::reset_connections();
     let endpoint = IROH_ENDPOINT
         .lock()
         .unwrap_or_else(|e| e.into_inner())

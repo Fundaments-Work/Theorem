@@ -279,6 +279,48 @@ describe("Cloud Sync on its own", () => {
         expect(rounds()).toBe(1);
     });
 
+    it("does not run for a position the last round already reached, but does after a key reset", async () => {
+        pairedDevices = [];
+        ipc.cloud_auth_status = () => status(true);
+        ipc.cloud_sync_now = () => ({ mergedEntries: 0, pulledEntries: {}, lastCloudSeq: 5 });
+        await orch.startAutoSync();
+        await orch.runCloudSync();
+        emit("cloud-sync-seq-advanced", { seq: 5 });
+        await settle();
+        expect(rounds()).toBe(1);
+        emit("cloud-sync-seq-advanced", { seq: 0 });
+        await settle();
+        expect(rounds()).toBe(2);
+    });
+
+    it("asks the server once what the plan includes", async () => {
+        pairedDevices = [];
+        let known: boolean | undefined;
+        ipc.cloud_auth_status = async (args) => {
+            if (args?.refresh) {
+                await new Promise((r) => setTimeout(r, 10));
+                known = false;
+            }
+            return status(known);
+        };
+        ipc.cloud_sync_now = () => ({ mergedEntries: 0, pulledEntries: {} });
+        await orch.startAutoSync();
+        emit("cloud-sync-seq-advanced", { seq: 5 });
+        await settle();
+        expect(rounds()).toBe(0);
+        const asked = ipcCalls.filter((c) => c.cmd === "cloud_auth_status" && c.args.refresh);
+        expect(asked).toHaveLength(1);
+    });
+
+    it("a book uploaded in a round keeps its file hash", async () => {
+        const { useLibraryStore } = stores;
+        useLibraryStore.setState({ books: [{ id: "b1", title: "Dune", author: "A", format: "epub", addedAt: new Date(), tags: [] } as never] });
+        ipc.cloud_auth_status = () => status(true);
+        ipc.cloud_sync_now = () => ({ mergedEntries: 0, pulledEntries: {}, uploadedBlobHashes: { b1: "abc" } });
+        await orch.runCloudSync();
+        expect(useLibraryStore.getState().books[0]).toMatchObject({ title: "Dune", blobHash: "abc" });
+    });
+
     it("runs again when the server moves on during a round", async () => {
         pairedDevices = [];
         ipc.cloud_auth_status = () => status(undefined);

@@ -388,8 +388,9 @@ pub fn collect_sqlite_sync_entries_inner(
             let ts = settings_state
                 .get("settingsLastModifiedAt")
                 .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(theorem_sync_core::sync_crypto::now_iso8601);
+                // Never changed here: older than any device's own choice.
+                .unwrap_or("1970-01-01T00:00:00.000Z")
+                .to_string();
             settings_obj.insert("_settingsUpdatedAt".into(), serde_json::json!(ts));
             let value = serde_json::Value::Object(settings_obj).to_string();
             candidates.push(ProvisionCandidate {
