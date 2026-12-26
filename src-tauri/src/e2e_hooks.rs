@@ -84,18 +84,58 @@ fn default_message_answer(buttons: &Value) -> Value {
     }
 }
 
-#[tauri::command]
-fn open(options: Option<Value>) -> Value {
-    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    record("open", &options.unwrap_or(Value::Null));
-    take("open").unwrap_or(Value::Null)
+fn grant_scope_for_value(app: &tauri::AppHandle, value: &Value, is_directory: bool) {
+    use tauri_plugin_fs::FsExt;
+    let grant_one = |raw: &str| {
+        let p = PathBuf::from(raw);
+        if let Some(scope) = app.try_fs_scope() {
+            if is_directory {
+                let _ = scope.allow_directory(&p, true);
+            } else {
+                let _ = scope.allow_file(&p);
+            }
+        }
+        let asset_scope = app.asset_protocol_scope();
+        if is_directory {
+            let _ = asset_scope.allow_directory(&p, true);
+        } else {
+            let _ = asset_scope.allow_file(&p);
+        }
+    };
+    match value {
+        Value::String(s) => grant_one(s),
+        Value::Array(items) => {
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    grant_one(s);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 #[tauri::command]
-fn save(options: Option<Value>) -> Value {
+fn open(app: tauri::AppHandle, options: Option<Value>) -> Value {
+    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let opts = options.unwrap_or(Value::Null);
+    let is_dir = opts
+        .get("directory")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    record("open", &opts);
+    let answer = take("open").unwrap_or(Value::Null);
+    grant_scope_for_value(&app, &answer, is_dir);
+    answer
+}
+
+#[tauri::command]
+fn save(app: tauri::AppHandle, options: Option<Value>) -> Value {
     let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     record("save", &options.unwrap_or(Value::Null));
-    take("save").unwrap_or(Value::Null)
+    let answer = take("save").unwrap_or(Value::Null);
+    grant_scope_for_value(&app, &answer, false);
+    answer
 }
 
 #[tauri::command]

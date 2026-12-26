@@ -188,7 +188,7 @@ export function AnnouncementBar({ className, announcement: overrideAnnouncement,
                             <div className="flex items-baseline gap-2 flex-wrap">
                                 <span
                                     className={cn(
-                                        "font-mono text-[var(--font-size-2xs)] tracking-[0.06em] uppercase select-none shrink-0",
+                                        "font-mono text-[length:var(--font-size-2xs)] tracking-[0.06em] uppercase select-none shrink-0",
                                         badge.styles
                                     )}
                                 >

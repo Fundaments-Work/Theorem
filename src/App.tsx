@@ -103,6 +103,19 @@ function App() {
     const currentRoute = useUIStore((state) => state.currentRoute);
     const setRoute = useUIStore((state) => state.setRoute);
     const setLoading = useUIStore((state) => state.setLoading);
+    const [isNarrowViewport, setIsNarrowViewport] = useState(() =>
+        typeof window !== "undefined" && typeof window.matchMedia === "function"
+            ? window.matchMedia("(max-width: 767px)").matches
+            : false,
+    );
+    useEffect(() => {
+        if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+        const mql = window.matchMedia("(max-width: 767px)");
+        const update = () => setIsNarrowViewport(mql.matches);
+        update();
+        mql.addEventListener?.("change", update);
+        return () => mql.removeEventListener?.("change", update);
+    }, []);
     const mainScrollRef = useRef<HTMLElement>(null);
     useLayoutEffect(() => {
         // The shell scroller is shared by routes; a long Settings page must not
@@ -788,13 +801,12 @@ function App() {
                     <Sidebar />
                 </div>
 
-                <div className="relative flex-1 flex flex-col min-w-0">
+                <div className="relative flex-1 flex flex-col min-w-0 min-h-0 overflow-x-clip">
                     <AppTitlebar title="Theorem" />
                     <Suspense fallback={null}><AnnouncementBar /></Suspense>
                     {!isReaderMode && <Suspense fallback={null}><ImportProgressPanel /></Suspense>}
 
-                            <main id="app-main" ref={mainScrollRef} className="flex-1 overflow-y-auto md:px-8 md:py-6 scrollbar-solid overscroll-contain">
-                                <div className="flex min-h-full flex-col pb-[calc(var(--layout-bottom-nav-height)+var(--spacing-lg)+var(--safe-area-bottom))] md:pb-0">
+                            <main id="app-main" ref={mainScrollRef} className="flex flex-1 min-h-0 flex-col overflow-y-auto md:px-8 md:py-6 scrollbar-solid overscroll-contain">
                                 <div className={showLibraryRoute ? "flex flex-1 flex-col min-h-0" : "hidden"} aria-hidden={!showLibraryRoute}>
                                     {visitedRoutes.has("library") && (
                                     <RouteErrorBoundary>
@@ -813,7 +825,7 @@ function App() {
                                     </RouteErrorBoundary>
                                     )}
                                 </div>
-                                <div className={showAnnotationsRoute ? "flex flex-1 flex-col min-h-0" : "hidden"} aria-hidden={!showAnnotationsRoute}>
+                                <div className={showAnnotationsRoute ? "flex grow shrink-0 flex-col" : "hidden"} aria-hidden={!showAnnotationsRoute}>
                                     {visitedRoutes.has("annotations") && (
                                     <RouteErrorBoundary>
                                         <Suspense fallback={<PageLoader />}>
@@ -822,7 +834,7 @@ function App() {
                                     </RouteErrorBoundary>
                                     )}
                                 </div>
-                                <div className={currentRoute === "settings" ? "flex flex-1 flex-col min-h-0" : "hidden"} aria-hidden={currentRoute !== "settings"}>
+                                <div className={currentRoute === "settings" ? "flex grow shrink-0 flex-col" : "hidden"} aria-hidden={currentRoute !== "settings"}>
                                     {visitedRoutes.has("settings") && (
                                     <RouteErrorBoundary>
                                         <Suspense fallback={<PageLoader />}>
@@ -831,7 +843,7 @@ function App() {
                                     </RouteErrorBoundary>
                                     )}
                                 </div>
-                                <div className={currentRoute === "statistics" ? "flex flex-1 flex-col min-h-0" : "hidden"} aria-hidden={currentRoute !== "statistics"}>
+                                <div className={currentRoute === "statistics" ? "flex grow shrink-0 flex-col" : "hidden"} aria-hidden={currentRoute !== "statistics"}>
                                     {visitedRoutes.has("statistics") && (
                                     <RouteErrorBoundary>
                                         <Suspense fallback={<PageLoader />}>
@@ -858,7 +870,7 @@ function App() {
                                     </RouteErrorBoundary>
                                     )}
                                 </div>
-                                </div>
+                                <div className="h-[calc(var(--layout-bottom-nav-height)+var(--spacing-lg)+var(--safe-area-bottom))] shrink-0 md:hidden" aria-hidden="true" />
                             </main>
                         </div>
 
@@ -886,8 +898,9 @@ function App() {
                         </Suspense>
                     )}
             <Toaster
-                position="bottom-right"
-                mobileOffset={{ bottom: "calc(var(--layout-bottom-nav-height) + var(--safe-area-bottom) + 0.75rem)" }}
+                position={isNarrowViewport ? "top-center" : "bottom-right"}
+                offset={isNarrowViewport ? { top: "calc(var(--layout-titlebar-height) + var(--safe-area-top) + 0.5rem)" } : undefined}
+                mobileOffset={{ top: "calc(var(--layout-titlebar-height) + var(--safe-area-top) + 0.5rem)" }}
             />
         </>
     );

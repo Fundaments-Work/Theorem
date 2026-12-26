@@ -53,6 +53,7 @@ export function useReadingTime({
     const lastWordCountRef = useRef<number>(250);
     const isTtsActiveRef = useRef<boolean>(!!isTtsActive);
     isTtsActiveRef.current = !!isTtsActive;
+    const markActivityRef = useRef<(() => void) | null>(null);
 
     /**
      * Words on the page just turned to, sampled after the page settles. Only
@@ -64,6 +65,7 @@ export function useReadingTime({
     }, []);
 
     const recordPageTurn = useCallback((wordsOnPage?: number) => {
+        markActivityRef.current?.();
         const now = Date.now();
         const lastTurn = lastPageTurnTimeRef.current;
         const wordsRead = lastWordCountRef.current;
@@ -266,6 +268,7 @@ export function useReadingTime({
                 if (!document.hidden && focused) resumeReadingTime();
             }
         };
+        markActivityRef.current = markActivity;
         const activityEvents: (keyof DocumentEventMap)[] = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "scroll"];
         for (const eventName of activityEvents) {
             document.addEventListener(eventName, markActivity, { capture: true, passive: true });
@@ -323,6 +326,7 @@ export function useReadingTime({
 
         return () => {
             cancelled = true;
+            markActivityRef.current = null;
             if (readingIntervalRef.current) {
                 clearInterval(readingIntervalRef.current);
                 readingIntervalRef.current = null;

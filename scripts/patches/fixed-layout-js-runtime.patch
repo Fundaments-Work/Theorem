@@ -40,14 +40,20 @@
      console.warn(new Error('Missing viewport properties'))
      return { width: 1000, height: 2000 }
  }
-@@ -81,17 +81,27 @@
+@@ -81,17 +81,32 @@
              display: 'none',
              overflow: 'hidden',
          })
 -        // `allow-scripts` is needed for events because of WebKit bug
 -        // https://bugs.webkit.org/show_bug.cgi?id=218086
+-        iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
 +        
-         iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
++        // WebKit Bug 218086: parent-attached DOM event listeners on an iframe
++        // document/window do not fire without `allow-scripts`. Book documents
++        // still run zero scripts via `sanitizeBookDocument` + CSP `script-src 'none'`.
++        const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
++        const needsWebKitEventWorkaround = /AppleWebKit/i.test(ua) && !/(Chrome|Chromium|Edg|OPR|Android|jsdom)/i.test(ua)
++        iframe.setAttribute('sandbox', needsWebKitEventWorkaround ? 'allow-same-origin allow-scripts' : 'allow-same-origin')
          iframe.setAttribute('scrolling', 'no')
          iframe.setAttribute('part', 'filter')
 +        if (src && index != null && index >= 0) iframe.dataset.index = String(index)
@@ -71,7 +77,7 @@
                  const { width, height } = getViewport(doc, this.defaultViewport)
                  resolve({
                      element, iframe,
-@@ -268,17 +278,28 @@
+@@ -268,17 +283,28 @@
              this.#render(side)
              return
          }
@@ -100,7 +106,7 @@
              const left = { index: indexL, src: srcL }
              const right = { index: indexR, src: srcR }
              await this.#showSpread({ left, right, side })
-@@ -287,7 +308,7 @@
+@@ -287,7 +313,7 @@
      }
      async select(target) {
          await this.goTo(target)
@@ -109,7 +115,7 @@
      }
      async goTo(target) {
          const { book } = this
-@@ -306,13 +327,22 @@
+@@ -306,13 +332,22 @@
          if (!s) return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
      }
      getContents() {

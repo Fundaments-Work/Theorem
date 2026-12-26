@@ -34,8 +34,49 @@ const SAFE_DOWNLOAD_MIME = new Set([
     "application/octet-stream",
 ]);
 
+const MAX_BODY_BYTES = 50 * 1024 * 1024;
+
+function isSameOriginBrowserRequest(request: Request, reqUrl: URL): boolean {
+    const secFetch = (request.headers.get("sec-fetch-site") ?? "").trim().toLowerCase();
+    if (secFetch && secFetch !== "same-origin") return false;
+    const origin = (request.headers.get("origin") ?? "").trim();
+    if (origin && origin !== reqUrl.origin) return false;
+    let refererOrigin = "";
+    const referer = (request.headers.get("referer") ?? "").trim();
+    if (referer) {
+        try {
+            refererOrigin = new URL(referer).origin;
+        } catch {
+            return false;
+        }
+        if (refererOrigin !== reqUrl.origin) return false;
+    }
+    return secFetch === "same-origin" || origin === reqUrl.origin || refererOrigin === reqUrl.origin;
+}
+
+function limitResponseBody(body: ReadableStream<Uint8Array> | null, maxBytes: number): ReadableStream<Uint8Array> | null {
+    if (!body) return null;
+    let total = 0;
+    return body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+                total += chunk.byteLength;
+                if (total > maxBytes) {
+                    controller.error(new Error("Gutenberg payload exceeded size limit"));
+                    return;
+                }
+                controller.enqueue(chunk);
+            },
+        }),
+    );
+}
+
 export async function onRequestGet({ request }: { request: Request }): Promise<Response> {
-    const requestedUrl = new URL(request.url).searchParams.get("url");
+    const reqUrl = new URL(request.url);
+    if (!isSameOriginBrowserRequest(request, reqUrl)) {
+        return new Response("Forbidden origin", { status: 403 });
+    }
+    const requestedUrl = reqUrl.searchParams.get("url");
     if (!requestedUrl) return new Response("Missing Gutenberg URL", { status: 400 });
 
     let url: URL;
@@ -52,7 +93,7 @@ export async function onRequestGet({ request }: { request: Request }): Promise<R
 
         let upstream: Response;
         try {
-            upstream = await fetch(url, { redirect: "manual" });
+            upstream = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15000) });
         } catch {
             return new Response("Could not reach Project Gutenberg", { status: 502 });
         }
@@ -73,13 +114,21 @@ export async function onRequestGet({ request }: { request: Request }): Promise<R
             return new Response(`Project Gutenberg returned ${upstream.status}`, { status: upstream.status });
         }
 
+        const clRaw = upstream.headers.get("content-length");
+        const cl = clRaw ? Number.parseInt(clRaw, 10) : 0;
+        if (Number.isFinite(cl) && cl > MAX_BODY_BYTES) {
+            return new Response("Gutenberg payload exceeds size limit", { status: 413 });
+        }
+
         const rawType = (upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
         const isSafeFeedOrImage = SAFE_FEED_OR_IMAGE_MIME.has(rawType);
+        const isSafeDownload = SAFE_DOWNLOAD_MIME.has(rawType) || rawType.startsWith("audio/");
+        if (!isSafeFeedOrImage && !isSafeDownload) {
+            return new Response("Project Gutenberg returned an unsupported content type", { status: 415 });
+        }
         const safeType = isSafeFeedOrImage
             ? upstream.headers.get("content-type") ?? rawType
-            : SAFE_DOWNLOAD_MIME.has(rawType) || rawType.startsWith("audio/")
-              ? rawType
-              : "application/octet-stream";
+            : rawType;
 
         const headers = new Headers();
         headers.set("content-type", safeType);
@@ -92,7 +141,7 @@ export async function onRequestGet({ request }: { request: Request }): Promise<R
             const value = upstream.headers.get(name);
             if (value) headers.set(name, value);
         }
-        return new Response(upstream.body, { status: 200, headers });
+        return new Response(limitResponseBody(upstream.body, MAX_BODY_BYTES), { status: 200, headers });
     }
 
     return new Response("Too many Gutenberg redirects", { status: 502 });

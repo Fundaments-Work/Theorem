@@ -26,14 +26,25 @@ pub struct CoverPalette {
     pub palette: Vec<String>,
 }
 
+fn decode_bounded_image(image_bytes: &[u8]) -> Result<DynamicImage, String> {
+    let mut reader = image::ImageReader::new(Cursor::new(image_bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Failed to decode image: {e}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|e| format!("Failed to decode image: {e}"))
+}
+
 /// Downsample cover image to fit within max_width x max_height and compute dominant color.
 pub fn process_cover_image(
     image_bytes: &[u8],
     max_width: u32,
     max_height: u32,
 ) -> Result<ProcessedCover, String> {
-    let img =
-        image::load_from_memory(image_bytes).map_err(|e| format!("Failed to decode image: {e}"))?;
+    let img = decode_bounded_image(image_bytes)?;
 
     let (orig_w, orig_h) = img.dimensions();
 
@@ -107,8 +118,7 @@ pub fn extract_dominant_color_from_image(img: &DynamicImage) -> String {
 
 /// Extract dominant color and 5-color palette from raw image bytes.
 pub fn extract_palette_from_bytes(image_bytes: &[u8]) -> Result<CoverPalette, String> {
-    let img =
-        image::load_from_memory(image_bytes).map_err(|e| format!("Failed to decode image: {e}"))?;
+    let img = decode_bounded_image(image_bytes)?;
 
     let thumb = img.thumbnail_exact(32, 32);
     let rgb = thumb.to_rgb8();

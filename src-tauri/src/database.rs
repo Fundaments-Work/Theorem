@@ -247,6 +247,79 @@ where
     operation(&connection).map_err(|error| AppError::from_sqlite("SQLite operation failed", &error))
 }
 
+fn canonicalize_if_exists(path: &Path) -> Option<PathBuf> {
+    fs::canonicalize(path).ok()
+}
+
+fn path_matches_registered(canonical_target: &Path, candidate: &str) -> bool {
+    if candidate.is_empty() {
+        return false;
+    }
+    let path = Path::new(candidate);
+    if !path.is_absolute() {
+        return false;
+    }
+    canonicalize_if_exists(path).is_some_and(|c| c == canonical_target)
+}
+
+pub(crate) fn is_registered_book_path_in_conn(
+    connection: &Connection,
+    canonical_target: &Path,
+) -> bool {
+    let Ok(mut stmt) = connection.prepare("SELECT metadata_json FROM book_metadata") else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return false;
+    };
+    for json_str in rows.flatten() {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) else {
+            continue;
+        };
+        for key in ["filePath", "storagePath", "file_path"] {
+            if val
+                .get(key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| path_matches_registered(canonical_target, s))
+            {
+                return true;
+            }
+        }
+        if let Some(audio) = val.get("audioTrack") {
+            for key in ["filePath", "file_path"] {
+                if audio
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| path_matches_registered(canonical_target, s))
+                {
+                    return true;
+                }
+            }
+        }
+        if let Some(folders) = val.get("sourceFolders").and_then(|v| v.as_array()) {
+            for folder in folders {
+                if let Some(root) = folder.get("root").and_then(|v| v.as_str()) {
+                    if !root.is_empty() && Path::new(root).is_absolute() {
+                        if let Some(canon_root) = canonicalize_if_exists(Path::new(root)) {
+                            if canonical_target.starts_with(&canon_root) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn is_registered_book_path(app: &AppHandle, canonical_target: &Path) -> bool {
+    with_connection(app, |conn| {
+        Ok(is_registered_book_path_in_conn(conn, canonical_target))
+    })
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

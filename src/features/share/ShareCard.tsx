@@ -10,6 +10,7 @@ import { TheoremBookCover } from "../../ui/TheoremBookCover";
 export interface BookInfo {
     title: string;
     author: string;
+    source?: string;
 }
 
 export interface RecentlyReadBook {
@@ -33,7 +34,7 @@ export interface StatsData {
     recentlyReading?: RecentlyReadBook | RecentlyReadBook[];
 }
 
-export type CardFormat = "square" | "story";
+export type CardFormat = "portrait" | "square" | "story";
 export type CardTheme = "match" | "dark" | "tinted" | "sepia";
 
 interface ShareCardProps {
@@ -44,13 +45,127 @@ interface ShareCardProps {
     format: CardFormat;
     theme: CardTheme;
     showNote: boolean;
+    emphasisText?: string;
+    footerLeft?: string;
+    footerRight?: string;
+    onWordSelect?: (start: number, end: number) => void;
 }
 
 const CARD_WIDTH_PX = 1080;
-const CARD_HEIGHTS = { square: 1080, story: 1920 };
+const CARD_HEIGHTS: Record<CardFormat, number> = { portrait: 1350, square: 1080, story: 1920 };
+const ANNOTATION_LAYOUT: Record<CardFormat, {
+    padding: string;
+    availableLines: number;
+    maxQuoteSize: number;
+    headerBottom: number;
+    noteTop: number;
+    notePadTop: number;
+    footerTop: number;
+}> = {
+    portrait: {
+        padding: "96px 88px",
+        availableLines: 14,
+        maxQuoteSize: 54,
+        headerBottom: 36,
+        noteTop: 48,
+        notePadTop: 34,
+        footerTop: 36,
+    },
+    square: {
+        padding: "84px 88px",
+        availableLines: 11,
+        maxQuoteSize: 52,
+        headerBottom: 28,
+        noteTop: 42,
+        notePadTop: 30,
+        footerTop: 28,
+    },
+    story: {
+        padding: "112px 88px",
+        availableLines: 21,
+        maxQuoteSize: 58,
+        headerBottom: 44,
+        noteTop: 52,
+        notePadTop: 36,
+        footerTop: 44,
+    },
+};
+const SANS_FONT = "DM Sans, system-ui, -apple-system, sans-serif";
+const SERIF_FONT = "EB Garamond, Georgia, serif";
+
+/** Find the character span `[start, end)` of `emphasisText` inside `text` (exact first, then case-insensitive). */
+export function findEmphasisRange(text: string, emphasisText?: string): [number, number] | null {
+    const query = emphasisText?.trim();
+    if (!query || !text) return null;
+
+    const exactIdx = text.indexOf(query);
+    if (exactIdx !== -1) {
+        return [exactIdx, exactIdx + query.length];
+    }
+
+    const foldedIdx = text.toLowerCase().indexOf(query.toLowerCase());
+    if (foldedIdx !== -1) {
+        return [foldedIdx, foldedIdx + query.length];
+    }
+
+    return null;
+}
+
+function buildAttributionLine(book?: BookInfo): string | null {
+    const author = book?.author?.trim();
+    const source = book?.source?.trim();
+    if (author && source && author.toLowerCase() !== source.toLowerCase()) {
+        return `${author} · ${source}`;
+    }
+    return author || source || null;
+}
+
+interface QuoteSegment {
+    text: string;
+    emphasized: boolean;
+    baseOffset: number;
+}
+
+function renderInteractiveWords(
+    segment: QuoteSegment,
+    onWordSelect: (start: number, end: number) => void,
+) {
+    const parts = segment.text.split(/(\s+)/);
+    let offset = segment.baseOffset;
+
+    return parts.map((part, idx) => {
+        const start = offset;
+        offset += part.length;
+        if (!part || /^\s+$/.test(part)) {
+            return part;
+        }
+        const end = offset;
+        return (
+            <span
+                key={`${start}-${idx}`}
+                onClick={() => onWordSelect(start, end)}
+                style={{ cursor: "pointer" }}
+            >
+                {part}
+            </span>
+        );
+    });
+}
 
 
-export function ShareCard({ kind, annotation, book, statsData, format, theme, showNote }: ShareCardProps) {
+export function ShareCard({
+    kind,
+    annotation,
+    book,
+    statsData,
+    format,
+    theme,
+    showNote,
+    emphasisText,
+    footerLeft,
+    footerRight,
+    onWordSelect,
+}: ShareCardProps) {
     const appTheme = useSettingsStore((s) => s.settings.theme);
     const appAccent = useSettingsStore((s) => s.settings.accentColor);
     const height = CARD_HEIGHTS[format];
@@ -63,23 +178,51 @@ export function ShareCard({ kind, annotation, book, statsData, format, theme, sh
     const text = annotation?.selectedText || "";
     const charCount = text.length;
 
+    const layout = ANNOTATION_LAYOUT[format];
+
     const quoteFontSize = useMemo(() => {
         if (!text) return 52;
-        const isStory = format === "story";
-        const maxWidth = 1080 - 160;
-        const avgCharWidth = 0.55;
+        const maxWidth = 1080 - 176;
+        const avgCharWidth = 0.52;
         const charsPerLine = Math.floor(maxWidth / (avgCharWidth * 48));
-        const noteLines = (showNote && annotation?.noteContent) ? 4 : 0;
-        const availableLines = isStory ? 20 - noteLines : 10 - noteLines;
-        const maxChars = charsPerLine * availableLines;
-        const minSize = 32;
-        const maxSize = isStory ? 60 : 54;
+        const noteLen = showNote && annotation?.noteContent ? annotation.noteContent.length : 0;
+        const noteLines = noteLen > 0 ? Math.min(7, Math.max(3, Math.ceil(noteLen / 55) + 2)) : 0;
+        const availableLines = layout.availableLines - noteLines;
+        const maxChars = charsPerLine * Math.max(4, availableLines);
+        const minSize = 26;
+        const maxSize = layout.maxQuoteSize;
 
         if (charCount <= 0) return maxSize;
         const ratio = Math.min(1, maxChars / Math.max(1, charCount));
-        const size = minSize + (maxSize - minSize) * Math.pow(ratio, 0.7);
+        const size = minSize + (maxSize - minSize) * Math.pow(ratio, 0.72);
         return Math.round(Math.max(minSize, Math.min(maxSize, size)));
-    }, [text, format, showNote, annotation?.noteContent]);
+    }, [text, layout, charCount, showNote, annotation?.noteContent]);
+
+    const emphasisRange = useMemo(
+        () => findEmphasisRange(text, emphasisText),
+        [text, emphasisText],
+    );
+
+    const quoteSegments = useMemo<QuoteSegment[]>(() => {
+        if (!text) return [];
+        if (!emphasisRange) {
+            return [{ text, emphasized: false, baseOffset: 0 }];
+        }
+        const [start, end] = emphasisRange;
+        const segments: QuoteSegment[] = [];
+        if (start > 0) {
+            segments.push({ text: text.slice(0, start), emphasized: false, baseOffset: 0 });
+        }
+        segments.push({ text: text.slice(start, end), emphasized: true, baseOffset: start });
+        if (end < text.length) {
+            segments.push({ text: text.slice(end), emphasized: false, baseOffset: end });
+        }
+        return segments;
+    }, [text, emphasisRange]);
+
+    const attributionLine = useMemo(() => buildAttributionLine(book), [book]);
+    const trimmedFooterLeft = footerLeft?.trim();
+    const trimmedFooterRight = footerRight?.trim();
 
     const formattedDate = annotation?.createdAt
         ? new Date(annotation.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
@@ -123,73 +266,150 @@ export function ShareCard({ kind, annotation, book, statsData, format, theme, sh
             display: "flex",
             flexDirection: "column",
             height: "100%",
-            fontFamily: "EB Garamond, Georgia, serif",
-            padding: isStory ? "120px 88px" : "88px 88px",
+            fontFamily: SERIF_FONT,
+            padding: layout.padding,
             boxSizing: "border-box",
         }}>
-            <div style={{ color: colors.accent, fontSize: 56, lineHeight: 1, marginBottom: 32, userSelect: "none" }}>
-                &#10033;
+            {/* Top-left editorial attribution */}
+            <div style={{ fontFamily: SANS_FONT, marginBottom: layout.headerBottom }}>
+                <div style={{
+                    fontSize: isStory ? 32 : 27,
+                    fontWeight: 500,
+                    color: colors.fg,
+                    opacity: 0.86,
+                    lineHeight: 1.3,
+                }}>
+                    {book?.title || "Untitled"}
+                </div>
+                {attributionLine && (
+                    <div style={{
+                        fontSize: isStory ? 24 : 21,
+                        fontWeight: 400,
+                        color: colors.subtext,
+                        marginTop: 6,
+                        lineHeight: 1.35,
+                    }}>
+                        {attributionLine}
+                    </div>
+                )}
             </div>
-            <div style={{ flex: 1, display: "flex", flexDirection:"column", justifyContent: "center" }}>
+
+            {/* Centered editorial quote + optional NOTE */}
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
                 {annotation.selectedText && (
                     <div style={{
                         fontSize: quoteFontSize,
-                        lineHeight: 1.5,
+                        lineHeight: 1.48,
                         color: colors.fg,
-                        textAlign: "justify",
-                        textJustify: "inter-word",
-                        hyphens: "auto",
+                        textAlign: "left",
                     }}>
-                        {annotation.selectedText}
+                        {quoteSegments.map((segment, index) => {
+                            const content = onWordSelect
+                                ? renderInteractiveWords(segment, onWordSelect)
+                                : segment.text;
+                            if (!segment.emphasized) {
+                                return <span key={`seg-${index}`}>{content}</span>;
+                            }
+                            return (
+                                <span
+                                    key={`seg-${index}`}
+                                    data-emphasis="true"
+                                    style={{
+                                        textDecorationLine: "underline",
+                                        textDecorationStyle: "solid",
+                                        textDecorationColor: colors.accent,
+                                        textDecorationThickness: "3px",
+                                        textUnderlineOffset: "8px",
+                                        textDecorationSkipInk: "none",
+                                    }}
+                                >
+                                    {content}
+                                </span>
+                            );
+                        })}
                     </div>
                 )}
                 {showNote && annotation.noteContent && (
                     <div style={{
-                        marginTop: annotation.selectedText ? 44 : 0,
-                        paddingTop: annotation.selectedText ? 32 : 0,
+                        marginTop: annotation.selectedText ? layout.noteTop : 0,
+                        paddingTop: annotation.selectedText ? layout.notePadTop : 0,
                         borderTop: `1px solid ${colors.border}`,
-                        fontSize: 26,
-                        lineHeight: 1.6,
-                        color: colors.fg,
-                        opacity: 0.8,
-                        fontFamily: "system-ui, -apple-system, sans-serif",
+                        fontFamily: SANS_FONT,
                     }}>
-                        {annotation.noteContent}
+                        <div style={{
+                            fontSize: isStory ? 18 : 16,
+                            fontWeight: 600,
+                            letterSpacing: "0.1em",
+                            textTransform: "uppercase",
+                            color: colors.accent,
+                            marginBottom: isStory ? 14 : 10,
+                        }}>
+                            NOTE
+                        </div>
+                        <div style={{
+                            fontSize: isStory ? 28 : 24,
+                            lineHeight: 1.55,
+                            color: colors.fg,
+                            opacity: 0.85,
+                        }}>
+                            {annotation.noteContent}
+                        </div>
                     </div>
                 )}
             </div>
+
+            {/* Clean open bottom footer */}
             <div style={{
-                marginTop: 48,
-                paddingTop: 28,
-                borderTop: `1px solid ${colors.border}`,
+                marginTop: layout.footerTop,
                 display: "flex",
-                alignItems: "flex-end",
+                alignItems: "center",
                 justifyContent: "space-between",
-                fontFamily: "system-ui, -apple-system, sans-serif",
+                gap: 24,
+                fontFamily: SANS_FONT,
             }}>
-                <div>
-                    <div style={{ fontSize: 26, fontWeight: 600, color: colors.fg, lineHeight: 1.3 }}>
-                        {book?.title || "Untitled"}
-                    </div>
-                    {book?.author && (
-                        <div style={{ fontSize: 20, color: colors.subtext, marginTop: 6, lineHeight: 1.3 }}>
-                            {book.author}
-                        </div>
-                    )}
-                    {formattedDate && (
-                        <div style={{ fontSize: 18, color: colors.subtext, marginTop: 6, lineHeight: 1.3 }}>
-                            {formattedDate}
-                        </div>
-                    )}
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                    <div style={{ color: colors.accent, display: "flex", alignItems: "center" }}>
-                        <TheoremLogo size={isStory ? 36 : 30} />
-                    </div>
-                    <span style={{ fontSize: isStory ? 24 : 20, fontWeight: 700, color: colors.fg, letterSpacing: "-0.01em" }}>
-                        Theorem Reader
+                {trimmedFooterLeft ? (
+                    <span style={{
+                        fontSize: isStory ? 24 : 21,
+                        fontWeight: 400,
+                        color: colors.subtext,
+                        lineHeight: 1.3,
+                    }}>
+                        {trimmedFooterLeft}
                     </span>
-                </div>
+                ) : (
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        <div style={{ color: colors.accent, display: "flex", alignItems: "center" }}>
+                            <TheoremLogo size={isStory ? 28 : 24} />
+                        </div>
+                        <span style={{
+                            fontSize: isStory ? 22 : 19,
+                            fontWeight: 500,
+                            color: colors.subtext,
+                            letterSpacing: "-0.01em",
+                        }}>
+                            Theorem Reader
+                        </span>
+                    </div>
+                )}
+                {trimmedFooterRight ? (
+                    <span style={{
+                        fontSize: isStory ? 24 : 21,
+                        fontWeight: 400,
+                        color: colors.subtext,
+                        lineHeight: 1.3,
+                    }}>
+                        {trimmedFooterRight}
+                    </span>
+                ) : (!trimmedFooterLeft && formattedDate) ? (
+                    <span style={{
+                        fontSize: isStory ? 22 : 19,
+                        fontWeight: 400,
+                        color: colors.subtext,
+                        lineHeight: 1.3,
+                    }}>
+                        {formattedDate}
+                    </span>
+                ) : null}
             </div>
         </div>
     ) : statsData ? (

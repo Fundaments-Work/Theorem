@@ -39,8 +39,8 @@ fn read_zip_by_name_inner<R: std::io::Read + std::io::Seek>(
     let file = archive.by_index(target_index).ok()?;
     const MAX_METADATA_SIZE: usize = 32 * 1024 * 1024;
     let size = usize::try_from(file.size())
-        .unwrap_or(MAX_METADATA_SIZE)
-        .min(MAX_METADATA_SIZE);
+        .unwrap_or(1024 * 1024)
+        .min(1024 * 1024);
     let mut buf = Vec::with_capacity(size);
     file.take((MAX_METADATA_SIZE as u64).saturating_add(1))
         .read_to_end(&mut buf)
@@ -823,23 +823,41 @@ pub async fn prefetch_zip_metadata(
 /// Resolve a book path as given by JS: absolute, relative to the app data
 /// directory, or a bare file name under `<app data>/books/`.
 pub(crate) fn resolve_book_path(app: &tauri::AppHandle, path: &str) -> Option<std::path::PathBuf> {
+    use std::path::Component;
     use tauri::Manager;
-    let mut file_path = std::path::PathBuf::from(path);
-    if !file_path.exists() {
-        if let Ok(app_dir) = app.path().app_data_dir() {
-            let candidate = app_dir.join(path);
-            if candidate.exists() {
-                file_path = candidate;
-            } else {
-                let clean_name = Path::new(path).file_name().unwrap_or_default();
-                let candidate_books = app_dir.join("books").join(clean_name);
-                if candidate_books.exists() {
-                    file_path = candidate_books;
-                }
+
+    let raw = Path::new(path);
+    if !path.is_empty() && raw.is_absolute() {
+        if let Ok(authorized) = crate::reader_files::authorize_reader_file(app, raw) {
+            return Some(authorized);
+        }
+    }
+
+    let is_safe_relative = !raw.is_absolute()
+        && !raw.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        });
+
+    if let Ok(app_dir) = app.path().app_data_dir() {
+        if is_safe_relative {
+            let candidate = app_dir.join(raw);
+            if let Ok(authorized) = crate::reader_files::authorize_reader_file(app, &candidate) {
+                return Some(authorized);
+            }
+        }
+        if let Some(clean_name) = raw.file_name() {
+            let candidate_books = app_dir.join("books").join(clean_name);
+            if let Ok(authorized) =
+                crate::reader_files::authorize_reader_file(app, &candidate_books)
+            {
+                return Some(authorized);
             }
         }
     }
-    file_path.exists().then_some(file_path)
+    None
 }
 
 fn prefetch_sync(app: &tauri::AppHandle, path: &str) -> Result<ZipPrefetch, String> {

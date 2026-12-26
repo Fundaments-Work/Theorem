@@ -5,6 +5,7 @@ export interface ResolvedAnnotationSource {
     id: string;
     title: string;
     author: string;
+    source?: string;
     coverPath?: string;
     isArticle: boolean;
     rawArticle?: RssArticle;
@@ -33,6 +34,7 @@ export function resolveAnnotationSource(
                 id: sourceId,
                 title: article.title || fallbackTitle || "Untitled Article",
                 author: article.author || feed?.title || "RSS Feed",
+                source: feed?.title,
                 coverPath: article.imageUrl || feed?.iconUrl,
                 isArticle: true,
                 rawArticle: article,
@@ -65,6 +67,7 @@ export function resolveAnnotationSource(
             id: sourceId,
             title: article.title || fallbackTitle || "Untitled Article",
             author: article.author || feed?.title || "RSS Feed",
+            source: feed?.title,
             coverPath: article.imageUrl || feed?.iconUrl,
             isArticle: true,
             rawArticle: article,

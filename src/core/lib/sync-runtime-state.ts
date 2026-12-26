@@ -91,11 +91,14 @@ export async function notifySync(title: string, body?: string, icon?: string) {
     await notifyIfGranted(title, body ?? "", icon);
 }
 
-export function setStatus(status: DeviceSyncStatus, msg?: string) {
+export const CLOUD_PEER_ID = "__theorem_cloud__";
+
+export function setStatus(status: DeviceSyncStatus, msg?: string, activePeerId?: string) {
     useUIStore.getState().setDeviceSyncStatus(
         status,
         msg,
         status === "synced" ? new Date().toISOString() : undefined,
+        status === "idle" ? undefined : activePeerId,
     );
 }
 

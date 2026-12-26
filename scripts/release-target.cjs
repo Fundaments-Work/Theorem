@@ -99,9 +99,26 @@ function buildUpdaterManifest({ version, notes = '', pubDate, downloadBaseUrl, s
     };
 }
 
+function buildSha256Sums(checksumsByAsset) {
+    const entries = Object.entries(checksumsByAsset)
+        .filter(([name]) => name && name !== 'SHA256SUMS' && name !== 'latest.json' && !name.endsWith('.sig'))
+        .sort(([a], [b]) => a.localeCompare(b));
+    if (entries.length === 0) {
+        throw new Error('Cannot build SHA256SUMS with zero release assets');
+    }
+    return entries.map(([name, hex]) => {
+        const digest = String(hex).trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(digest)) {
+            throw new Error(`Invalid SHA-256 digest for ${name}`);
+        }
+        return `${digest}  ${name}`;
+    }).join('\n') + '\n';
+}
+
 module.exports = {
     assertNewRelease,
     assertAndroidReleaseFiles,
     assertReleaseAssets,
     buildUpdaterManifest,
+    buildSha256Sums,
 };

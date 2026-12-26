@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { onRequestGet } from "../functions/api/gutenberg";
 import { browserCatalogUrl } from "../src/core/lib/catalog-fetch-url";
 
-const requestFor = (url: string) => new Request(`https://read.fundaments.work/api/gutenberg?url=${encodeURIComponent(url)}`);
+const requestFor = (url: string, headers: HeadersInit = { "sec-fetch-site": "same-origin" }) =>
+    new Request(`https://read.fundaments.work/api/gutenberg?url=${encodeURIComponent(url)}`, { headers });
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -75,5 +76,10 @@ describe("Gutenberg browser proxy", () => {
 
         expect((await onRequestGet({ request: requestFor("https://www.gutenberg.org/ebooks/1342") })).status).toBe(400);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        const missingOrigin = await onRequestGet({
+            request: requestFor("https://www.gutenberg.org/ebooks.opds/", {}),
+        });
+        expect(missingOrigin.status).toBe(403);
     });
 });

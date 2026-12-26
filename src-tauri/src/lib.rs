@@ -113,8 +113,7 @@ pub(crate) use library_folder::scan_library_folder_desktop;
 pub(crate) use lifecycle::request_graceful_quit;
 pub(crate) use lifecycle::trim_memory;
 pub(crate) use pdf::{
-    get_pdf_metadata, prefetch_pdf_structure, read_pdf_file, read_pdf_file_size, read_pdf_range,
-    PdfMetadata, PdfStructure,
+    get_pdf_metadata, read_pdf_file, read_pdf_file_size, read_pdf_range, PdfMetadata, PdfStructure,
 };
 pub(crate) use reader_files::{prepare_cbr_as_cbz, read_cbr_as_cbz, read_file};
 pub(crate) use tts_platform::tts_get_voices;

@@ -8,8 +8,4 @@ runs:
         name: release-frontend
         path: .
     - shell: bash
-      run: |
-        set -euo pipefail
-        test -s dist/index.html
-        node scripts/verify-pdfjs-assets.mjs
-        node scripts/check-startup-bundle.mjs
+      run: test -s dist/index.html

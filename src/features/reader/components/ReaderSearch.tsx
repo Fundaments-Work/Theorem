@@ -426,10 +426,10 @@ export function ReaderSearch({
                                     )}
                                     style={{ transform: `translateY(${virtualRow.start}px)` }}
                                 >
-                                    <p className="text-[var(--font-size-caption)] text-[color:var(--color-text-secondary)] line-clamp-3 leading-relaxed">
+                                    <p className="text-[length:var(--font-size-caption)] text-[color:var(--color-text-secondary)] line-clamp-3 leading-relaxed">
                                         {renderHighlightedExcerpt(result.excerpt, query, matchCase, wholeWord)}
                                     </p>
-                                    <div className="flex items-center gap-1.5 text-[var(--font-size-3xs)] text-[color:var(--color-accent)] [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 transition-opacity">
+                                    <div className="flex items-center gap-1.5 text-[length:var(--font-size-3xs)] text-[color:var(--color-accent)] [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 transition-opacity">
                                         <span>Jump to match</span>
                                         <ChevronRight className="w-3 h-3" />
                                     </div>
@@ -441,7 +441,7 @@ export function ReaderSearch({
 
                 {results.length > 0 && (
                     <div className="reader-panel-footer p-3 bg-[var(--color-background)] flex items-center justify-between">
-                        <p className="text-[var(--font-size-3xs)] text-[color:var(--color-text-muted)]">
+                        <p className="text-[length:var(--font-size-3xs)] text-[color:var(--color-text-muted)]">
                             {activeMatchIndex >= 0 ? `Match ${activeMatchIndex + 1} of ${results.length}` : `${results.length} ${results.length === 1 ? 'Result' : 'Results'} found`}
                         </p>
                         <div className="flex items-center gap-1 sm:hidden">

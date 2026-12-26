@@ -26,7 +26,6 @@ env:
 jobs:
   create-release:
     name: Create Release
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -37,7 +36,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: recursive
           fetch-tags: true
           fetch-depth: 0
           ref: ${{ github.ref }}
@@ -137,7 +135,6 @@ jobs:
 
   build-linux:
     name: Build Linux
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: [create-release, frontend]
@@ -147,27 +144,20 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.create-release.outputs.release_sha }}
-          submodules: recursive
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          package-manager-cache: false
+      - uses: ./.github/actions/setup-node-pnpm
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install dependencies (Ubuntu)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libunwind-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav autoconf automake libtool
+      - uses: ./.github/actions/install-linux-deps
 
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: release-linux
+          cache-on-failure: true
 
       - uses: ./.github/actions/restore-release-frontend
 
@@ -193,43 +183,49 @@ jobs:
           EXPECTED_ASSETS: "deb/*.deb appimage/*.AppImage appimage/*.AppImage.sig"
         run: bash scripts/check-release-assets.sh "$EXPECTED_ASSETS"
 
-  build-macos-intel:
-    name: Build macOS (Intel)
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+  build-macos:
+    name: Build macOS (${{ matrix.label }})
     runs-on: macos-latest
     timeout-minutes: 120
     needs: [create-release, frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-apple-darwin
+            label: Intel
+            arch_flags: "-arch x86_64"
+          - target: aarch64-apple-darwin
+            label: Apple Silicon
+            arch_flags: ""
     env:
       RELEASE_TAG: ${{ needs.create-release.outputs.release_tag }}
-      CFLAGS: "-arch x86_64"
-      CXXFLAGS: "-arch x86_64"
-      LDFLAGS: "-arch x86_64"
+      CFLAGS: ${{ matrix.arch_flags }}
+      CXXFLAGS: ${{ matrix.arch_flags }}
+      LDFLAGS: ${{ matrix.arch_flags }}
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.create-release.outputs.release_sha }}
-          submodules: recursive
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          package-manager-cache: false
+      - uses: ./.github/actions/setup-node-pnpm
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-apple-darwin
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: release-macos-${{ matrix.target }}
+          cache-on-failure: true
 
       - name: Install macOS build dependencies
         run: brew install autoconf automake libtool
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
 
       - uses: ./.github/actions/restore-release-frontend
 
@@ -248,19 +244,18 @@ jobs:
             echo "mode=adhoc" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Tauri app (signed)
-        if: steps.macos-signing.outputs.mode == 'signed'
+      - name: Build Tauri app
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ steps.macos-signing.outputs.mode == 'signed' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ steps.macos-signing.outputs.mode == 'signed' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ steps.macos-signing.outputs.mode == 'signed' && secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          APPLE_ID: ${{ steps.macos-signing.outputs.mode == 'signed' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ steps.macos-signing.outputs.mode == 'signed' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ steps.macos-signing.outputs.mode == 'signed' && secrets.APPLE_TEAM_ID || '' }}
         with:
           tagName: ${{ env.RELEASE_TAG }}
           releaseId: ${{ needs.create-release.outputs.release_id }}
@@ -269,124 +264,7 @@ jobs:
           prerelease: ${{ needs.create-release.outputs.prerelease }}
           uploadUpdaterJson: false
           retryAttempts: 2
-          args: --target x86_64-apple-darwin --config src-tauri/tauri.ci.conf.json
-
-      - name: Build Tauri app (ad-hoc signing)
-        if: steps.macos-signing.outputs.mode == 'adhoc'
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: "-"
-        with:
-          tagName: ${{ env.RELEASE_TAG }}
-          releaseId: ${{ needs.create-release.outputs.release_id }}
-          releaseName: "Theorem ${{ env.RELEASE_TAG }}"
-          releaseDraft: true
-          prerelease: ${{ needs.create-release.outputs.prerelease }}
-          uploadUpdaterJson: false
-          retryAttempts: 2
-          args: --target x86_64-apple-darwin --config src-tauri/tauri.ci.conf.json
-
-      - name: Verify installers and updater signatures
-        shell: bash
-        env:
-          EXPECTED_ASSETS: "dmg/*.dmg macos/*.app.tar.gz macos/*.app.tar.gz.sig"
-        run: bash scripts/check-release-assets.sh "$EXPECTED_ASSETS"
-
-  build-macos-arm:
-    name: Build macOS (Apple Silicon)
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-latest
-    timeout-minutes: 120
-    needs: [create-release, frontend]
-    env:
-      RELEASE_TAG: ${{ needs.create-release.outputs.release_tag }}
-      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.create-release.outputs.release_sha }}
-          submodules: recursive
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          package-manager-cache: false
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-
-      - name: Install macOS build dependencies
-        run: brew install autoconf automake libtool
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - uses: ./.github/actions/restore-release-frontend
-
-      - name: Resolve macOS signing mode
-        id: macos-signing
-        shell: bash
-        run: |
-          if [[ "${{ vars.ENABLE_MACOS_SIGNING }}" == "true" \
-            && -n "${{ secrets.APPLE_CERTIFICATE }}" \
-            && -n "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}" \
-            && -n "${{ secrets.APPLE_ID }}" \
-            && -n "${{ secrets.APPLE_PASSWORD }}" \
-            && -n "${{ secrets.APPLE_TEAM_ID }}" ]]; then
-            echo "mode=signed" >> "$GITHUB_OUTPUT"
-          else
-            echo "mode=adhoc" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build Tauri app (signed)
-        if: steps.macos-signing.outputs.mode == 'signed'
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        with:
-          tagName: ${{ env.RELEASE_TAG }}
-          releaseId: ${{ needs.create-release.outputs.release_id }}
-          releaseName: "Theorem ${{ env.RELEASE_TAG }}"
-          releaseDraft: true
-          prerelease: ${{ needs.create-release.outputs.prerelease }}
-          uploadUpdaterJson: false
-          retryAttempts: 2
-          args: --target aarch64-apple-darwin --config src-tauri/tauri.ci.conf.json
-
-      - name: Build Tauri app (ad-hoc signing)
-        if: steps.macos-signing.outputs.mode == 'adhoc'
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: "-"
-        with:
-          tagName: ${{ env.RELEASE_TAG }}
-          releaseId: ${{ needs.create-release.outputs.release_id }}
-          releaseName: "Theorem ${{ env.RELEASE_TAG }}"
-          releaseDraft: true
-          prerelease: ${{ needs.create-release.outputs.prerelease }}
-          uploadUpdaterJson: false
-          retryAttempts: 2
-          args: --target aarch64-apple-darwin --config src-tauri/tauri.ci.conf.json
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.ci.conf.json
 
       - name: Verify installers and updater signatures
         shell: bash
@@ -396,7 +274,6 @@ jobs:
 
   build-windows:
     name: Build Windows
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     timeout-minutes: 120
     needs: [create-release, frontend]
@@ -406,22 +283,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.create-release.outputs.release_sha }}
-          submodules: recursive
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          package-manager-cache: false
+      - uses: ./.github/actions/setup-node-pnpm
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: release-windows
+          cache-on-failure: true
 
       - uses: ./.github/actions/restore-release-frontend
 
@@ -449,8 +322,7 @@ jobs:
 
   build-android:
     name: Build Android
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: [create-release, frontend]
     env:
@@ -459,21 +331,20 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.create-release.outputs.release_sha }}
-          submodules: recursive
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          package-manager-cache: false
+      - uses: ./.github/actions/setup-node-pnpm
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android, armv7-linux-androideabi, i686-linux-android, x86_64-linux-android
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: release-android
+          cache-on-failure: true
 
       - name: Setup Java
         uses: actions/setup-java@v6
@@ -486,11 +357,18 @@ jobs:
         with:
           packages: 'platform-tools'
 
+      - name: Cache Android NDK
+        id: cache-ndk
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.ANDROID_SDK_ROOT }}/ndk/29.0.13846066
+          key: ${{ runner.os }}-android-ndk-29.0.13846066
+
       - name: Install NDK
+        if: steps.cache-ndk.outputs.cache-hit != 'true'
         run: sdkmanager "ndk;29.0.13846066"
 
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: gradle/actions/setup-gradle@v6
 
       - uses: ./.github/actions/restore-release-frontend
 
@@ -556,102 +434,24 @@ jobs:
 
           grep -n 'FileInputStream\|signingConfigs\|signingConfig = signingConfigs.getByName("release")' "$FILE"
 
-      - name: Debug Android signing inputs (safe)
-        shell: bash
-        run: |
-          echo "secret.ANDROID_KEY_BASE64 set: ${{ secrets.ANDROID_KEY_BASE64 != '' }}"
-          echo "secret.ANDROID_KEYSTORE_BASE64 set: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}"
-          echo "secret.ANDROID_KEY_ALIAS set: ${{ secrets.ANDROID_KEY_ALIAS != '' }}"
-          echo "secret.ANDROID_KEY_PASSWORD set: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}"
-          echo "secret.ANDROID_KEYSTORE_PASSWORD set: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}"
-          echo "var.ANDROID_KEY_BASE64 set: ${{ vars.ANDROID_KEY_BASE64 != '' }}"
-          echo "var.ANDROID_KEYSTORE_BASE64 set: ${{ vars.ANDROID_KEYSTORE_BASE64 != '' }}"
-          echo "var.ANDROID_KEY_ALIAS set: ${{ vars.ANDROID_KEY_ALIAS != '' }}"
-          echo "var.ANDROID_KEY_PASSWORD set: ${{ vars.ANDROID_KEY_PASSWORD != '' }}"
-          echo "var.ANDROID_KEYSTORE_PASSWORD set: ${{ vars.ANDROID_KEYSTORE_PASSWORD != '' }}"
-
-      - name: Validate Android signing secrets
+      - name: Validate and setup Android signing
         shell: bash
         env:
           ANDROID_KEY_BASE64_VAR: ${{ vars.ANDROID_KEY_BASE64 }}
           ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
           ANDROID_KEYSTORE_BASE64_VAR: ${{ vars.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD_VAR: ${{ vars.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS_VAR: ${{ vars.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD_VAR: ${{ vars.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          KEY_B64="$ANDROID_KEY_BASE64"
-          if [[ -z "$KEY_B64" ]]; then
-            KEY_B64="$ANDROID_KEYSTORE_BASE64"
-          fi
-          if [[ -z "$KEY_B64" ]]; then
-            KEY_B64="$ANDROID_KEY_BASE64_VAR"
-          fi
-          if [[ -z "$KEY_B64" ]]; then
-            KEY_B64="$ANDROID_KEYSTORE_BASE64_VAR"
-          fi
-          KEY_ALIAS="$ANDROID_KEY_ALIAS"
-          if [[ -z "$KEY_ALIAS" ]]; then
-            KEY_ALIAS="$ANDROID_KEY_ALIAS_VAR"
-          fi
-          KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
-          if [[ -z "$KEY_PASSWORD" ]]; then
-            KEY_PASSWORD="$ANDROID_KEY_PASSWORD_VAR"
-          fi
-          STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
-          if [[ -z "$STORE_PASSWORD" ]]; then
-            STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD_VAR"
-          fi
-          if [[ -z "$STORE_PASSWORD" ]]; then
-            STORE_PASSWORD="$KEY_PASSWORD"
-          fi
+          KEY_B64="${ANDROID_KEY_BASE64:-${ANDROID_KEYSTORE_BASE64:-${ANDROID_KEY_BASE64_VAR:-${ANDROID_KEYSTORE_BASE64_VAR:-}}}}"
+          KEY_ALIAS="${ANDROID_KEY_ALIAS:-${ANDROID_KEY_ALIAS_VAR:-}}"
+          KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-${ANDROID_KEY_PASSWORD_VAR:-}}"
           if [[ -z "$KEY_B64" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
-            echo "::error::Missing Android signing settings. Required: ANDROID_KEY_BASE64 (or ANDROID_KEYSTORE_BASE64), ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. Optional: ANDROID_KEYSTORE_PASSWORD (defaults to ANDROID_KEY_PASSWORD)."
+            echo "::error::Missing Android signing settings. Required: ANDROID_KEY_BASE64 (or ANDROID_KEYSTORE_BASE64), ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
             exit 1
-          fi
-
-      - name: Setup Android signing
-        shell: bash
-        env:
-          ANDROID_KEY_BASE64_VAR: ${{ vars.ANDROID_KEY_BASE64 }}
-          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
-          ANDROID_KEYSTORE_BASE64_VAR: ${{ vars.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD_VAR: ${{ vars.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS_VAR: ${{ vars.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD_VAR: ${{ vars.ANDROID_KEY_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          KEY_B64="$ANDROID_KEY_BASE64"
-          if [[ -z "$KEY_B64" ]]; then
-            KEY_B64="$ANDROID_KEYSTORE_BASE64"
-          fi
-          if [[ -z "$KEY_B64" ]]; then
-            KEY_B64="$ANDROID_KEY_BASE64_VAR"
-          fi
-          if [[ -z "$KEY_B64" ]]; then
-            KEY_B64="$ANDROID_KEYSTORE_BASE64_VAR"
-          fi
-          KEY_ALIAS="$ANDROID_KEY_ALIAS"
-          if [[ -z "$KEY_ALIAS" ]]; then
-            KEY_ALIAS="$ANDROID_KEY_ALIAS_VAR"
-          fi
-          KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
-          if [[ -z "$KEY_PASSWORD" ]]; then
-            KEY_PASSWORD="$ANDROID_KEY_PASSWORD_VAR"
-          fi
-          STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
-          if [[ -z "$STORE_PASSWORD" ]]; then
-            STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD_VAR"
-          fi
-          if [[ -z "$STORE_PASSWORD" ]]; then
-            STORE_PASSWORD="$KEY_PASSWORD"
           fi
           printf '%s' "$KEY_B64" | base64 --decode > "$RUNNER_TEMP/theorem-release.jks"
           cat > src-tauri/gen/android/keystore.properties <<EOF
@@ -672,19 +472,7 @@ jobs:
           ls -lah android-release
           node -e "const fs = require('node:fs'); require('./scripts/release-target.cjs').assertAndroidReleaseFiles(fs.readdirSync('android-release'));"
 
-      - name: Upload Android artifacts (attempt 1)
-        id: upload-android-attempt-1
-        continue-on-error: true
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          draft: true
-          files: |
-            android-release/*.apk
-            android-release/*.aab
-
-      - name: Upload Android artifacts (retry)
-        if: steps.upload-android-attempt-1.outcome == 'failure'
+      - name: Upload Android artifacts
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
@@ -697,12 +485,11 @@ jobs:
     name: Publish Release
     timeout-minutes: 10
     runs-on: ubuntu-latest
-    needs: [create-release, build-linux, build-macos-intel, build-macos-arm, build-windows, build-android]
+    needs: [create-release, build-linux, build-macos, build-windows, build-android]
     if: >-
       always() &&
       needs.build-linux.result == 'success' &&
-      needs.build-macos-intel.result == 'success' &&
-      needs.build-macos-arm.result == 'success' &&
+      needs.build-macos.result == 'success' &&
       needs.build-windows.result == 'success' &&
       needs.build-android.result == 'success'
     env:
@@ -717,7 +504,8 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
-            const { assertReleaseAssets, buildUpdaterManifest } = require('./scripts/release-target.cjs');
+            const crypto = require('node:crypto');
+            const { assertReleaseAssets, buildUpdaterManifest, buildSha256Sums } = require('./scripts/release-target.cjs');
             const release_id = Number(${{ toJSON(needs.create-release.outputs.release_id) }});
             const tag = ${{ toJSON(needs.create-release.outputs.release_tag) }};
             const { data: release } = await github.rest.repos.getRelease({ ...context.repo, release_id });
@@ -746,6 +534,22 @@ jobs:
                   : Buffer.from(resp.data).toString('utf8');
               signaturesByAsset[asset.name] = content;
             }
+            const checksumsByAsset = {};
+            for (const asset of assets) {
+              if (asset.name === 'SHA256SUMS' || asset.name === 'latest.json' || asset.name.endsWith('.sig')) {
+                continue;
+              }
+              const resp = await github.rest.repos.getReleaseAsset({
+                ...context.repo,
+                asset_id: asset.id,
+                headers: { accept: 'application/octet-stream' },
+              });
+              const bytes = Buffer.isBuffer(resp.data)
+                ? resp.data
+                : Buffer.from(resp.data);
+              checksumsByAsset[asset.name] = crypto.createHash('sha256').update(bytes).digest('hex');
+            }
+            const sha256SumsText = buildSha256Sums(checksumsByAsset);
             const manifest = buildUpdaterManifest({
               version: tag,
               notes: `Theorem ${tag}`,
@@ -753,9 +557,16 @@ jobs:
               downloadBaseUrl: `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/download/${tag}`,
               signaturesByAsset,
             });
-            for (const existing of assets.filter((asset) => asset.name === 'latest.json')) {
+            for (const existing of assets.filter((asset) => asset.name === 'latest.json' || asset.name === 'SHA256SUMS')) {
               await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: existing.id });
             }
+            await github.rest.repos.uploadReleaseAsset({
+              ...context.repo,
+              release_id,
+              name: 'SHA256SUMS',
+              data: sha256SumsText,
+              headers: { 'content-type': 'text/plain; charset=utf-8' },
+            });
             await github.rest.repos.uploadReleaseAsset({
               ...context.repo,
               release_id,

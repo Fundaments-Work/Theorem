@@ -579,11 +579,17 @@ pub fn export_vault_snapshot_impl(
         .highlights_folder
         .as_deref()
         .unwrap_or(DEFAULT_HIGHLIGHTS_FOLDER_NAME);
+    if !is_safe_relative_path(highlights_dir_name) {
+        return Err("Invalid highlights folder name".to_string());
+    }
     let pages_dir = theorem_dir.join(highlights_dir_name);
     let vocab_file_name = payload
         .vocabulary_file_name
         .as_deref()
         .unwrap_or(DEFAULT_VOCABULARY_FILE_NAME);
+    if !is_safe_relative_path(vocab_file_name) {
+        return Err("Invalid vocabulary file name".to_string());
+    }
     let vocab_path = theorem_dir.join(vocab_file_name);
 
     fs::create_dir_all(&pages_dir).map_err(|e| format!("Failed to create pages directory: {e}"))?;

@@ -170,38 +170,49 @@ pub async fn prepare_cbr_as_cbz(app: AppHandle, path: String) -> Result<String, 
 }
 
 #[tauri::command]
-pub async fn prefetch_pdf_structure(path: String) -> Result<crate::PdfStructure, AppError> {
-    offload(move || crate::prefetch_pdf_structure(path)).await
+pub async fn prefetch_pdf_structure(
+    app: AppHandle,
+    path: String,
+) -> Result<crate::PdfStructure, AppError> {
+    offload(move || crate::pdf::prefetch_pdf_structure_for_app(&app, path)).await
 }
 
 #[tauri::command]
-pub async fn read_file(path: String) -> Result<Response, AppError> {
-    offload(move || crate::read_file(path)).await
+pub async fn read_file(app: AppHandle, path: String) -> Result<Response, AppError> {
+    offload(move || crate::read_file(&app, path)).await
 }
 
 #[tauri::command]
-pub async fn read_cbr_as_cbz(path: String) -> Result<Response, AppError> {
-    offload(move || crate::read_cbr_as_cbz(path)).await
+pub async fn read_cbr_as_cbz(app: AppHandle, path: String) -> Result<Response, AppError> {
+    offload(move || crate::read_cbr_as_cbz(&app, path)).await
 }
 
 #[tauri::command]
-pub async fn read_pdf_file(path: String) -> Result<Response, AppError> {
-    offload(move || crate::read_pdf_file(path)).await
+pub async fn read_pdf_file(app: AppHandle, path: String) -> Result<Response, AppError> {
+    offload(move || crate::read_pdf_file(&app, path)).await
 }
 
 #[tauri::command]
-pub async fn read_pdf_file_size(path: String) -> Result<u64, AppError> {
-    offload(move || crate::read_pdf_file_size(path)).await
+pub async fn read_pdf_file_size(app: AppHandle, path: String) -> Result<u64, AppError> {
+    offload(move || crate::read_pdf_file_size(&app, path)).await
 }
 
 #[tauri::command]
-pub async fn read_pdf_range(path: String, offset: u64, length: u64) -> Result<Response, AppError> {
-    offload(move || crate::read_pdf_range(path, offset, length)).await
+pub async fn read_pdf_range(
+    app: AppHandle,
+    path: String,
+    offset: u64,
+    length: u64,
+) -> Result<Response, AppError> {
+    offload(move || crate::read_pdf_range(&app, path, offset, length)).await
 }
 
 #[tauri::command]
-pub async fn get_pdf_metadata(path: String) -> Result<crate::PdfMetadata, AppError> {
-    offload(move || crate::get_pdf_metadata(path)).await
+pub async fn get_pdf_metadata(
+    app: AppHandle,
+    path: String,
+) -> Result<crate::PdfMetadata, AppError> {
+    offload(move || crate::get_pdf_metadata(&app, path)).await
 }
 
 #[tauri::command]
@@ -705,8 +716,11 @@ pub async fn decompress_palmdoc_record(record_bytes: Vec<u8>) -> Result<String, 
 }
 
 #[tauri::command]
-pub async fn get_mobi_metadata(path: String) -> Result<crate::mobi_parser::MobiMetadata, AppError> {
-    offload(move || crate::mobi_parser::get_mobi_metadata(path)).await
+pub async fn get_mobi_metadata(
+    app: AppHandle,
+    path: String,
+) -> Result<crate::mobi_parser::MobiMetadata, AppError> {
+    offload(move || crate::mobi_parser::get_mobi_metadata_for_app(&app, path)).await
 }
 
 #[tauri::command]

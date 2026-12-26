@@ -192,7 +192,10 @@ const ShelfCard = memo(function ShelfCard({ shelf, books, actualBookCount, onCli
                             onClick={(e) => {
                                 e.stopPropagation();
                                 const btnRect = e.currentTarget.getBoundingClientRect();
-                                const spaceBelow = window.innerHeight - btnRect.bottom;
+                                const containerBottom =
+                                    e.currentTarget.closest("section")?.getBoundingClientRect().bottom ??
+                                    window.innerHeight;
+                                const spaceBelow = Math.min(window.innerHeight, containerBottom) - btnRect.bottom;
                                 setMenuUpward(spaceBelow < 130);
                                 setShowMenu(!showMenu);
                             }}
@@ -1230,14 +1233,14 @@ export function ShelvesPage() {
     }, [generalCollections, debouncedSearchQuery, rankedShelves]);
 
     const getActualBookCount = (bookIds: string[]) => {
-        return bookIds.filter((id) => {
+        return Array.from(new Set(bookIds)).filter((id) => {
             const book = bookLookup.get(id);
             return book !== undefined && !isRssLibraryBook(book);
         }).length;
     };
 
     const getShelfBooks = (bookIds: string[]): Book[] => {
-        return bookIds
+        return Array.from(new Set(bookIds))
             .map((id) => bookLookup.get(id))
             .filter((book): book is Book => book !== undefined && !isRssLibraryBook(book));
     };
@@ -1332,7 +1335,7 @@ export function ShelvesPage() {
                                 </p>
                             </div>
                         ) : (
-                            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-6">
+                            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-6 pb-24">
                                 {filteredShelves.map((shelf) => (
                                     <div key={shelf.id}>
                                     {shelf.parentId && <p className="text-sm text-[color:var(--color-text-muted)] mb-2">{collections.find(c => c.id === shelf.parentId)?.name} / {shelf.name}</p>}

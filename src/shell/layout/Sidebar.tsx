@@ -74,7 +74,7 @@ export const Sidebar = memo(function Sidebar() {
                 {displayStreak && (
                     <div className="flex flex-col items-center gap-0.5 py-2" aria-label={`${currentStreak} day streak`} title={`${currentStreak} day streak`}>
                         <Flame className={cn(NAV_CONTROL_ICON, "text-[color:var(--color-accent)]")} aria-hidden="true" />
-                        <span className="font-mono text-[var(--font-size-2xs)] text-[color:var(--color-text-primary)]">
+                        <span className="font-mono text-[length:var(--font-size-2xs)] text-[color:var(--color-text-primary)]">
                             {currentStreak}
                             <span className="sr-only"> day streak</span>
                         </span>

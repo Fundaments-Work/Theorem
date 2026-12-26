@@ -64,7 +64,7 @@ export const CatalogBookCard = memo(function CatalogBookCard({
                     {hasAudio && (
                         <span
                             data-catalog-audio-badge=""
-                            className="pointer-events-none absolute bottom-2 left-2 z-[var(--z-sticky)] flex h-6 items-center gap-1 border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 text-[var(--font-size-2xs)] text-[color:var(--color-text-secondary)]"
+                            className="pointer-events-none absolute bottom-2 left-2 z-[var(--z-sticky)] flex h-6 items-center gap-1 border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 text-[length:var(--font-size-2xs)] text-[color:var(--color-text-secondary)]"
                             title="Companion audiobook available"
                         >
                             <Headphones className="h-3 w-3 text-[var(--color-accent)]" />
@@ -99,7 +99,7 @@ export const CatalogBookCard = memo(function CatalogBookCard({
                     }}
                     disabled={isBusy}
                     className={cn(
-                        "absolute top-2 right-2 z-[var(--z-sticky)] flex min-h-7 items-center justify-center border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[var(--font-size-2xs)] text-[color:var(--color-text-primary)]",
+                        "absolute top-2 right-2 z-[var(--z-sticky)] flex min-h-7 items-center justify-center border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[length:var(--font-size-2xs)] text-[color:var(--color-text-primary)]",
                         "transition-[color,background-color,border-color,transform] duration-200 ease-out hover:bg-[var(--color-surface-muted)] motion-safe:active:scale-95",
                         isBusy && "opacity-60",
                     )}

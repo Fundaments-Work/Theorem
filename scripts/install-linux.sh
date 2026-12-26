@@ -15,23 +15,25 @@ if [[ -n "$SCRIPT_DIR" ]]; then
     repo_root="$(cd -- "$SCRIPT_DIR/.." && pwd 2>/dev/null || true)"
 fi
 
-output_dir=""
-if [[ -n "$repo_root" && -d "$repo_root" ]]; then
-    output_dir="$repo_root/dist/packages/linux"
-fi
-output_dir="${output_dir:-/tmp/theorem-install}"
-
-# ── Logging ──
-log_info()  { echo "[$(date +'%H:%M:%S')] INFO: $*" >&2; }
-log_warn()  { echo "[$(date +'%H:%M:%S')] WARN: $*" >&2; }
-log_error() { echo "[$(date +'%H:%M:%S')] ERROR: $*" >&2; }
-
 # ── Cleanup trap ──
 TMPFILES=()
 cleanup() {
     for f in "${TMPFILES[@]}"; do rm -rf -- "$f" 2>/dev/null || true; done
 }
 trap cleanup EXIT
+
+output_dir=""
+if [[ -n "$repo_root" && -d "$repo_root" ]]; then
+    output_dir="$repo_root/dist/packages/linux"
+else
+    output_dir="$(mktemp -d "${TMPDIR:-/tmp}/theorem-install.XXXXXX")"
+    TMPFILES+=("$output_dir")
+fi
+
+# ── Logging ──
+log_info()  { echo "[$(date +'%H:%M:%S')] INFO: $*" >&2; }
+log_warn()  { echo "[$(date +'%H:%M:%S')] WARN: $*" >&2; }
+log_error() { echo "[$(date +'%H:%M:%S')] ERROR: $*" >&2; }
 
 # ── Detect architecture ──
 ARCH="$(uname -m)"
@@ -52,22 +54,26 @@ BIN_DIR="$HOME/.local/bin"
 
 # ── Kill running instances ──
 kill_theorem() {
-    local pids
+    local pids pid
     pids="$(pgrep -x theorem 2>/dev/null || true)"
     if [[ -n "$pids" ]]; then
         log_info "Stopping running Theorem process(es): $(echo "$pids" | tr '\n' ' ')"
-        kill -TERM $pids 2>/dev/null || true
+        while IFS= read -r pid; do
+            [[ -n "$pid" ]] && kill -TERM "$pid" 2>/dev/null || true
+        done <<< "$pids"
         sleep 1
         # Force kill if still running
         pids="$(pgrep -x theorem 2>/dev/null || true)"
         if [[ -n "$pids" ]]; then
-            kill -KILL $pids 2>/dev/null || true
+            while IFS= read -r pid; do
+                [[ -n "$pid" ]] && kill -KILL "$pid" 2>/dev/null || true
+            done <<< "$pids"
         fi
         log_info "Stopped"
     fi
 }
 
-# ── Download ──
+# ── Download & Verify ──
 download_release() {
     local -r bundle_type="$1"
     local pattern=""
@@ -78,13 +84,43 @@ download_release() {
         appimage) pattern="Theorem_${VERSION}_${ARCH}.AppImage" ;;
     esac
 
-    local -r url="https://github.com/$GH_REPO/releases/download/v${VERSION}/$pattern"
+    local -r base_url="https://github.com/$GH_REPO/releases/download/v${VERSION}"
+    local -r url="$base_url/$pattern"
     local -r dest="$output_dir/$pattern"
+    local -r sums_file="$output_dir/SHA256SUMS"
 
     mkdir -p "$output_dir"
     log_info "Downloading $pattern ..."
     curl -fsSL "$url" -o "$dest"
     log_info "Downloaded $pattern"
+
+    if [[ "${ALLOW_UNVERIFIED:-false}" == "true" ]]; then
+        log_warn "Skipping SHA-256 verification (--allow-unverified)"
+    else
+        need_cmd sha256sum
+        log_info "Downloading SHA256SUMS for v${VERSION} ..."
+        if ! curl -fsSL "$base_url/SHA256SUMS" -o "$sums_file"; then
+            log_error "Release v${VERSION} did not provide SHA256SUMS; refusing unverified installation."
+            log_error "Re-run with --allow-unverified only if you have independently verified the artifact."
+            exit 1
+        fi
+        local expected_line=""
+        expected_line="$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+${pattern//./\\.}$" "$sums_file" || true)"
+        if [[ -z "$expected_line" ]]; then
+            log_error "No SHA-256 entry found for $pattern in SHA256SUMS"
+            exit 1
+        fi
+        local -r check_file="$output_dir/.${pattern}.sha256"
+        printf '%s\n' "$expected_line" > "$check_file"
+        (cd "$output_dir" && sha256sum -c "$check_file" --status) || {
+            log_error "SHA-256 checksum verification FAILED for $pattern!"
+            rm -f "$dest" "$check_file"
+            exit 1
+        }
+        rm -f "$check_file"
+        log_info "SHA-256 checksum verified for $pattern"
+    fi
+
     ARTIFACT="$dest"
 }
 
@@ -207,6 +243,7 @@ Options:
     --version VERSION   Install a specific version (default: latest stable)
     --beta, --prerelease Install the latest beta / pre-release version
     --bundle TYPE       Package format: deb, appimage (default: auto-detect)
+    --allow-unverified  Skip SHA256SUMS verification (unsafe)
     --print-latest      Print the latest available version and exit
     -h, --help          Show this help
 
@@ -220,12 +257,14 @@ EOF
 VERSION="${VERSION:-}"
 bundle="${BUNDLE:-auto}"
 BETA="${BETA:-false}"
+ALLOW_UNVERIFIED="${ALLOW_UNVERIFIED:-false}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version)  VERSION="$2"; shift 2 ;;
         --beta|--prerelease) BETA=true; shift ;;
         --bundle|-b) bundle="$2"; shift 2 ;;
+        --allow-unverified) ALLOW_UNVERIFIED=true; shift ;;
     --print-latest)
         need_cmd jq
         if [[ "$BETA" == "true" ]]; then

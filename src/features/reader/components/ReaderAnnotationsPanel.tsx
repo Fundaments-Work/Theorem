@@ -101,7 +101,7 @@ export function ReaderAnnotationsPanel({
             useRssStore.getState().feeds,
             chapterTitle,
         );
-        if (resolved) return { title: resolved.title, author: resolved.author };
+        if (resolved) return { title: resolved.title, author: resolved.author, source: resolved.source };
         return undefined;
     };
 
@@ -142,7 +142,7 @@ export function ReaderAnnotationsPanel({
             <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2 flex-1 min-w-0">
                     <Bookmark className="w-4 h-4 text-[color:var(--color-accent)] flex-shrink-0" />
-                    <span className="text-[var(--font-size-caption)] text-[color:var(--color-text-primary)] truncate">
+                    <span className="text-[length:var(--font-size-caption)] text-[color:var(--color-text-primary)] truncate">
                         {bookmark.selectedText || 'Bookmark'}
                     </span>
                 </div>

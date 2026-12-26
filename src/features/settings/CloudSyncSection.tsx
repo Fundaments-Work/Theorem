@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Cloud, KeyRound, Lock, RefreshCw, LogOut, ShieldCheck, ExternalLink } from "lucide-react";
-import { Button } from "../../ui";
+import { Button, TextInput } from "../../ui";
 import { isMobile, isTauri } from "../../core/lib/env";
 import { openExternalUrl } from "../../core/lib/open-external-url";
 import { canShowExternalUpgradeLinks, CLOUD_PORTAL_ACCOUNT_URL } from "../../core/lib/distribution";
@@ -20,6 +21,7 @@ import {
     type DeviceLoginStart,
 } from "../../core/lib/cloud-sync";
 import { cancelRunningSync, runCloudSync, SYNC_CANCELLED } from "../../core/lib/sync-orchestrator";
+import { CLOUD_PEER_ID } from "../../core/lib/sync-runtime-state";
 import { useUIStore } from "../../core/store";
 import {
     webCloudKeySetup,
@@ -158,6 +160,12 @@ function WebCloudAccountCard() {
     const unlocked = Boolean(status?.keyUnlocked);
     const keyInitialized = (status?.keyEpoch ?? 0) > 0;
 
+    useEffect(() => {
+        if (!notice) return;
+        const timer = window.setTimeout(() => setNotice(null), 5000);
+        return () => window.clearTimeout(timer);
+    }, [notice]);
+
     return (
         <div className="space-y-4">
             <div className="flex items-start gap-3">
@@ -202,7 +210,7 @@ function WebCloudAccountCard() {
                             onClick={() => {
                                 if (typeof navigator !== "undefined" && navigator.clipboard) {
                                     void navigator.clipboard.writeText(recoveryReveal).then(() => {
-                                        setNotice("Backup words copied to clipboard.");
+                                        toast.success("Backup words copied to clipboard");
                                     }).catch(() => {
                                         setError("Could not copy to clipboard — please download or write down the 24 words.");
                                     });
@@ -452,9 +460,12 @@ export function CloudSyncSection() {
 
     const [status, setStatus] = useState<CloudStatus | null>(null);
     const [checkingAccount, setCheckingAccount] = useState(true);
+    const syncStatus = useUIStore((state) => state.deviceSyncStatus);
     const syncMessage = useUIStore((state) => state.deviceSyncMessage);
+    const activeSyncPeerId = useUIStore((state) => state.activeSyncPeerId);
     const [pendingLogin, setPendingLogin] = useState<DeviceLoginStart | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
+    const isCloudSyncing = busy === "sync" || (syncStatus === "syncing" && activeSyncPeerId === CLOUD_PEER_ID);
     const [notice, setNotice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -681,6 +692,12 @@ export function CloudSyncSection() {
             ? "Checking your account…"
             : "Sync is not set up yet";
 
+    useEffect(() => {
+        if (!notice) return;
+        const timer = window.setTimeout(() => setNotice(null), 5000);
+        return () => window.clearTimeout(timer);
+    }, [notice]);
+
     return (
         <div className="space-y-4">
             <div className="flex items-start gap-3">
@@ -722,7 +739,7 @@ export function CloudSyncSection() {
                             onClick={() => {
                                 if (typeof navigator !== "undefined" && navigator.clipboard) {
                                     void navigator.clipboard.writeText(recoveryReveal).then(() => {
-                                        setNotice("Backup words copied to clipboard.");
+                                        toast.success("Backup words copied to clipboard");
                                     }).catch(() => {
                                         setError("Could not copy to clipboard — please download or write down the 24 words.");
                                     });
@@ -838,7 +855,7 @@ export function CloudSyncSection() {
                                 <div className="flex items-center gap-2 text-xs text-[color:var(--color-text-muted)]">
                                     <ShieldCheck className="w-4 h-4 text-[color:var(--color-accent)]" />
                                     <span role="status">
-                                        {busy === "sync"
+                                        {isCloudSyncing
                                             ? syncMessage || "Syncing..."
                                             : status?.lastCloudSyncAt
                                               ? `Last synced ${formatRelativeDate(status.lastCloudSyncAt)}`
@@ -846,49 +863,47 @@ export function CloudSyncSection() {
                                     </span>
                                 </div>
                                 <div className="flex gap-2">
-                                    {busy === "sync" && (
+                                    {isCloudSyncing ? (
                                         <Button variant="ghost" onClick={cancelRunningSync}>
                                             Cancel
                                         </Button>
+                                    ) : (
+                                        <Button variant="primary" onClick={() => void handleSyncNow()} disabled={busy !== null}>
+                                            <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                                            Sync Now
+                                        </Button>
                                     )}
-                                    <Button onClick={() => void handleSyncNow()} disabled={busy !== null}>
-                                        <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                                        {busy === "sync" ? "Syncing..." : "Sync Now"}
-                                    </Button>
                                 </div>
                             </div>
                         </div>
                     ) : keyInitialized ? (
-                        <div className="p-4 space-y-4">
-                            <div className="space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-xs text-[color:var(--color-text-primary)] flex items-center gap-1.5">
-                                        <Lock className="w-3.5 h-3.5" />
+                        <div className="p-4 sm:p-5 space-y-5">
+                            <div className="space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                    <span className="text-sm text-[color:var(--color-text-primary)] flex items-center gap-1.5">
+                                        <Lock className="w-3.5 h-3.5 text-[color:var(--color-text-muted)]" />
                                         Unlock your library
                                     </span>
-                                    <div className="flex gap-2">
-                                        <Button
-                                            variant={unlockMode === "passphrase" ? "primary" : "ghost"}
-                                            onClick={() => {
-                                                setUnlockMode("passphrase");
-                                                setUnlockSecret("");
-                                                setError(null);
-                                            }}
-                                            className="min-h-10"
-                                        >
-                                            Passphrase
-                                        </Button>
-                                        <Button
-                                            variant={unlockMode === "recovery" ? "primary" : "ghost"}
-                                            onClick={() => {
-                                                setUnlockMode("recovery");
-                                                setUnlockSecret("");
-                                                setError(null);
-                                            }}
-                                            className="min-h-10"
-                                        >
-                                            24 words
-                                        </Button>
+                                    <div className="inline-flex border border-[var(--color-border)] bg-[var(--color-background)]" role="group" aria-label="Unlock method">
+                                        {(["passphrase", "recovery"] as const).map((mode) => (
+                                            <button
+                                                key={mode}
+                                                type="button"
+                                                aria-pressed={unlockMode === mode}
+                                                onClick={() => {
+                                                    setUnlockMode(mode);
+                                                    setUnlockSecret("");
+                                                    setError(null);
+                                                }}
+                                                className={
+                                                    unlockMode === mode
+                                                        ? "min-h-10 px-3 py-1.5 text-xs bg-[var(--color-surface-muted)] text-[color:var(--color-text-primary)] border-b-2 border-b-[var(--color-accent)]"
+                                                        : "min-h-10 px-3 py-1.5 text-xs text-[color:var(--color-text-muted)] hover:text-[color:var(--color-text-primary)]"
+                                                }
+                                            >
+                                                {mode === "passphrase" ? "Passphrase" : "24 words"}
+                                            </button>
+                                        ))}
                                     </div>
                                 </div>
                                 <form
@@ -896,9 +911,9 @@ export function CloudSyncSection() {
                                         e.preventDefault();
                                         void handleUnlockKey();
                                     }}
-                                    className="flex flex-wrap gap-2"
+                                    className="flex flex-col sm:flex-row sm:items-center gap-2.5"
                                 >
-                                    <input
+                                    <TextInput
                                         type={unlockMode === "passphrase" ? "password" : "text"}
                                         value={unlockSecret}
                                         onChange={(e) => setUnlockSecret(e.target.value)}
@@ -912,75 +927,83 @@ export function CloudSyncSection() {
                                                 ? "Sync passphrase"
                                                 : "24-word recovery key"
                                         }
-                                        className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                        className="min-w-0 sm:flex-1 text-xs"
                                     />
-                                    <Button type="submit" disabled={busy !== null}>
+                                    <Button type="submit" variant="primary" disabled={busy !== null} className="shrink-0">
                                         {busy === "unlock" ? "Unlocking…" : "Unlock"}
                                     </Button>
                                 </form>
                                 {unlockMode === "passphrase" && (
-                                    <p className="text-[11px] text-[color:var(--color-text-muted)]">
+                                    <p className="text-xs text-[color:var(--color-text-muted)]">
                                         Used one-click setup on your first device? Switch to 24 words above.
                                     </p>
                                 )}
                             </div>
 
-                            <div className="border-t border-[var(--color-border)] pt-3 space-y-2">
+                            <div className="border-t border-[var(--color-border)] pt-4 space-y-3">
                                 {!resetConfirmOpen ? (
                                     <button
                                         type="button"
                                         onClick={() => setResetConfirmOpen(true)}
                                         disabled={busy !== null}
-                                        className="text-xs text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)]"
+                                        className="text-xs text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] transition-colors"
                                     >
                                         Forgot passphrase? Reset cloud backup
                                     </button>
                                 ) : (
-                                    <div className="border border-[var(--color-error)] p-3 space-y-2.5">
-                                        <p className="text-xs text-[color:var(--color-text-primary)]">
-                                            Resetting clears your older cloud backup so you can start fresh. Books on this device won't be affected.
-                                        </p>
+                                    <div className="bg-[var(--color-surface-muted)] border-l-2 border-[var(--color-error)] p-4 space-y-3">
+                                        <div className="space-y-1">
+                                            <p className="text-sm text-[color:var(--color-text-primary)]">
+                                                Reset cloud backup
+                                            </p>
+                                            <p className="text-xs text-[color:var(--color-text-muted)]">
+                                                Resetting clears your older cloud backup so you can start fresh. Books on this device won't be affected.
+                                            </p>
+                                        </div>
                                         <form
                                             onSubmit={(e) => {
                                                 e.preventDefault();
                                                 void handleSetupKey(true);
                                             }}
-                                            className="flex flex-wrap gap-2"
+                                            className="flex flex-col sm:flex-row sm:items-center gap-2.5"
                                         >
-                                            <input
+                                            <TextInput
                                                 type="password"
                                                 value={setupPassphrase}
                                                 onChange={(e) => setSetupPassphrase(e.target.value)}
                                                 placeholder="New sync passphrase (8+ chars)"
                                                 aria-label="New sync passphrase"
-                                                className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                                className="min-w-0 sm:flex-1 text-xs"
                                             />
-                                            <Button
-                                                type="submit"
-                                                variant="danger"
-                                                disabled={busy !== null}
-                                            >
-                                                Confirm reset
-                                            </Button>
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                onClick={() => setResetConfirmOpen(false)}
-                                            >
-                                                Cancel
-                                            </Button>
+                                            <div className="flex items-center gap-2 shrink-0">
+                                                <Button
+                                                    type="submit"
+                                                    variant="danger"
+                                                    disabled={busy !== null}
+                                                >
+                                                    Confirm reset
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    onClick={() => setResetConfirmOpen(false)}
+                                                >
+                                                    Cancel
+                                                </Button>
+                                            </div>
                                         </form>
                                     </div>
                                 )}
                             </div>
                         </div>
                     ) : checkingAccount ? null : (
-                        <div className="p-4 space-y-3">
+                        <div className="p-4 sm:p-5 space-y-3">
                             <p className="text-xs text-[color:var(--color-text-primary)]">
                                 Finish setting up sync for your account
                             </p>
                             <div className="flex flex-wrap gap-2">
                                 <Button
+                                    variant="primary"
                                     onClick={() => void setUpKey(generateAutoPassphrase(), false)}
                                     disabled={busy !== null}
                                 >
@@ -996,20 +1019,21 @@ export function CloudSyncSection() {
                                         e.preventDefault();
                                         void handleSetupKey(false);
                                     }}
-                                    className="mt-2 flex flex-wrap gap-2"
+                                    className="mt-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5"
                                 >
-                                    <input
+                                    <TextInput
                                         type="password"
                                         value={setupPassphrase}
                                         onChange={(e) => setSetupPassphrase(e.target.value)}
                                         placeholder="Choose a sync passphrase (8+ chars)"
                                         aria-label="New sync passphrase"
-                                        className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs text-[color:var(--color-text-primary)]"
+                                        className="min-w-0 sm:flex-1 text-xs"
                                     />
                                     <Button
                                         type="submit"
                                         variant="ghost"
                                         disabled={busy !== null}
+                                        className="shrink-0"
                                     >
                                         Enable sync
                                     </Button>
@@ -1023,20 +1047,21 @@ export function CloudSyncSection() {
                             e.preventDefault();
                             void handleRedeemCoupon();
                         }}
-                        className="p-4 flex flex-wrap items-center gap-2"
+                        className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-2.5"
                     >
-                        <input
+                        <TextInput
                             type="text"
                             value={couponCode}
                             onChange={(e) => setCouponCode(e.target.value)}
                             placeholder="Invite or promo code"
                             aria-label="Coupon code"
-                            className="w-full min-w-0 sm:flex-1 border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 font-mono text-xs uppercase text-[color:var(--color-text-primary)]"
+                            className="min-w-0 sm:flex-1 font-mono text-xs uppercase"
                         />
                         <Button
                             type="submit"
                             variant="ghost"
                             disabled={busy !== null || !couponCode.trim()}
+                            className="shrink-0"
                         >
                             Apply code
                         </Button>

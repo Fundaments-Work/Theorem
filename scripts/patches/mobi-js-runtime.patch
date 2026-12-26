@@ -1,6 +1,12 @@
 --- mobi.js
 +++ mobi.js
-@@ -203,11 +203,10 @@
+@@ -1,3 +1,5 @@
++import { sanitizeBookDocument, sanitizeBookCss } from '../lib/book-content-sanitizer'
++
+ const unescapeHTML = str => {
+     if (!str) return ''
+     const textarea = document.createElement('textarea')
+@@ -203,11 +205,10 @@
      return { value, length }
  }
  
@@ -13,9 +19,15 @@
          if (byte & 0b1000_0000) value = 0
          value = (value << 7) | (byte & 0b111_1111)
      }
-@@ -230,23 +229,22 @@
+@@ -226,27 +227,29 @@
+     return count
+ }
+ 
++const MAX_PALMDOC_OUTPUT = 1024 * 1024
+ const decompressPalmDOC = array => {
      let output = []
      for (let i = 0; i < array.length; i++) {
++        if (output.length > MAX_PALMDOC_OUTPUT) throw new Error('PalmDOC record exceeds maximum size')
          const byte = array[i]
 -        if (byte === 0) output.push(0) // uncompressed literal, just copy it
 -        else if (byte <= 8) // copy next 1-8 bytes
@@ -28,7 +40,7 @@
          else if (byte <= 0b1011_1111) {
 -            // 1st and 2nd bits are 10, meaning this is a length-distance pair
 -            // read next byte and combine it with current byte
-+            
++            if (i + 1 >= array.length) break
              const bytes = (byte << 8) | array[i++ + 1]
 -            // the 3rd to 13th bits encode distance
 +            
@@ -36,6 +48,7 @@
 -            // the last 3 bits, plus 3, is the length to copy
 +            
              const length = (bytes & 0b111) + 3
++            if (distance === 0 || distance > output.length) continue
              for (let j = 0; j < length; j++)
                  output.push(output[output.length - distance])
          }
@@ -44,7 +57,7 @@
          else output.push(32, byte ^ 0b1000_0000)
      }
      return Uint8Array.from(output)
-@@ -267,12 +265,10 @@
+@@ -267,12 +270,10 @@
      const { magic, offset1, offset2 } = getStruct(HUFF_HEADER, huffRecord)
      if (magic !== 'HUFF') throw new Error('Invalid HUFF record')
  
@@ -57,7 +70,7 @@
      const table2 = [null].concat(Array.from({ length: 32 }, (_, i) => offset2 + i * 8)
          .map(offset => [
              getUint(huffRecord.slice(offset, offset + 4)),
-@@ -283,8 +279,7 @@
+@@ -283,8 +284,7 @@
          const record = await loadRecord(mobi.huffcdic + i)
          const cdic = getStruct(CDIC_HEADER, record)
          if (cdic.magic !== 'CDIC') throw new Error('Invalid CDIC record')
@@ -67,19 +80,119 @@
          const n = Math.min(1 << cdic.codeLength, cdic.numEntries - dictionary.length)
          const buffer = record.slice(cdic.length)
          for (let i = 0; i < n; i++) {
-@@ -314,9 +309,9 @@
+@@ -298,28 +298,51 @@
+         }
+     }
+ 
+-    const decompress = byteArray => {
+-        let output = new Uint8Array()
++    const MAX_HUFF_OUTPUT = 16 * 1024 * 1024
++    const visiting = new Set()
++    const decompress = (byteArray, depth = 0) => {
++        if (depth > 32) throw new Error('HUFF/CDIC recursion limit exceeded')
++        const chunks = []
++        let totalLen = 0
+         const bitLength = byteArray.byteLength * 8
+         for (let i = 0; i < bitLength;) {
+             const bits = Number(read32Bits(byteArray, i))
+-            let [found, codeLength, value] = table1[bits >>> 24]
++            const entry = table1[bits >>> 24]
++            if (!entry) throw new Error('Invalid HUFF table1 entry')
++            let [found, codeLength, value] = entry
+             if (!found) {
+-                while (bits >>> (32 - codeLength) < table2[codeLength][0])
++                if (codeLength < 1) codeLength = 1
++                while (codeLength <= 32 && bits >>> (32 - codeLength) < table2[codeLength][0])
+                     codeLength += 1
++                if (codeLength > 32) throw new Error('HUFF code length exceeded 32')
+                 value = table2[codeLength][1]
+             }
++            if (codeLength < 1 || codeLength > 32) throw new Error('Invalid HUFF code length')
+             if ((i += codeLength) > bitLength) break
+ 
              const code = value - (bits >>> (32 - codeLength))
-             let [result, decompressed] = dictionary[code]
+-            let [result, decompressed] = dictionary[code]
++            const dictEntry = dictionary[code]
++            if (!dictEntry) throw new Error('HUFF dictionary index out of bounds')
++            let [result, decompressed] = dictEntry
              if (!decompressed) {
 -                // the result is itself compressed
-+                
-                 result = decompress(result)
+-                result = decompress(result)
 -                // cache the result for next time
-+                
++                if (visiting.has(code)) throw new Error('Cyclic HUFF/CDIC reference')
++                visiting.add(code)
++                try {
++                    result = decompress(result, depth + 1)
++                } finally {
++                    visiting.delete(code)
++                }
                  dictionary[code] = [result, true]
              }
-             output = concatTypedArray(output, result)
-@@ -461,14 +456,14 @@
+-            output = concatTypedArray(output, result)
++            totalLen += result.byteLength
++            if (totalLen > MAX_HUFF_OUTPUT) throw new Error('HUFF/CDIC output exceeds maximum size')
++            chunks.push(result)
++        }
++        const output = new Uint8Array(totalLen)
++        let offset = 0
++        for (const chunk of chunks) {
++            output.set(chunk, offset)
++            offset += chunk.byteLength
+         }
+         return output
+     }
+@@ -341,12 +364,14 @@
+ 
+     const cncx = {}
+     let cncxRecordOffset = 0
+-    for (let i = 0; i < indx.numCncx; i++) {
++    const maxCncx = Math.min(indx.numCncx, 1024)
++    for (let i = 0; i < maxCncx; i++) {
+         const record = await loadRecord(indxIndex + indx.numRecords + i + 1)
+         const array = new Uint8Array(record)
+         for (let pos = 0; pos < array.byteLength;) {
+             const index = pos
+             const { value, length } = getVarLen(array, pos)
++            if (length === 0) break
+             pos += length
+             const result = record.slice(pos, pos + value)
+             pos += value
+@@ -356,14 +381,18 @@
+     }
+ 
+     const table = []
+-    for (let i = 0; i < indx.numRecords; i++) {
++    const maxIndxRecords = Math.min(indx.numRecords, 65536)
++    for (let i = 0; i < maxIndxRecords; i++) {
+         const record = await loadRecord(indxIndex + 1 + i)
+         const array = new Uint8Array(record)
+-        const indx = getStruct(INDX_HEADER, record)
+-        if (indx.magic !== 'INDX') throw new Error('Invalid INDX record')
+-        for (let j = 0; j < indx.numRecords; j++) {
+-            const offsetOffset = indx.idxt + 4 + 2 * j
++        const subIndx = getStruct(INDX_HEADER, record)
++        if (subIndx.magic !== 'INDX') throw new Error('Invalid INDX record')
++        const subRecords = Math.min(subIndx.numRecords, 65536)
++        for (let j = 0; j < subRecords; j++) {
++            const offsetOffset = subIndx.idxt + 4 + 2 * j
++            if (offsetOffset + 2 > record.byteLength) break
+             const offset = getUint(record.slice(offsetOffset, offsetOffset + 2))
++            if (offset + 1 > record.byteLength) break
+ 
+             const length = getUint(record.slice(offset, offset + 1))
+             const name = getString(record.slice(offset + 1, offset + 1 + length))
+@@ -442,8 +471,10 @@
+     const results = {}
+     let offset = 12
+     for (let i = 0; i < count; i++) {
++        if (offset + 8 > buf.byteLength) break
+         const type = getUint(buf.slice(offset, offset + 4))
+         const length = getUint(buf.slice(offset + 4, offset + 8))
++        if (length < 8 || offset + length > buf.byteLength) break
+         if (type in EXTH_RECORD_TYPE) {
+             const [name, typ, many] = EXTH_RECORD_TYPE[type]
+             const data = buf.slice(offset + 8, offset + length)
+@@ -461,14 +492,14 @@
  const getFont = async (buf, unzlib) => {
      const { flags, dataStart, keyLength, keyStart } = getStruct(FONT_HEADER, buf)
      const array = new Uint8Array(buf.slice(dataStart))
@@ -96,7 +209,7 @@
      if (flags & 1) try {
          return await unzlib(array)
      } catch (e) {
-@@ -480,7 +475,7 @@
+@@ -480,7 +511,7 @@
  
  export const isMOBI = async file => {
      const magic = getString(await file.slice(60, 68).arrayBuffer())
@@ -105,7 +218,7 @@
  }
  
  class PDB {
-@@ -492,7 +487,7 @@
+@@ -492,7 +523,7 @@
          const pdb = getStruct(PDB_HEADER, await file.slice(0, 78).arrayBuffer())
          this.pdb = pdb
          const buffer = await file.slice(78, 78 + pdb.numRecords * 8).arrayBuffer()
@@ -114,7 +227,7 @@
          this.#offsets = Array.from({ length: pdb.numRecords },
              (_, i) => getUint(buffer.slice(i * 8, i * 8 + 4)))
              .map((x, i, a) => [x, a[i + 1]])
-@@ -521,14 +516,14 @@
+@@ -521,14 +552,14 @@
      }
      async open(file) {
          await super.open(file)
@@ -131,7 +244,7 @@
                  this.headers = this.#getHeaders(await super.loadRecord(boundary))
                  this.#start = boundary
                  isKF8 = true
-@@ -558,11 +553,9 @@
+@@ -558,11 +589,9 @@
      async #setup() {
          const { palmdoc, mobi } = this.headers
          this.#decoder = getDecoder(mobi.encoding)
@@ -144,7 +257,7 @@
          const { compression } = palmdoc
          this.#decompress = compression === 1 ? f => f
              : compression === 2 ? decompressPalmDOC
-@@ -570,7 +563,6 @@
+@@ -570,7 +599,6 @@
              : null
          if (!this.#decompress) throw new Error('Unknown compression type')
  
@@ -152,7 +265,7 @@
          const { trailingFlags } = mobi
          const multibyte = trailingFlags & 1
          const numTrailingEntries = countBitsSet(trailingFlags >>> 1)
-@@ -686,26 +678,22 @@
+@@ -686,26 +714,22 @@
              recordBuffers.push(buf)
          }
          const totalLength = recordBuffers.reduce((sum, buf) => sum + buf.byteLength, 0)
@@ -182,7 +295,7 @@
              .map((section, i, arr) => {
                  section.start = arr[i - 1]?.end ?? 0
                  section.end = section.start + section.raw.byteLength
-@@ -719,11 +707,6 @@
+@@ -719,11 +743,6 @@
              size: section.end - section.start,
          }))
  
@@ -194,7 +307,7 @@
          this.#fileposList = [...new Set(
              Array.from(str.matchAll(fileposRegex), m => m[1]))]
              .map(filepos => ({ filepos, number: Number(filepos) }))
-@@ -825,7 +808,6 @@
+@@ -825,7 +844,6 @@
          if (this.#textCache.has(section)) return this.#textCache.get(section)
          const { raw } = section
  
@@ -202,7 +315,7 @@
          const fileposList = this.#fileposList
              .filter(({ number }) => number >= section.start && number < section.end)
              .map(obj => ({ ...obj, offset: obj.number - section.start }))
-@@ -850,12 +832,9 @@
+@@ -850,12 +868,9 @@
          if (this.#cache.has(section)) return this.#cache.get(section)
          const doc = await this.createDocument(section)
  
@@ -216,7 +329,15 @@
          style.append(doc.createTextNode(`blockquote {
              margin-block-start: 0;
              margin-block-end: 0;
-@@ -909,9 +888,6 @@
+@@ -864,6 +879,7 @@
+         }`))
+ 
+         await this.replaceResources(doc)
++        sanitizeBookDocument(doc, this.#type)
+         const result = this.serializer.serializeToString(doc)
+         const url = URL.createObjectURL(new Blob([result], { type: this.#type }))
+         this.#cache.set(section, url)
+@@ -909,9 +925,6 @@
      `kindle:pos:fid:${fid.toString(32).toUpperCase().padStart(4, '0')
      }:off:${off.toString(32).toUpperCase().padStart(10, '0')}`
  
@@ -226,7 +347,7 @@
  const getFragmentSelector = str => {
      const match = str.match(/\s(id|name|aid)\s*=\s*['"]([^'"]*)['"]/i)
      if (!match) return
-@@ -919,7 +895,6 @@
+@@ -919,7 +932,6 @@
      return `[${attr}="${CSS.escape(value)}"]`
  }
  
@@ -234,7 +355,7 @@
  const replaceSeries = async (str, regex, f) => {
      const matches = []
      str.replace(regex, (...args) => (matches.push(args), null))
-@@ -1006,8 +981,7 @@
+@@ -1006,8 +1018,7 @@
          if (resources.RESC) {
              const buf = await this.mobi.loadRecord(resources.RESC)
              const str = this.mobi.decode(buf.slice(16)).replace(/\0/g, '')
@@ -244,7 +365,7 @@
              const index = str.search(/\?>/)
              const xmlStr = `<package>${str.slice(index)}</package>`
              const opf = this.parser.parseFromString(xmlStr, MIME.XML)
-@@ -1056,7 +1030,7 @@
+@@ -1056,7 +1067,7 @@
          this.getCover = this.mobi.getCover.bind(this.mobi)
          return this
      }
@@ -253,17 +374,30 @@
      async getResourcesByMagic(keys) {
          const results = {}
          const start = this.mobi.headers.kf8.resourceStart
-@@ -1095,8 +1069,7 @@
+@@ -1091,12 +1102,18 @@
+         const detail = { data: result, type }
+         const event = new CustomEvent('data', { detail })
+         this.transformTarget.dispatchEvent(event)
+-        const newData = await event.detail.data
++        let newData = await event.detail.data
          const newType = await event.detail.type
++        if (newType === MIME.CSS && typeof newData === 'string') {
++            newData = sanitizeBookCss(newData)
++        }
          const doc = newType === MIME.SVG ? this.parser.parseFromString(newData, newType) : null
-         return [new Blob([newData], { newType }),
+-        return [new Blob([newData], { newType }),
 -            // SVG wrappers need to be inlined
 -            // as browsers don't allow external resources when loading SVG as an image
++        if (doc) {
++            sanitizeBookDocument(doc, MIME.SVG)
++            newData = this.serializer.serializeToString(doc)
++        }
++        return [new Blob([newData], { type: newType }),
 +            
              doc?.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'image')?.length
                  ? doc.documentElement : null]
      }
-@@ -1112,16 +1085,13 @@
+@@ -1112,29 +1129,30 @@
          const regex = new RegExp(kindleResourceRegex, 'g')
          return replaceSeries(str, regex, this.loadResource.bind(this))
      }
@@ -274,7 +408,7 @@
      async loadRaw(start, end) {
 -        // here we load either from the front or back until we have reached the
 -        // required offsets; at worst you'd have to load half the book at once
-+        
++        const numTextRecords = this.mobi.headers.palmdoc.numTextRecords
          const distanceHead = end - this.#rawHead.length
          const distanceEnd = this.#fullRawLength == null ? Infinity
              : (this.#fullRawLength - this.#rawTail.length) - start
@@ -283,16 +417,26 @@
          if (distanceHead < 0 || distanceHead < distanceEnd) {
              while (this.#rawHead.length < end) {
                  const index = ++this.#lastLoadedHead
-@@ -1130,7 +1100,7 @@
++                if (index >= numTextRecords) break
+                 const data = await this.mobi.loadText(index)
++                if (!data?.length) break
+                 this.#rawHead = concatTypedArray(this.#rawHead, data)
              }
              return this.#rawHead.slice(start, end)
          }
 -        // load from the end
 +        
          while (this.#fullRawLength - this.#rawTail.length > start) {
-             const index = this.mobi.headers.palmdoc.numTextRecords - 1
+-            const index = this.mobi.headers.palmdoc.numTextRecords - 1
++            const index = numTextRecords - 1
                  - (++this.#lastLoadedTail)
-@@ -1174,7 +1144,6 @@
++            if (index < 0) break
+             const data = await this.mobi.loadText(index)
++            if (!data?.length) break
+             this.#rawTail = concatTypedArray(data, this.#rawTail)
+         }
+         const rawTailStart = this.#fullRawLength - this.#rawTail.length
+@@ -1174,16 +1192,16 @@
          const str = await this.loadText(section)
          const replaced = await this.replaceResources(str)
  
@@ -300,3 +444,42 @@
          let doc = this.parser.parseFromString(replaced, this.#type)
          if (doc.querySelector('parsererror') || !doc.documentElement?.namespaceURI) {
              this.#type = MIME.HTML
+             doc = this.parser.parseFromString(replaced, this.#type)
+         }
+         for (const [url, node] of this.#inlineMap) {
+-            for (const el of doc.querySelectorAll(`img[src="${url}"]`))
+-                el.replaceWith(node)
++            for (const el of doc.querySelectorAll(`img[src="${CSS.escape(url)}"]`))
++                el.replaceWith(node.cloneNode(true))
+         }
++        sanitizeBookDocument(doc, this.#type)
+         const url = URL.createObjectURL(
+             new Blob([this.serializer.serializeToString(doc)], { type: this.#type }))
+         this.#cache.set(section, url)
+@@ -1208,7 +1226,7 @@
+         if (index < 0) return
+ 
+         const saved = this.#fragmentSelectors.get(fid)?.get(off)
+-        if (saved) return { index, anchor: doc => doc.querySelector(saved) }
++        if (saved) return { index, anchor: doc => saved ? doc.querySelector(saved) : null }
+ 
+         const { skel, frags } = this.#sections[index]
+         const frag = frags.find(frag => frag.index === fid)
+@@ -1217,7 +1235,7 @@
+         const str = this.mobi.decode(fragRaw.slice(off))
+         const selector = getFragmentSelector(str)
+         this.#setFragmentSelector(fid, off, selector)
+-        const anchor = doc => doc.querySelector(selector)
++        const anchor = doc => selector ? doc.querySelector(selector) : null
+         return { index, anchor }
+     }
+     splitTOCHref(href) {
+@@ -1227,7 +1245,7 @@
+     }
+     getTOCFragment(doc, { fid, off }) {
+         const selector = this.#fragmentSelectors.get(fid)?.get(off)
+-        return doc.querySelector(selector)
++        return selector ? doc.querySelector(selector) : null
+     }
+     isExternal(uri) {
+         return /^(?!blob|kindle)\w+:/i.test(uri)

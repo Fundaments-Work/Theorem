@@ -764,7 +764,7 @@ export function PDFAnnotationLayer({
                                 }
                             }}
                         >
-                            <span className="text-[var(--font-size-4xs)] leading-none">T</span>
+                            <span className="text-[length:var(--font-size-4xs)] leading-none">T</span>
                         </button>
                     );
                 }

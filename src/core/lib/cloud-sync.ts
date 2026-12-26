@@ -106,7 +106,7 @@ export function describeCloudSyncProgress({ phase, done, total }: CloudSyncProgr
         case "uploadingBooks":
             return `Uploading books${count}...`;
         case "pushing":
-            return "Uploading changes...";
+            return `Uploading changes${count}...`;
     }
 }
 

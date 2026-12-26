@@ -4,8 +4,7 @@
   "description": "Capability for all first-party windows (main + reader_* windows)",
   "windows": [
     "main",
-    "reader_*",
-    "*"
+    "reader_*"
   ],
   "permissions": [
     "core:default",
@@ -23,31 +22,16 @@
       "identifier": "fs:allow-read-file",
       "allow": [
         {
-          "path": "$HOME/**"
-        },
-        {
-          "path": "$DATA/**"
-        },
-        {
-          "path": "$LOCALDATA/**"
-        },
-        {
           "path": "$APPDATA/**"
         },
         {
           "path": "$APPLOCALDATA/**"
         },
         {
+          "path": "$APPCACHE/**"
+        },
+        {
           "path": "$APPCONFIG/**"
-        },
-        {
-          "path": "/media/**"
-        },
-        {
-          "path": "/run/media/**"
-        },
-        {
-          "path": "/mnt/**"
         }
       ]
     },
@@ -55,34 +39,31 @@
       "identifier": "fs:allow-write-file",
       "allow": [
         {
-          "path": "$HOME/**"
+          "path": "$DOWNLOAD/Theorem/**"
         },
         {
-          "path": "$DOWNLOAD/**"
+          "path": "$APPDATA/book-cache/**"
         },
         {
-          "path": "$DATA/**"
+          "path": "$APPDATA/theorem_import/**"
         },
         {
-          "path": "$LOCALDATA/**"
+          "path": "$APPDATA/audiobooks/**"
         },
         {
-          "path": "$APPDATA/**"
+          "path": "$APPDATA/vault/**"
         },
         {
-          "path": "$APPLOCALDATA/**"
+          "path": "$APPLOCALDATA/book-cache/**"
         },
         {
-          "path": "$APPCONFIG/**"
+          "path": "$APPLOCALDATA/theorem_import/**"
         },
         {
-          "path": "/media/**"
+          "path": "$APPLOCALDATA/audiobooks/**"
         },
         {
-          "path": "/run/media/**"
-        },
-        {
-          "path": "/mnt/**"
+          "path": "$APPLOCALDATA/vault/**"
         }
       ]
     },
@@ -90,31 +71,10 @@
       "identifier": "fs:allow-write-text-file",
       "allow": [
         {
-          "path": "$HOME/**"
+          "path": "$APPDATA/vault/**"
         },
         {
-          "path": "$DATA/**"
-        },
-        {
-          "path": "$LOCALDATA/**"
-        },
-        {
-          "path": "$APPDATA/**"
-        },
-        {
-          "path": "$APPLOCALDATA/**"
-        },
-        {
-          "path": "$APPCONFIG/**"
-        },
-        {
-          "path": "/media/**"
-        },
-        {
-          "path": "/run/media/**"
-        },
-        {
-          "path": "/mnt/**"
+          "path": "$APPLOCALDATA/vault/**"
         }
       ]
     },
@@ -122,25 +82,16 @@
       "identifier": "fs:allow-read-dir",
       "allow": [
         {
-          "path": "$HOME/**"
-        },
-        {
           "path": "$APPDATA/**"
         },
         {
           "path": "$APPLOCALDATA/**"
         },
         {
+          "path": "$APPCACHE/**"
+        },
+        {
           "path": "$APPCONFIG/**"
-        },
-        {
-          "path": "/media/**"
-        },
-        {
-          "path": "/run/media/**"
-        },
-        {
-          "path": "/mnt/**"
         }
       ]
     },
@@ -148,25 +99,16 @@
       "identifier": "fs:allow-stat",
       "allow": [
         {
-          "path": "$HOME/**"
-        },
-        {
           "path": "$APPDATA/**"
         },
         {
           "path": "$APPLOCALDATA/**"
         },
         {
+          "path": "$APPCACHE/**"
+        },
+        {
           "path": "$APPCONFIG/**"
-        },
-        {
-          "path": "/media/**"
-        },
-        {
-          "path": "/run/media/**"
-        },
-        {
-          "path": "/mnt/**"
         }
       ]
     },
@@ -174,25 +116,16 @@
       "identifier": "fs:allow-exists",
       "allow": [
         {
-          "path": "$HOME/**"
-        },
-        {
           "path": "$APPDATA/**"
         },
         {
           "path": "$APPLOCALDATA/**"
         },
         {
+          "path": "$APPCACHE/**"
+        },
+        {
           "path": "$APPCONFIG/**"
-        },
-        {
-          "path": "/media/**"
-        },
-        {
-          "path": "/run/media/**"
-        },
-        {
-          "path": "/mnt/**"
         }
       ]
     },
@@ -200,38 +133,51 @@
       "identifier": "fs:allow-mkdir",
       "allow": [
         {
-          "path": "$HOME/**"
+          "path": "$DOWNLOAD/Theorem/**"
         },
         {
-          "path": "$DOWNLOAD/**"
+          "path": "$APPDATA/book-cache/**"
         },
         {
-          "path": "$DATA/**"
+          "path": "$APPDATA/theorem_import/**"
         },
         {
-          "path": "$LOCALDATA/**"
+          "path": "$APPDATA/audiobooks/**"
         },
         {
-          "path": "$APPDATA/**"
+          "path": "$APPDATA/vault/**"
         },
         {
-          "path": "$APPLOCALDATA/**"
+          "path": "$APPLOCALDATA/book-cache/**"
         },
         {
-          "path": "$APPCONFIG/**"
+          "path": "$APPLOCALDATA/theorem_import/**"
         },
         {
-          "path": "/media/**"
+          "path": "$APPLOCALDATA/audiobooks/**"
         },
         {
-          "path": "/run/media/**"
-        },
-        {
-          "path": "/mnt/**"
+          "path": "$APPLOCALDATA/vault/**"
         }
       ]
     },
-    "fs:allow-remove",
+    {
+      "identifier": "fs:allow-remove",
+      "allow": [
+        {
+          "path": "$APPDATA/book-cache/**"
+        },
+        {
+          "path": "$APPDATA/theorem_import/**"
+        },
+        {
+          "path": "$APPLOCALDATA/book-cache/**"
+        },
+        {
+          "path": "$APPLOCALDATA/theorem_import/**"
+        }
+      ]
+    },
     "dialog:default",
     "dialog:allow-open",
     "dialog:allow-save",

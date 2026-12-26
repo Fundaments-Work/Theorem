@@ -24,7 +24,7 @@ The reader tracks active reading time (not wall-clock time). The timer runs whil
 
 It resumes on `visibilitychange` / `focus` / `tauri://on-resume`, or on the next input event after an idle pause. Time stops accumulating at the 3-minute idle cutoff, so a reader left open overnight does not receive the overnight minutes. A day counts toward streak only once it reaches `MIN_STREAK_MINUTES` (1 minute); shorter accidental opens still record reading time but do not extend the streak.
 
-Time is reported as `readingTime: number` (minutes) on the `Book` object and aggregated into `stats.totalReadingTime`.
+Time is reported as `readingTime: number` (minutes) on the `Book` object for library books and aggregated into `stats.totalReadingTime`, `dailyActivity`, streaks, goals, and SQLite `reading_sessions` (including RSS article reading under `rss:<articleId>`). Page turns inside foliate iframes also refresh idle-activity timers.
 
 ## Daily Activity Heatmap
 

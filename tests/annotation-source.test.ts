@@ -95,6 +95,7 @@ describe("annotation-source (Issue #124)", () => {
             expect(resolved?.id).toBe("rss:article-1");
             expect(resolved?.title).toBe("The Future of Computing");
             expect(resolved?.author).toBe("Ada Lovelace");
+            expect(resolved?.source).toBe("Tech News Daily");
             expect(resolved?.coverPath).toBe("https://example.com/cover.jpg");
             expect(resolved?.isArticle).toBe(true);
             expect(resolved?.rawArticle?.id).toBe("article-1");

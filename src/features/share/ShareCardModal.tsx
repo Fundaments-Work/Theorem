@@ -1,9 +1,34 @@
 import { useState, useCallback, useEffect, useRef } from "react";
-import { Modal, ModalHeader, ModalBody, ModalFooter, Button, Chip, Checkbox, Spinner } from "../../ui";
+import { Modal, ModalHeader, ModalBody, ModalFooter, Button, Chip, Checkbox, Spinner, TextInput } from "../../ui";
 import { Download, Share2, CheckCircle, AlertCircle } from "lucide-react";
-import { downloadImage, shareImageNative, buildImageFilename, shareOnX, buildShareText } from "../../core/lib/share";
-import { ShareCard, type CardFormat, type CardTheme, type BookInfo, type StatsData } from "./ShareCard";
+import { downloadImage, shareImageNative, buildImageFilename } from "../../core/lib/share";
+import { ShareCard, findEmphasisRange, type CardFormat, type BookInfo, type StatsData } from "./ShareCard";
 import type { Annotation } from "../../core/types";
+
+const FOOTER_LEFT_STORAGE_KEY = "theorem-share-footer-left";
+const FOOTER_RIGHT_STORAGE_KEY = "theorem-share-footer-right";
+
+function readStoredString(key: string): string {
+    try {
+        return typeof window !== "undefined" ? (window.localStorage.getItem(key) ?? "") : "";
+    } catch {
+        return "";
+    }
+}
+
+function writeStoredString(key: string, value: string): void {
+    try {
+        if (typeof window !== "undefined") {
+            if (value) {
+                window.localStorage.setItem(key, value);
+            } else {
+                window.localStorage.removeItem(key);
+            }
+        }
+    } catch {
+        // Ignore storage quota or private browsing errors
+    }
+}
 
 interface AnnotationShareProps {
     kind: "annotation";
@@ -22,19 +47,78 @@ type ShareCardModalProps = (AnnotationShareProps | StatsShareProps) & {
 
 const CARD_W = 1080;
 
+const CARD_HEIGHTS: Record<CardFormat, number> = {
+    portrait: 1350,
+    square: 1080,
+    story: 1920,
+};
+
+const ANNOTATION_FORMAT_OPTIONS: ReadonlyArray<readonly [CardFormat, string]> = [
+    ["portrait", "Portrait (4:5)"],
+    ["story", "Story (9:16)"],
+];
+
+const STATS_FORMAT_OPTIONS: ReadonlyArray<readonly [CardFormat, string]> = [
+    ["square", "Square (1:1)"],
+    ["story", "Story (9:16)"],
+];
+
 export function ShareCardModal(props: ShareCardModalProps) {
     const { kind, onClose } = props;
     const annotation = kind === "annotation" ? (props as AnnotationShareProps).annotation : undefined;
     const book = kind === "annotation" ? (props as AnnotationShareProps).book : undefined;
     const statsData = kind === "stats" ? (props as StatsShareProps).statsData : undefined;
 
-    const [format, setFormat] = useState<CardFormat>("square");
-    const [theme, setTheme] = useState<CardTheme>("match");
+    const [format, setFormat] = useState<CardFormat>(kind === "annotation" ? "portrait" : "square");
     const [showNote, setShowNote] = useState(true);
+    const [emphasisText, setEmphasisText] = useState("");
+    const [emphasisAnchor, setEmphasisAnchor] = useState<[number, number] | null>(null);
+    const [footerLeft, setFooterLeft] = useState(() => readStoredString(FOOTER_LEFT_STORAGE_KEY));
+    const [footerRight, setFooterRight] = useState(() => readStoredString(FOOTER_RIGHT_STORAGE_KEY));
     const [isGenerating, setIsGenerating] = useState(false);
     const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
-    const cardH = format === "story" ? 1920 : 1080;
+    const handleWordSelect = useCallback((wordStart: number, wordEnd: number) => {
+        const quote = annotation?.selectedText;
+        if (!quote) return;
+
+        const currentRange = findEmphasisRange(quote, emphasisText);
+        if (emphasisAnchor) {
+            const [anchorStart, anchorEnd] = emphasisAnchor;
+            if (wordStart === anchorStart && wordEnd === anchorEnd) {
+                setEmphasisText("");
+                setEmphasisAnchor(null);
+                return;
+            }
+            const rangeStart = Math.min(anchorStart, wordStart);
+            const rangeEnd = Math.max(anchorEnd, wordEnd);
+            setEmphasisText(quote.slice(rangeStart, rangeEnd));
+            setEmphasisAnchor(null);
+            return;
+        }
+
+        if (currentRange && wordStart >= currentRange[0] && wordEnd <= currentRange[1]) {
+            setEmphasisText("");
+            setEmphasisAnchor(null);
+            return;
+        }
+
+        setEmphasisText(quote.slice(wordStart, wordEnd));
+        setEmphasisAnchor([wordStart, wordEnd]);
+    }, [annotation?.selectedText, emphasisText, emphasisAnchor]);
+
+    const handleFooterLeftChange = useCallback((value: string) => {
+        setFooterLeft(value);
+        writeStoredString(FOOTER_LEFT_STORAGE_KEY, value.trim());
+    }, []);
+
+    const handleFooterRightChange = useCallback((value: string) => {
+        setFooterRight(value);
+        writeStoredString(FOOTER_RIGHT_STORAGE_KEY, value.trim());
+    }, []);
+
+    const cardH = CARD_HEIGHTS[format];
+    const formatOptions = kind === "annotation" ? ANNOTATION_FORMAT_OPTIONS : STATS_FORMAT_OPTIONS;
 
     const containerRef = useRef<HTMLDivElement>(null);
     const cardRef = useRef<HTMLDivElement>(null);
@@ -120,14 +204,6 @@ export function ShareCardModal(props: ShareCardModalProps) {
         }
     }, [generateBlob, book, kind, onClose]);
 
-    const handleShareOnX = useCallback(() => {
-        if (kind === "annotation" && annotation) {
-            const text = buildShareText(annotation, book);
-            shareOnX(text);
-            onClose();
-        }
-    }, [kind, annotation, book, onClose]);
-
     return (
         <Modal isOpen={true} onClose={onClose} size="xl">
             <ModalHeader title={kind === "annotation" ? "Share Highlight" : "Share Reading Stats"} onClose={onClose} />
@@ -179,21 +255,25 @@ export function ShareCardModal(props: ShareCardModalProps) {
                                 book={book}
                                 statsData={statsData}
                                 format={format}
-                                theme={theme}
+                                theme="match"
                                 showNote={kind === "annotation" ? showNote : false}
+                                emphasisText={kind === "annotation" ? emphasisText : undefined}
+                                footerLeft={kind === "annotation" ? footerLeft : undefined}
+                                footerRight={kind === "annotation" ? footerRight : undefined}
+                                onWordSelect={kind === "annotation" ? handleWordSelect : undefined}
                             />
                         </div>
                     </div>
                 </div>
 
                 {/* Sidebar Options */}
-                <div className="w-full md:w-56 flex flex-col gap-5 shrink-0 justify-center">
+                <div className="w-full md:w-64 flex flex-col gap-4 shrink-0 md:max-h-[460px] md:overflow-y-auto md:pr-1">
                     <div>
-                        <h3 className="text-[11px] text-[color:var(--color-text-secondary)] mb-2.5">
+                        <h3 className="text-[11px] text-[color:var(--color-text-secondary)] mb-2">
                             Format
                         </h3>
                         <div className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
-                            {([["square", "Square (1:1)"], ["story", "Story (9:16)"]] as const).map(([val, label]) => (
+                            {formatOptions.map(([val, label]) => (
                                 <Chip
                                     key={val}
                                     active={format === val}
@@ -206,27 +286,85 @@ export function ShareCardModal(props: ShareCardModalProps) {
                         </div>
                     </div>
 
-                    <div>
-                        <h3 className="text-[11px] text-[color:var(--color-text-secondary)] mb-2.5">
-                            Theme
-                        </h3>
-                        <div className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
-                            {([["match", "App Theme"], ["dark", "Dark"], ["tinted", "Tinted"], ["sepia", "Sepia"]] as const).map(([val, label]) => (
-                                <Chip
-                                    key={val}
-                                    active={theme === val}
-                                    onClick={() => setTheme(val)}
-                                    className="w-full justify-center md:justify-start text-xs"
+                    {kind === "annotation" && annotation?.selectedText && (
+                        <div>
+                            <div className="flex items-center justify-between mb-1.5">
+                                <label
+                                    htmlFor="share-emphasis-input"
+                                    className="text-[11px] text-[color:var(--color-text-secondary)]"
                                 >
-                                    {label}
-                                </Chip>
-                            ))}
+                                    Underline phrase
+                                </label>
+                                {emphasisText && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setEmphasisText("");
+                                            setEmphasisAnchor(null);
+                                        }}
+                                        className="text-[11px] text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] cursor-pointer"
+                                    >
+                                        Clear
+                                    </button>
+                                )}
+                            </div>
+                            <TextInput
+                                id="share-emphasis-input"
+                                value={emphasisText}
+                                onChange={(e) => {
+                                    setEmphasisText(e.target.value);
+                                    setEmphasisAnchor(null);
+                                }}
+                                placeholder="Type or click words..."
+                                className="h-8 px-2.5 text-xs"
+                            />
+                            <p className="mt-1 text-[10px] leading-snug text-[color:var(--color-text-muted)]">
+                                Click a start and end word in the quote to underline.
+                            </p>
                         </div>
-                    </div>
+                    )}
+
+                    {kind === "annotation" && (
+                        <div className="flex flex-col gap-2.5">
+                            <div>
+                                <label
+                                    htmlFor="share-footer-left-input"
+                                    className="block text-[11px] text-[color:var(--color-text-secondary)] mb-1.5"
+                                >
+                                    Footer label
+                                </label>
+                                <TextInput
+                                    id="share-footer-left-input"
+                                    value={footerLeft}
+                                    onChange={(e) => handleFooterLeftChange(e.target.value)}
+                                    placeholder="Theorem Reader"
+                                    className="h-8 px-2.5 text-xs"
+                                />
+                            </div>
+                            <div>
+                                <label
+                                    htmlFor="share-footer-right-input"
+                                    className="block text-[11px] text-[color:var(--color-text-secondary)] mb-1.5"
+                                >
+                                    Handle
+                                </label>
+                                <TextInput
+                                    id="share-footer-right-input"
+                                    value={footerRight}
+                                    onChange={(e) => handleFooterRightChange(e.target.value)}
+                                    placeholder="@handle"
+                                    className="h-8 px-2.5 text-xs"
+                                />
+                            </div>
+                            <p className="text-[10px] leading-snug text-[color:var(--color-text-muted)]">
+                                Saved automatically for future highlights.
+                            </p>
+                        </div>
+                    )}
 
                     {kind === "annotation" && annotation?.noteContent && (
                         <div>
-                            <h3 className="text-[11px] text-[color:var(--color-text-secondary)] mb-2.5">
+                            <h3 className="text-[11px] text-[color:var(--color-text-secondary)] mb-2">
                                 Options
                             </h3>
                             <Checkbox
@@ -251,12 +389,6 @@ export function ShareCardModal(props: ShareCardModalProps) {
                     </div>
                 )}
                 <div className="flex-1" />
-                {kind === "annotation" && (
-                    <Button variant="ghost" onClick={handleShareOnX} disabled={isGenerating}>
-                        <Share2 className="w-4 h-4" />
-                        Share on X
-                    </Button>
-                )}
                 <Button variant="ghost" onClick={onClose}>Cancel</Button>
                 <Button variant="primary" onClick={handleDownload} disabled={isGenerating}>
                     <Download className="w-4 h-4" />

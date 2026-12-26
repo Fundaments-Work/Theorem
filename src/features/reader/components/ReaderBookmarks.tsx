@@ -71,7 +71,7 @@ export function ReaderBookmarks({
                                 >
                                     <div className="flex items-start justify-between gap-3">
                                         <div className="flex-1 min-w-0">
-                                            <p className="text-[var(--font-size-caption)] text-[color:var(--color-text-primary)] line-clamp-2 leading-snug">
+                                            <p className="text-[length:var(--font-size-caption)] text-[color:var(--color-text-primary)] line-clamp-2 leading-snug">
                                                 {bookmark.selectedText || 'Position ' + bookmark.location.substring(0, 8) + '...'}
                                             </p>
                                         </div>
@@ -88,7 +88,7 @@ export function ReaderBookmarks({
                                             <Trash2 className="w-3.5 h-3.5" />
                                         </button>
                                     </div>
-                                    <div className="flex items-center justify-between text-[var(--font-size-3xs)] text-[color:var(--color-text-muted)]">
+                                    <div className="flex items-center justify-between text-[length:var(--font-size-3xs)] text-[color:var(--color-text-muted)]">
                                         <span>{format(new Date(bookmark.createdAt), 'MMM d, yyyy')}</span>
                                         <div className="flex items-center gap-1 text-[color:var(--color-accent)] transition-opacity">
                                             <span>Jump to</span>

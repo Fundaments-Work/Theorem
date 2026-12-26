@@ -131,7 +131,7 @@ const BookmarkCard = memo(function BookmarkCard({
 
                     {/* Meta row: clean date and optional position without chip */}
                     <div className="flex items-center gap-2 mt-1.5 min-w-0">
-                        <span className="font-mono text-[var(--font-size-2xs)] text-[color:var(--color-text-muted)] shrink-0">
+                        <span className="font-mono text-[length:var(--font-size-2xs)] text-[color:var(--color-text-muted)] shrink-0">
                             {position ? `${position} · ${dateLabel}` : dateLabel}
                         </span>
 

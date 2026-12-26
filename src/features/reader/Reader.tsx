@@ -707,7 +707,7 @@ const BookReaderPage = memo(function BookReaderPage() {
     });
 
     const { recordPageTurn, setCurrentPageWordCount } = useReadingTime({
-        currentBookId,
+        currentBookId: activeDocId ?? undefined,
         addReadingTime,
         isTtsActive: ttsState === 'playing' || isExternalNarrationPlaying,
     });

@@ -479,9 +479,9 @@ fn parse_xref_table(
                 let in_use = eparts.next().unwrap_or("f");
                 if in_use == "n" {
                     if let Ok(obj_off) = offset_str.parse::<u64>() {
-                        offsets
-                            .entry(first_obj + i)
-                            .or_insert(ObjLoc::Offset(obj_off));
+                        if let Some(obj_num) = first_obj.checked_add(i) {
+                            offsets.entry(obj_num).or_insert(ObjLoc::Offset(obj_off));
+                        }
                     }
                 }
             }
@@ -543,6 +543,10 @@ fn read_object_body(
                 return None;
             }
             let header_slice = &decoded[..first];
+            // Each "(id rel_off)" pair requires at least 3 ASCII bytes (e.g. "1 0").
+            if (n as usize) > header_slice.len() / 3 + 1 {
+                return None;
+            }
             let mut cur = 0usize;
             let mut entries = Vec::with_capacity(n as usize);
             for _ in 0..n {
@@ -586,6 +590,28 @@ fn pdf_io_err(context: impl std::fmt::Display, e: std::io::Error) -> crate::erro
     }
 }
 
+pub(crate) fn resolve_pdf_target(
+    app: &tauri::AppHandle,
+    path: &str,
+) -> Result<PathBuf, crate::error::AppError> {
+    let clean = normalize_pdf_path(path);
+    let candidate = if clean.exists() {
+        clean
+    } else {
+        PathBuf::from(path)
+    };
+    crate::reader_files::authorize_reader_file(app, &candidate)
+}
+
+pub(crate) fn prefetch_pdf_structure_for_app(
+    app: &tauri::AppHandle,
+    path: String,
+) -> Result<PdfStructure, crate::error::AppError> {
+    let target = resolve_pdf_target(app, &path)?;
+    prefetch_pdf_structure_target(&target)
+}
+
+#[cfg(test)]
 pub(crate) fn prefetch_pdf_structure(path: String) -> Result<PdfStructure, crate::error::AppError> {
     let clean = normalize_pdf_path(&path);
     let target = if clean.exists() {
@@ -593,8 +619,13 @@ pub(crate) fn prefetch_pdf_structure(path: String) -> Result<PdfStructure, crate
     } else {
         PathBuf::from(&path)
     };
+    prefetch_pdf_structure_target(&target)
+}
 
-    let meta = fs::metadata(&target).map_err(|e| {
+fn prefetch_pdf_structure_target(
+    target: &std::path::Path,
+) -> Result<PdfStructure, crate::error::AppError> {
+    let meta = fs::metadata(target).map_err(|e| {
         pdf_io_err(
             format!("prefetch_pdf_structure: cannot stat '{target:?}'"),
             e,
@@ -602,7 +633,7 @@ pub(crate) fn prefetch_pdf_structure(path: String) -> Result<PdfStructure, crate
     })?;
     let file_size = meta.len();
 
-    let mut file = fs::File::open(&target).map_err(|e| {
+    let mut file = fs::File::open(target).map_err(|e| {
         pdf_io_err(
             format!("prefetch_pdf_structure: cannot open '{target:?}'"),
             e,
@@ -648,10 +679,14 @@ pub(crate) fn prefetch_pdf_structure(path: String) -> Result<PdfStructure, crate
                 // /Pages value is "<pages_obj_num> <gen> R"
                 if let Some(pages_ref_bytes) = find_dict_value(&catalog_body, b"/Pages") {
                     if let Some((pages_obj_num, _)) = parse_pdf_integer(pages_ref_bytes, 0) {
-                        if let Some(pages_body) =
-                            read_object_body(&mut file, &offsets, pages_obj_num as u32)
+                        if let Some(pages_id) =
+                            u32::try_from(pages_obj_num).ok().filter(|&id| id > 0)
                         {
-                            accurate_page_count = extract_page_count(&pages_body);
+                            if let Some(pages_body) =
+                                read_object_body(&mut file, &offsets, pages_id)
+                            {
+                                accurate_page_count = extract_page_count(&pages_body);
+                            }
                         }
                     }
                 }
@@ -705,31 +740,36 @@ fn normalize_pdf_path(raw: &str) -> PathBuf {
     PathBuf::from(s_clean)
 }
 
-pub(crate) fn read_pdf_file(path: String) -> Result<Response, crate::error::AppError> {
-    let clean = normalize_pdf_path(&path);
-    let target = if clean.exists() {
-        clean
-    } else {
-        PathBuf::from(&path)
-    };
+pub(crate) fn read_pdf_file(
+    app: &tauri::AppHandle,
+    path: String,
+) -> Result<Response, crate::error::AppError> {
+    let target = resolve_pdf_target(app, &path)?;
+    const MAX_WHOLE_PDF_READ_BYTES: u64 = 512 * 1024 * 1024;
+    let metadata = fs::metadata(&target)
+        .map_err(|e| pdf_io_err(format!("Failed to read PDF file metadata '{target:?}'"), e))?;
+    if metadata.len() > MAX_WHOLE_PDF_READ_BYTES {
+        return Err(crate::error::AppError::invalid_input(
+            "PDF file exceeds maximum direct read size",
+        ));
+    }
     let data = fs::read(&target)
         .map_err(|e| pdf_io_err(format!("Failed to read PDF file '{target:?}'"), e))?;
     Ok(Response::new(data))
 }
 
-pub(crate) fn read_pdf_file_size(path: String) -> Result<u64, crate::error::AppError> {
-    let clean = normalize_pdf_path(&path);
-    let target = if clean.exists() {
-        clean
-    } else {
-        PathBuf::from(&path)
-    };
+pub(crate) fn read_pdf_file_size(
+    app: &tauri::AppHandle,
+    path: String,
+) -> Result<u64, crate::error::AppError> {
+    let target = resolve_pdf_target(app, &path)?;
     fs::metadata(&target)
         .map(|metadata| metadata.len())
         .map_err(|e| pdf_io_err(format!("Failed to read PDF file metadata '{target:?}'"), e))
 }
 
 pub(crate) fn read_pdf_range(
+    app: &tauri::AppHandle,
     path: String,
     offset: u64,
     length: u64,
@@ -738,12 +778,7 @@ pub(crate) fn read_pdf_range(
         return Ok(Response::new(Vec::new()));
     }
 
-    let clean = normalize_pdf_path(&path);
-    let target = if clean.exists() {
-        clean
-    } else {
-        PathBuf::from(&path)
-    };
+    let target = resolve_pdf_target(app, &path)?;
 
     let metadata = fs::metadata(&target)
         .map_err(|e| pdf_io_err(format!("Failed to read PDF file metadata '{target:?}'"), e))?;
@@ -752,7 +787,10 @@ pub(crate) fn read_pdf_range(
         return Ok(Response::new(Vec::new()));
     }
 
-    let clamped_len = length.min(file_size.saturating_sub(offset));
+    const MAX_PDF_RANGE_BYTES: u64 = 256 * 1024 * 1024;
+    let clamped_len = length
+        .min(file_size.saturating_sub(offset))
+        .min(MAX_PDF_RANGE_BYTES);
     let read_len = usize::try_from(clamped_len).map_err(|_| {
         crate::error::AppError::invalid_input(format!(
             "Requested PDF range is too large for this platform: {}",
@@ -772,15 +810,19 @@ pub(crate) fn read_pdf_range(
     Ok(Response::new(buffer))
 }
 
-pub(crate) fn get_pdf_metadata(path: String) -> Result<PdfMetadata, crate::error::AppError> {
-    let metadata = fs::metadata(&path)
+pub(crate) fn get_pdf_metadata(
+    app: &tauri::AppHandle,
+    path: String,
+) -> Result<PdfMetadata, crate::error::AppError> {
+    let target = resolve_pdf_target(app, &path)?;
+    let metadata = fs::metadata(&target)
         .map_err(|e| pdf_io_err(format!("Failed to read PDF file metadata '{}'", path), e))?;
     let file_size = metadata.len();
 
     const HEAD_SIZE: u64 = 65536;
     let first_chunk_size = HEAD_SIZE.min(file_size);
 
-    let mut file = fs::File::open(&path)
+    let mut file = fs::File::open(&target)
         .map_err(|e| pdf_io_err(format!("Failed to open PDF file '{}'", path), e))?;
 
     let mut first_bytes = vec![0_u8; first_chunk_size as usize];
@@ -944,13 +986,20 @@ fn decode_pdf_string(s: &str) -> String {
 }
 
 fn decode_hex_string(hex: &str) -> Option<String> {
-    let cleaned: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
+    let cleaned: Vec<u8> = hex.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.iter().any(|b| !b.is_ascii_hexdigit()) {
+        return None;
+    }
 
-    (0..cleaned.len())
-        .step_by(2)
-        .map(|i| {
-            let byte_str = &cleaned[i..i + 2.min(cleaned.len() - i)];
-            u8::from_str_radix(byte_str, 16).ok()
+    cleaned
+        .chunks(2)
+        .map(|chunk| {
+            let mut val = 0u8;
+            for &b in chunk {
+                let nibble = (b as char).to_digit(16)? as u8;
+                val = (val << 4) | nibble;
+            }
+            Some(val)
         })
         .collect::<Option<Vec<u8>>>()
         .and_then(|bytes| {
@@ -1061,5 +1110,18 @@ mod tests {
         std::fs::write(tmp.path(), &pdf).unwrap();
         let structure = prefetch_pdf_structure(tmp.path().to_string_lossy().into_owned()).unwrap();
         assert_eq!(structure.total_pages, 42);
+    }
+
+    #[test]
+    fn objstm_and_xref_overflow_and_hex_utf8_do_not_panic() {
+        let xref_bytes = b"xref\n4294967290 10\n0000000010 00000 n \n";
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), xref_bytes).unwrap();
+        let mut f = fs::File::open(tmp.path()).unwrap();
+        assert!(parse_xref_table(&mut f, xref_bytes.len() as u64, 0).is_none());
+
+        assert!(decode_hex_string("feff0041").as_deref() == Some("A"));
+        assert!(decode_hex_string("zzzz").is_none());
+        assert!(decode_hex_string("feff00410").is_some());
     }
 }

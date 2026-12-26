@@ -235,11 +235,7 @@ export function buildFrontmatter(title: string, author?: string, tags: string[] 
     return out;
 }
 
-// Auto-initialize WASM client eagerly in browser environment
-const envProcess = (globalThis as Record<string, any>).process;
-if (typeof window !== "undefined" && !envProcess?.versions?.node && !wasmReady) {
-    initTheoremCoreWasm().catch(() => {});
-}
+// WASM client is initialized lazily by callers (e.g. search) when needed.
 
 /** Shared Rust goal/XP rules. Initialization is owned by the lazy rhythm bridge. */
 export function evaluateReadingRhythm(request: unknown): import("./reading-rhythm").RhythmProgress {

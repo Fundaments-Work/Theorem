@@ -17,7 +17,7 @@ const PURIFY_CONFIG: Config = {
     ALLOW_DATA_ATTR: false,
 };
 
-const UNSAFE_CSS_VALUE_RE = /url\s*\(|expression\s*\(|@import|-moz-binding|behavior\s*:/i;
+const UNSAFE_CSS_VALUE_RE = /url\s*\(|expression\s*\(|@import|-moz-binding|behavior\s*:|position\s*:\s*(?:fixed|absolute|sticky)|z-index\s*:|inset\s*:/i;
 
 let hooksRegistered = false;
 
@@ -36,6 +36,13 @@ function ensureSanitizeHooks(): void {
         }
         if (attrName === "style" && UNSAFE_CSS_VALUE_RE.test(data.attrValue)) {
             data.keepAttr = false;
+        }
+    });
+    DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+        if (node instanceof Element && node.tagName === "A") {
+            if (node.getAttribute("target") === "_blank") {
+                node.setAttribute("rel", "noopener noreferrer");
+            }
         }
     });
 }

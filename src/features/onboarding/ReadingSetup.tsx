@@ -47,7 +47,7 @@ export function ReadingSetup({ onComplete }: { onComplete: (destination?: Destin
             />
         );
     }
-    const back=<IconButton label="Back" className="min-h-11 min-w-11" icon={<ArrowLeft className="h-5 w-5" />} onClick={()=>go(step-1)} disabled={busy} />;
+    const back=<IconButton label="Back" className="min-h-11 min-w-11 sm:min-h-11 sm:min-w-11" icon={<ArrowLeft className="h-5 w-5" />} onClick={()=>go(step-1)} disabled={busy} />;
     const visual=step===0 ? <ReaderIllustration /> : step===2 ? <LibraryIllustration /> : <div className="flex w-full flex-col items-center gap-5">
         <div className="flex items-baseline gap-3"><span className="font-mono text-7xl text-[color:var(--color-accent)] sm:text-8xl">{days}</span><span className="text-sm text-[color:var(--color-text-secondary)]">days / week</span></div>
         <div className="flex w-full max-w-[320px] gap-2">{[1,2,3,4,5,6,7].map(day=><span key={day} className={cn("h-2 flex-1",day<=days ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]")} />)}</div>

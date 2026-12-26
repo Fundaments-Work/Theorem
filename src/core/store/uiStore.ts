@@ -22,6 +22,7 @@ interface UIStore extends UIState {
         status: UIState["deviceSyncStatus"],
         message?: string,
         syncedAt?: string,
+        activeSyncPeerId?: string,
     ) => void;
     setDownloadingBook: (bookId?: string) => void;
     setPendingReaderLocation: (location?: string) => void;
@@ -49,6 +50,7 @@ export const useUIStore = create<UIStore>()(
         deviceSyncStatus: "idle",
         deviceSyncMessage: undefined,
         deviceSyncAt: undefined,
+        activeSyncPeerId: undefined,
         downloadingBookId: undefined,
         pendingReaderLocation: undefined,
         pendingReaderListen: false,
@@ -95,8 +97,8 @@ export const useUIStore = create<UIStore>()(
         setError: (error) => set({ error }),
         setVaultSyncStatus: (vaultSyncStatus, vaultSyncMessage, vaultSyncAt) =>
             set({ vaultSyncStatus, vaultSyncMessage, vaultSyncAt }),
-        setDeviceSyncStatus: (deviceSyncStatus, deviceSyncMessage, deviceSyncAt) =>
-            set({ deviceSyncStatus, deviceSyncMessage, deviceSyncAt }),
+        setDeviceSyncStatus: (deviceSyncStatus, deviceSyncMessage, deviceSyncAt, activeSyncPeerId) =>
+            set({ deviceSyncStatus, deviceSyncMessage, deviceSyncAt, activeSyncPeerId }),
         setDownloadingBook: (bookId) => set({ downloadingBookId: bookId }),
         setPendingReaderLocation: (location) => set({ pendingReaderLocation: location }),
         setPendingReaderListen: (listen) => set({ pendingReaderListen: listen }),

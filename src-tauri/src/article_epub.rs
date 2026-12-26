@@ -37,6 +37,109 @@ fn looks_like_markup(s: &str) -> bool {
     false
 }
 
+fn strip_tag_block(input: &str, tag: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+
+    while let Some(rel) = lower[cursor..].find(&open) {
+        let start = cursor + rel;
+        let after = start + open.len();
+        let next = lower.as_bytes().get(after).copied();
+        if !matches!(
+            next,
+            None | Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'\x0c')
+        ) {
+            out.push_str(&input[cursor..after]);
+            cursor = after;
+            continue;
+        }
+        out.push_str(&input[cursor..start]);
+        if let Some(rel_end) = lower[after..].find(&close) {
+            cursor = after + rel_end + close.len();
+        } else if let Some(rel_gt) = input[after..].find('>') {
+            cursor = after + rel_gt + 1;
+        } else {
+            cursor = input.len();
+            break;
+        }
+    }
+    if cursor < input.len() {
+        out.push_str(&input[cursor..]);
+    }
+    out
+}
+
+fn sanitize_article_xhtml_fragment(raw: &str) -> String {
+    const BLOCKED_TAGS: &[&str] = &[
+        "script",
+        "iframe",
+        "frame",
+        "frameset",
+        "object",
+        "embed",
+        "applet",
+        "base",
+        "foreignobject",
+    ];
+    let mut s = raw.to_string();
+    for &tag in BLOCKED_TAGS {
+        s = strip_tag_block(&s, tag);
+    }
+
+    // Neutralize inline event handlers and unsafe URL schemes in attributes.
+    let lower = s.to_ascii_lowercase();
+    let mut cleaned = String::with_capacity(s.len());
+    let mut i = 0;
+    let bytes = s.as_bytes();
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace()
+            && i + 3 < bytes.len()
+            && lower.as_bytes()[i + 1] == b'o'
+            && lower.as_bytes()[i + 2] == b'n'
+            && lower.as_bytes()[i + 3].is_ascii_alphabetic()
+        {
+            let mut j = i + 3;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
+                j += 1;
+            }
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                cleaned.push(' ');
+                cleaned.push_str("data-removed-handler");
+                i = j;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        cleaned.push(ch);
+        i += ch.len_utf8();
+    }
+
+    let cleaned_lower = cleaned.to_ascii_lowercase();
+    let mut out = cleaned;
+    for scheme in ["javascript:", "vbscript:", "data:text/html"] {
+        if cleaned_lower.contains(scheme) {
+            let mut rebuilt = String::with_capacity(out.len());
+            let mut pos = 0;
+            let ol = out.to_ascii_lowercase();
+            while let Some(rel) = ol[pos..].find(scheme) {
+                let idx = pos + rel;
+                rebuilt.push_str(&out[pos..idx]);
+                rebuilt.push_str("blocked:");
+                pos = idx + scheme.len();
+            }
+            rebuilt.push_str(&out[pos..]);
+            out = rebuilt;
+        }
+    }
+    out
+}
+
 fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -128,10 +231,7 @@ pre {
     let title_escaped = escape_xml(&payload.title);
     let author_escaped = escape_xml(payload.author.as_deref().unwrap_or("Unknown Author"));
     let url_escaped = escape_xml(payload.url.as_deref().unwrap_or(""));
-    let date_str = payload
-        .published_at
-        .clone()
-        .unwrap_or_else(|| "2026-01-01".to_string());
+    let date_str = escape_xml(payload.published_at.as_deref().unwrap_or("2026-01-01"));
 
     // 4. OEBPS/content.opf
     zip.start_file("OEBPS/content.opf", deflated_options)
@@ -195,15 +295,22 @@ pre {
     zip.start_file("OEBPS/article.xhtml", deflated_options)
         .map_err(|e| format!("Failed to write article.xhtml: {e}"))?;
 
+    let sanitized_markup;
     let body_html = if looks_like_markup(&payload.content) {
-        &payload.content
+        sanitized_markup = sanitize_article_xhtml_fragment(&payload.content);
+        &sanitized_markup
     } else {
         // Wrap plain text in paragraphs
-        &format!("<p>{}</p>", escape_xml(&payload.content))
+        sanitized_markup = format!("<p>{}</p>", escape_xml(&payload.content));
+        &sanitized_markup
     };
 
     let cover_tag = if let Some(ref cover) = payload.cover_image_url {
-        if !cover.is_empty() && !payload.content.contains(cover) {
+        let lower_cover = cover.trim().to_ascii_lowercase();
+        let is_safe_cover = !lower_cover.starts_with("javascript:")
+            && !lower_cover.starts_with("vbscript:")
+            && !lower_cover.starts_with("data:text/html");
+        if is_safe_cover && !cover.is_empty() && !payload.content.contains(cover) {
             format!("<p><img src=\"{}\" alt=\"\"/></p>\n  ", escape_xml(cover))
         } else {
             String::new()
@@ -319,5 +426,26 @@ mod tests {
         let mut mime_str = String::new();
         mimetype.read_to_string(&mut mime_str).unwrap();
         assert_eq!(mime_str, "application/epub+zip");
+    }
+
+    #[test]
+    fn test_article_epub_strips_dangerous_markup_and_schemes() {
+        let payload = ArticleEpubPayload {
+            title: "XSS Test".to_string(),
+            author: None,
+            content: r#"<p onclick="alert(1)">Hi</p><script>evil()</script><a href="javascript:alert(2)">x</a>"#.to_string(),
+            url: None,
+            cover_image_url: Some("javascript:alert(3)".to_string()),
+            published_at: None,
+        };
+        let bytes = create_article_epub_bytes(&payload).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut xhtml = archive.by_name("OEBPS/article.xhtml").unwrap();
+        let mut text = String::new();
+        xhtml.read_to_string(&mut text).unwrap();
+        assert!(!text.contains("<script"));
+        assert!(!text.contains("evil()"));
+        assert!(!text.contains("onclick="));
+        assert!(!text.contains("javascript:"));
     }
 }

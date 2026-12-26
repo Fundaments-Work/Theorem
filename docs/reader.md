@@ -49,6 +49,8 @@ Reader.tsx
 9. The iframe is mounted inside the `foliate-view` element's shadow DOM
 10. `paginator.js` measures `#container` (grid-determined, no layout settle needed) and columnizes
 
+**Iframe sandbox & WebKit interaction:** `paginator.js` and `fixed-layout.js` use `sandbox="allow-same-origin"` on Chromium, Android WebView, WebView2, and jsdom, and add `allow-scripts` solely on AppleWebKit/WebKitGTK engines (`/AppleWebKit/i.test(ua) && !/(Chrome|Chromium|Edg|OPR|Android|jsdom)/i.test(ua)`) to avoid WebKit Bug 218086 where parent-attached DOM listeners on sandboxed iframes are dropped. All book documents still pass `sanitizeBookDocument` and carry injected `script-src 'none'` CSP.
+
 **Zoom:** Applied to the iframe document before column calculation. `applyZoomToDocument()` runs inside the `load` event handler, before `beforeRender()` and `columnize()`. After navigation, `applyZoomSync()` re-applies zoom as a safety net (harmless redundancy).
 
 ## Theorem Lens (Footnote & Citation Peek Portals)

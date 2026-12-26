@@ -333,19 +333,14 @@ fn parse_ordered_spine_hrefs(xml: &str) -> Vec<String> {
 
 #[tauri::command]
 pub async fn search_book_content(
+    app: tauri::AppHandle,
     path: String,
     query: String,
     match_case: Option<bool>,
     whole_word: Option<bool>,
 ) -> Result<BookSearchResult, crate::error::AppError> {
     let start = std::time::Instant::now();
-    let file_path = std::path::PathBuf::from(path);
-    if !file_path.exists() {
-        return Err(crate::error::AppError::not_found(format!(
-            "File not found: {}",
-            file_path.display()
-        )));
-    }
+    let file_path = crate::reader_files::authorize_reader_file(&app, std::path::Path::new(&path))?;
 
     let is_match_case = match_case.unwrap_or(false);
     let is_whole_word = whole_word.unwrap_or(false);

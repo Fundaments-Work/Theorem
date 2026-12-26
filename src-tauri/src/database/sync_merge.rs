@@ -313,6 +313,7 @@ const DEVICE_LOCAL_BOOK_FIELDS: &[&str] = &[
     "storagePath",
     "storage_path",
     "syncedWithoutFile",
+    "sourceFolders",
 ];
 
 /// The book as a peer may describe it: device-local fields removed, and a
@@ -840,7 +841,7 @@ fn merge_sync_entries_rows(
                     .or_else(|| {
                         connection
                             .query_row(
-                                "SELECT content_hash FROM books WHERE id = ?1",
+                                "SELECT json_extract(metadata_json, '$.contentHash') FROM book_metadata WHERE book_id = ?1",
                                 params![id],
                                 |row| row.get::<_, Option<String>>(0),
                             )
@@ -856,9 +857,10 @@ fn merge_sync_entries_rows(
                 )?;
                 deleted_books.push(id.to_string());
                 if let Some(hash) = tombstone_hash {
-                    tombstoned_book_hashes.insert(hash.clone());
-                    let mut stmt =
-                        connection.prepare("SELECT id FROM books WHERE content_hash = ?1")?;
+                    tombstoned_book_hashes.insert(hash.to_lowercase());
+                    let mut stmt = connection.prepare(
+                        "SELECT book_id FROM book_metadata WHERE LOWER(json_extract(metadata_json, '$.contentHash')) = LOWER(?1)",
+                    )?;
                     let dup_ids: Vec<String> = stmt
                         .query_map(params![hash], |row| row.get::<_, String>(0))?
                         .filter_map(Result::ok)
@@ -1994,6 +1996,30 @@ mod tests {
         assert_eq!(local_meta["id"], "local-uuid");
         assert_eq!(local_meta["progress"], 0.6);
         assert_eq!(local_meta["syncedWithoutFile"], false);
+    }
+
+    #[test]
+    fn tombstone_with_content_hash_deletes_matching_duplicate_in_book_metadata() {
+        let conn = setup_db();
+        sqlite_save_book_metadata_inner(
+            &conn,
+            "local-dup",
+            r#"{"id":"local-dup","title":"Dune","author":"Frank Herbert","contentHash":"SAMEHASH123"}"#,
+        )
+        .unwrap();
+
+        let mut entries = std::collections::HashMap::new();
+        entries.insert(
+            "tomb:book:remote-id".to_string(),
+            r#"{"entityType":"book","entityId":"remote-id","deletedAt":"2026-11-02T00:00:00Z","contentHash":"samehash123"}"#.to_string(),
+        );
+
+        let res = sqlite_merge_sync_entries_inner(&conn, entries).unwrap();
+        assert!(res.deleted_books.contains(&"local-dup".to_string()));
+        assert_eq!(
+            sqlite_get_book_metadata_inner(&conn, "local-dup").unwrap(),
+            None
+        );
     }
 
     #[test]

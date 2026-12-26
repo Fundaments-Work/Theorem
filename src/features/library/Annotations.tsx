@@ -181,7 +181,7 @@ const AnnotationCard = memo(function AnnotationCard({
             popover={shareId === annotation.id ? (
                 <ShareMenu
                     annotation={annotation}
-                    book={source ? { title: source.title, author: source.author } : undefined}
+                    book={source ? { title: source.title, author: source.author, source: source.source } : undefined}
                     onClose={() => onShare(null)}
                 />
             ) : undefined}
