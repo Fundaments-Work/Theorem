@@ -1,0 +1,223 @@
+// @vitest-environment jsdom
+/** Whole web Cloud Sync rounds against a small stand-in for the server and its
+ *  object storage. Crypto and zstd are identity functions; everything else,
+ *  the stores and the merge included, is the real code. */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Annotation, Collection, DeletionTombstone, RssArticle, RssFeed, VocabularyTerm } from "../src/core/types";
+
+const h = vi.hoisted(() => ({ idb: new Map<string, unknown>() }));
+vi.mock("idb-keyval", () => ({
+    get: async (k: string) => h.idb.get(k),
+    set: async (k: string, v: unknown) => { h.idb.set(k, structuredClone(v)); },
+    del: async (k: string) => { h.idb.delete(k); },
+    createStore: () => ({}),
+}));
+vi.mock("fzstd", () => ({ decompress: (b: Uint8Array) => b }));
+vi.mock("../src/core/lib/theorem-core", () => ({ initTheoremCoreWasm: async () => true }));
+vi.mock("../src/core/lib/storage", async (original) => ({
+    ...(await original<typeof import("../src/core/lib/storage")>()),
+    getBookData: async () => null,
+    saveBookData: async () => "",
+}));
+vi.mock("../src/core/wasm/theorem_core.js", async () => {
+    const { createHash } = await import("node:crypto");
+    return {
+        wasm_cloud_blinded_entity_hmac: (_d: string, k: string) => `hmac-${k}`,
+        wasm_cloud_blinded_object_hmac: (_d: string, b: Uint8Array) => createHash("sha256").update(b).digest("hex"),
+        wasm_cloud_decrypt_delta: (_d: string, _u: string, _e: number, _dev: string, ct: Uint8Array) => ct,
+        wasm_cloud_encrypt_delta: (_d: string, _u: string, _e: number, _dev: string, pt: Uint8Array) => pt,
+        wasm_cloud_encrypt_object: (_d: string, _u: string, _e: number, _h: string, pt: Uint8Array) => pt,
+        wasm_cloud_decrypt_object: (_d: string, _u: string, _e: number, hmac: string, ct: Uint8Array) => {
+            if (createHash("sha256").update(ct).digest("hex") !== hmac) throw new Error("damaged");
+            return ct;
+        },
+        wasm_cloud_zstd_raw_frame: (b: Uint8Array) => b,
+        wasm_cloud_blinded_blob_hmac: vi.fn(), wasm_cloud_decrypt_blob: vi.fn(),
+        wasm_cloud_encrypt_blob_framed: vi.fn(), wasm_cloud_setup_key: vi.fn(), wasm_cloud_unlock_key: vi.fn(),
+    };
+});
+
+import { errorKind } from "../src/core/lib/error-kind";
+import { useLibraryStore, useRssStore, useSettingsStore, useVocabularyStore } from "../src/core/store";
+import { webCloudSyncNow, webFetchAccountStatus } from "../src/core/lib/web-cloud-sync";
+
+const STATE = "theorem-web-cloud-state:u1";
+const DEK = "theorem_web_cloud_dek:u1";
+const LONG = "x".repeat(20_000);
+
+interface Envelope {
+    entries: Record<string, string>;
+    externalObjects: Record<string, string>;
+    deletedKeys: string[];
+}
+interface Prepare { objects: Array<{ objHmac: string; sizeBytes: number }>; deltaSizeBytes: number }
+interface Commit { baseSeq: number; deletedMarkers: Array<{ entityHmac: string; deletedAtMs: number }> }
+
+const server = {
+    deltas: [] as Uint8Array[],
+    r2: new Map<string, Uint8Array>(),
+    prepares: [] as Prepare[],
+    commits: [] as Commit[],
+    /** Replies used up before the server answers normally. */
+    prepareReplies: [] as Response[],
+    commitReplies: [] as Response[],
+    /** Status for a URL containing the text, instead of the normal reply. */
+    statusFor: null as { text: string; status: number } | null,
+    checkpointDownloadUrl: null as string | null,
+    extraTargets: [] as Array<{ key: string; uploadUrl: string }>,
+    keyEpoch: 1,
+};
+
+const reply = (data: unknown, status = 200) => ({
+    ok: status >= 200 && status < 300, status, json: async () => data,
+}) as unknown as Response;
+
+const envelope = (index: number) => JSON.parse(new TextDecoder().decode(server.deltas[index])) as Envelope;
+const saved = () => h.idb.get(STATE) as { lastCloudSeq: number; markers: Record<string, string> } | undefined;
+
+/** A delta another device pushed; values above the inline limit are objects. */
+function pushFromAnotherDevice(entries: Record<string, unknown>, objects: Record<string, string> = {}): void {
+    server.deltas.push(new TextEncoder().encode(JSON.stringify({
+        formatVersion: 1, protocol: 6, uid: "u1", deviceId: "desktop", keyEpoch: 1, sentAtMs: Date.now(),
+        entries: Object.fromEntries(Object.entries(entries).map(([k, v]) => [k, JSON.stringify(v)])),
+        externalObjects: objects, deletedKeys: [],
+    })));
+}
+
+function resetStores(): void {
+    useLibraryStore.setState({ books: [], annotations: [], collections: [], deletionTombstones: [] });
+    useRssStore.setState({ feeds: [], articles: [], deletionTombstones: [] });
+    useVocabularyStore.setState({ vocabularyTerms: [] });
+    const { settings, stats, settingsLastModifiedAt } = useSettingsStore.getInitialState();
+    useSettingsStore.setState({ settings, stats, settingsLastModifiedAt });
+}
+
+/** The same account in another browser that has nothing yet. */
+function openAnotherBrowser(): void {
+    resetStores();
+    h.idb.delete(STATE);
+}
+
+const at = "2026-06-01T00:00:00.000Z";
+const annotation = (id: string, noteContent = "note"): Annotation => ({
+    id, bookId: "b1", type: "note", location: "epubcfi(/1)", noteContent, createdAt: at, updatedAt: at,
+} as unknown as Annotation);
+const collection = (id: string): Collection => ({ id, name: id, bookIds: [], kind: "general", createdAt: at, updatedAt: at } as unknown as Collection);
+const tombstone = (entityType: DeletionTombstone["entityType"], entityId: string): DeletionTombstone =>
+    ({ entityType, entityId, deletedAt: new Date(Date.now() - 60_000).toISOString() });
+const term = (id: string): VocabularyTerm => ({
+    id, term: id, normalizedTerm: id, language: "en", meanings: [], providerHistory: [], createdAt: at,
+} as unknown as VocabularyTerm);
+const feed = (id: string): RssFeed => ({ id, title: id, url: `https://example.com/${id}`, addedAt: at, unreadCount: 0 } as unknown as RssFeed);
+const article = (id: string, extra: Partial<RssArticle> = {}): RssArticle => ({
+    id, feedId: "f1", title: id, url: `https://example.com/a/${id}`, content: "<p>text</p>", fetchedAt: at,
+    isRead: false, isFavorite: false, isSaved: false, ...extra,
+} as unknown as RssArticle);
+
+beforeEach(() => {
+    h.idb.clear();
+    server.deltas = [];
+    server.r2.clear();
+    server.prepares = [];
+    server.commits = [];
+    server.prepareReplies = [];
+    server.commitReplies = [];
+    server.statusFor = null;
+    server.checkpointDownloadUrl = null;
+    server.extraTargets = [];
+    server.keyEpoch = 1;
+    resetStores();
+    sessionStorage.setItem(DEK, JSON.stringify({ uid: "u1", keyEpoch: 1, dekB64: "ZGVr" }));
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+        const url = String(input);
+        if (server.statusFor && url.includes(server.statusFor.text)) return reply({ title: "no" }, server.statusFor.status);
+        if (url.endsWith("/v1/me")) return reply({ uid: "u1", email: null, keyEpoch: server.keyEpoch });
+        if (url.includes("/v1/sync/pull")) {
+            const since = Number(new URL(url).searchParams.get("since"));
+            return reply({
+                keyEpoch: 1, latestSeq: server.deltas.length, serverTimeMs: Date.now(),
+                activeCheckpointSeq: 0, checkpointDownloadUrl: server.checkpointDownloadUrl,
+                deltas: server.deltas
+                    .map((_, i) => ({ seq: i + 1, deviceId: "d", sizeBytes: 1, downloadUrl: `https://r2/delta/${i}` }))
+                    .filter((d) => d.seq > since),
+            });
+        }
+        if (url.endsWith("/push/prepare")) {
+            const body = JSON.parse(String(init!.body)) as Prepare;
+            server.prepares.push(body);
+            const canned = server.prepareReplies.shift();
+            if (canned) return canned;
+            return reply({
+                reservationId: "r", deltaTarget: { key: "d", uploadUrl: "https://r2/pending" },
+                objectTargets: [
+                    ...body.objects.map((o) => ({
+                        key: `users/u1/objects/${o.objHmac}.enc`, uploadUrl: `https://r2/users/u1/objects/${o.objHmac}.enc`,
+                    })),
+                    ...server.extraTargets,
+                ],
+            });
+        }
+        if (init?.method === "PUT") {
+            server.r2.set(url, init.body as Uint8Array);
+            return reply({});
+        }
+        if (url.endsWith("/push/commit")) {
+            const body = JSON.parse(String(init!.body)) as Commit;
+            const canned = server.commitReplies.shift();
+            if (canned) return canned;
+            if (body.baseSeq !== server.deltas.length) return reply({ code: "seq_conflict" }, 409);
+            server.commits.push(body);
+            server.deltas.push(server.r2.get("https://r2/pending")!);
+            return reply({ seq: server.deltas.length, keyEpoch: 1, serverTimeMs: 1 });
+        }
+        const object = /\/v1\/sync\/objects\/(.+)$/.exec(url);
+        if (object) return reply({ downloadUrl: `https://r2/users/u1/objects/${object[1]}.enc` });
+        const delta = /^https:\/\/r2\/delta\/(\d+)$/.exec(url);
+        const bytes = delta ? server.deltas[Number(delta[1])] : server.r2.get(url);
+        if (!bytes) return reply({}, 404);
+        return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array(bytes).buffer } as unknown as Response;
+    });
+});
+
+describe("large entries, stored as objects", () => {
+    it("reach another browser", async () => {
+        useLibraryStore.setState({ annotations: [annotation("big", LONG), annotation("small")] });
+        await webCloudSyncNow();
+        expect(Object.keys(envelope(0).externalObjects)).toEqual(["anno:b1:big"]);
+
+        openAnotherBrowser();
+        await webCloudSyncNow();
+        expect(useLibraryStore.getState().annotations.map((a) => a.id).sort()).toEqual(["big", "small"]);
+    });
+
+    it("are not committed when the server asks for an object this push does not have", async () => {
+        server.extraTargets = [{ key: "users/u1/objects/unknown.enc", uploadUrl: "https://r2/unknown" }];
+        useLibraryStore.setState({ annotations: [annotation("big", LONG)] });
+        await expect(webCloudSyncNow()).rejects.toThrow();
+        expect(server.commits).toEqual([]);
+        expect(saved()?.markers ?? {}).toEqual({});
+    });
+
+    it("are not committed when an upload fails, and go out in the next round", async () => {
+        useLibraryStore.setState({ annotations: [annotation("big", LONG)] });
+        server.statusFor = { text: "r2/users/u1/objects", status: 500 };
+        await expect(webCloudSyncNow()).rejects.toThrow();
+        expect(server.commits).toEqual([]);
+        server.statusFor = null;
+        await webCloudSyncNow();
+        expect(Object.keys(envelope(0).externalObjects)).toEqual(["anno:b1:big"]);
+    });
+
+    it("recorded as sent by a version that never uploaded them are sent again, once", async () => {
+        useLibraryStore.setState({ annotations: [annotation("big", LONG), annotation("small")] });
+        h.idb.set(STATE, {
+            keyEpoch: 1, lastCloudSeq: 0, lastCloudSyncAt: null,
+            markers: { "anno:b1:big": at, "anno:b1:small": at },
+        });
+        await webCloudSyncNow();
+        expect(Object.keys(envelope(0).externalObjects)).toEqual(["anno:b1:big"]);
+        expect(envelope(0).entries).toEqual({});
+        await webCloudSyncNow();
+        expect(server.deltas).toHaveLength(1);
+    });
+});

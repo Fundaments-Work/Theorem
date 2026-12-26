@@ -64,6 +64,12 @@ interface PersistedWebSyncState {
     lastCloudSeq: number;
     lastCloudSyncAt: string | null;
     markers: Record<string, string>;
+    /**
+     * Set once every large entry held here was uploaded. Versions before it
+     * recorded those as sent without uploading them, so a position without it
+     * offers them again.
+     */
+    objectsUploaded?: boolean;
 }
 
 interface DeltaEnvelopePayload {
@@ -171,6 +177,7 @@ async function loadSyncState(uid: string): Promise<PersistedWebSyncState> {
                 lastCloudSeq: saved.lastCloudSeq || 0,
                 lastCloudSyncAt: saved.lastCloudSyncAt ?? null,
                 markers: saved.markers ?? {},
+                objectsUploaded: saved.objectsUploaded,
             };
         }
     } catch {
@@ -304,6 +311,7 @@ export async function webCloudKeySetup(
         lastCloudSeq: resetExisting ? 0 : prev.lastCloudSeq,
         lastCloudSyncAt: prev.lastCloudSyncAt,
         markers: resetExisting ? {} : prev.markers,
+        objectsUploaded: prev.objectsUploaded,
     });
     return { keyEpoch: stored.keyEpoch, recoveryWords: parsed.recoveryWords };
 }
@@ -349,8 +357,15 @@ function toMarkerString(val: string | Date | undefined | null, fallback = ""): s
     return val instanceof Date ? val.toISOString() : String(val);
 }
 
+/** Whether an entry is stored as an object of its own instead of inside the delta. */
+function isExternal(value: string): boolean {
+    return value.length > EXTERNAL_OBJECT_THRESHOLD_BYTES
+        || new TextEncoder().encode(value).byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES;
+}
+
 async function collectChangedEntries(
     existingMarkers: Record<string, string>,
+    objectsUploaded: boolean,
 ): Promise<{
     changed: Array<{ key: string; value: string; marker: string }>;
     deletedKeys: string[];
@@ -394,7 +409,8 @@ async function collectChangedEntries(
         deletedKeys.push(`${tomb.entityType}:${tomb.entityId}`);
     }
 
-    const changed = candidates.filter((c) => existingMarkers[c.key] !== c.marker);
+    const changed = candidates.filter((c) => existingMarkers[c.key] !== c.marker
+        || (!objectsUploaded && isExternal(c.value)));
     return { changed, deletedKeys };
 }
 
@@ -512,6 +528,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
     let mergedEntries = 0;
     let pushedSeq: number | null = null;
     const nextMarkers = { ...syncState.markers };
+    let objectsUploaded = syncState.objectsUploaded ?? false;
 
     for (let attempt = 0; attempt <= 2; attempt++) {
         // 1. Paginate unseen encrypted deltas and external objects.
@@ -623,6 +640,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             lastCloudSeq,
             lastCloudSyncAt: syncState.lastCloudSyncAt,
             markers: nextMarkers,
+            objectsUploaded,
         });
 
         // 2. Upload any local web book files missing from R2, then push changed metadata/annotations.
@@ -630,8 +648,9 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64, nextMarkers);
         }
 
-        const { changed, deletedKeys } = await collectChangedEntries(nextMarkers);
+        const { changed, deletedKeys } = await collectChangedEntries(nextMarkers, objectsUploaded);
         if (changed.length === 0 && deletedKeys.length === 0) {
+            objectsUploaded = true;
             break;
         }
         const inlineEntries: Record<string, string> = {};
@@ -702,9 +721,10 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         const prep = (await prepRes.json()) as PushPrepareResponse;
 
         for (const target of prep.objectTargets) {
-            const objHmac = target.key.split("/").pop() ?? "";
-            const ct = extPayloads.get(objHmac);
-            if (!ct) continue;
+            // The key names the object by its HMAC ("…/{objHmac}.enc").
+            const ct = [...extPayloads].find(([objHmac]) => target.key.includes(objHmac))?.[1];
+            // Committing would record an object nobody uploaded.
+            if (!ct) throw new Error("Cloud Sync asked for an object that is not part of this upload");
             const putObj = await fetch(target.uploadUrl, {
                 method: "PUT",
                 body: new Uint8Array(ct),
@@ -741,6 +761,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         // Only a committed push proves these entries reached the cloud; a
         // failed or retried commit must find them still changed.
         Object.assign(nextMarkers, pushedMarkers);
+        objectsUploaded = true;
         break;
     }
 
@@ -750,6 +771,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         lastCloudSeq,
         lastCloudSyncAt: nowIso,
         markers: nextMarkers,
+        objectsUploaded,
     });
 
     return {
