@@ -41,6 +41,15 @@ import { CloudSyncError, type CloudSyncOutcome } from "./cloud-sync";
 const SYNC_PROTOCOL = 6;
 const WEB_DEVICE_ID = "web";
 const EXTERNAL_OBJECT_THRESHOLD_BYTES = 16 * 1024;
+/** What the server accepts in one push. */
+const MAX_PUSH_OBJECTS = 1_000;
+const MAX_PUSH_OBJECT_BYTES = 64 * 1024 * 1024;
+const MAX_PUSH_DELETIONS = 5_000;
+/** Entry bytes inside one delta, as in the native client: escaping can double them. */
+const MAX_DELTA_INLINE_BYTES = 12 * 1024 * 1024;
+/** Room for what encryption adds to an object. */
+const OBJECT_OVERHEAD_BYTES = 64;
+const OBJECT_UPLOADS_AT_ONCE = 6;
 const SESSION_DEK_PREFIX = "theorem_web_cloud_dek:";
 const WEB_SYNC_STATE_PREFIX = "theorem-web-cloud-state:";
 
@@ -67,7 +76,7 @@ interface PersistedWebSyncState {
     lastCloudSyncAt: string | null;
     markers: Record<string, string>;
     /**
-     * Set once every large entry held here was uploaded. Versions before it
+     * The markers of large entries can be trusted. Versions before this field
      * recorded those as sent without uploading them, so a position without it
      * offers them again.
      */
@@ -404,10 +413,11 @@ function toMarkerString(val: string | Date | undefined | null, fallback = ""): s
     return val instanceof Date ? val.toISOString() : String(val);
 }
 
+const byteLength = (text: string) => new TextEncoder().encode(text).byteLength;
+
 /** Whether an entry is stored as an object of its own instead of inside the delta. */
 function isExternal(value: string): boolean {
-    return value.length > EXTERNAL_OBJECT_THRESHOLD_BYTES
-        || new TextEncoder().encode(value).byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES;
+    return byteLength(value) > EXTERNAL_OBJECT_THRESHOLD_BYTES;
 }
 
 /** One entry this browser can push. `marker` is what the sync state remembers of it. */
@@ -441,7 +451,9 @@ function heldAsPulled(candidate: PushCandidate, pulled: string | undefined): boo
 
 /**
  * What the cloud does not have yet. Entries held just as they were `pulled`
- * are in the cloud, so their markers are recorded in `markers` instead.
+ * are in the cloud, so their markers are recorded in `markers` instead. Unless
+ * `objectsUploaded`, the markers of large entries are dropped: nothing proves
+ * those were uploaded.
  */
 async function collectChangedEntries(
     markers: Record<string, string>,
@@ -500,7 +512,8 @@ async function collectChangedEntries(
             markers[c.key] = c.marker;
             return false;
         }
-        return markers[c.key] !== c.marker || (!objectsUploaded && isExternal(c.value));
+        if (!objectsUploaded && isExternal(c.value)) delete markers[c.key];
+        return markers[c.key] !== c.marker;
     });
 }
 
@@ -588,6 +601,42 @@ async function uploadMissingWebBookBlobs(
     }
 }
 
+/** Splits entries into deltas that each stay within what one push may hold. */
+function splitIntoDeltas(entries: PushCandidate[]): PushCandidate[][] {
+    const deltas: PushCandidate[][] = [];
+    let current: PushCandidate[] = [];
+    let used = { inline: 0, objects: 0, objectBytes: 0, deletions: 0 };
+    for (const entry of entries) {
+        const size = byteLength(entry.value);
+        const external = size > EXTERNAL_OBJECT_THRESHOLD_BYTES;
+        const next = {
+            inline: used.inline + byteLength(entry.key) + (external ? OBJECT_OVERHEAD_BYTES : size),
+            objects: used.objects + (external ? 1 : 0),
+            objectBytes: used.objectBytes + (external ? size + OBJECT_OVERHEAD_BYTES : 0),
+            deletions: used.deletions + (entry.deletion ? 1 : 0),
+        };
+        const fits = next.inline <= MAX_DELTA_INLINE_BYTES
+            && next.objects <= MAX_PUSH_OBJECTS
+            && next.objectBytes <= MAX_PUSH_OBJECT_BYTES
+            && next.deletions <= MAX_PUSH_DELETIONS;
+        if (fits || current.length === 0) {
+            used = next;
+        } else {
+            deltas.push(current);
+            current = [];
+            used = {
+                inline: next.inline - used.inline,
+                objects: next.objects - used.objects,
+                objectBytes: next.objectBytes - used.objectBytes,
+                deletions: next.deletions - used.deletions,
+            };
+        }
+        current.push(entry);
+    }
+    if (current.length > 0) deltas.push(current);
+    return deltas;
+}
+
 /** Uploads entries as one delta. A `conflict` means another device pushed first: pull, then push again. */
 async function pushDelta(
     uid: string,
@@ -662,16 +711,18 @@ async function pushDelta(
     }
     const prep = (await prepRes.json()) as PushPrepareResponse;
 
-    for (const target of prep.objectTargets) {
+    const uploads = prep.objectTargets.map((target) => {
         // The key names the object by its HMAC ("…/{objHmac}.enc").
         const ct = [...extPayloads].find(([objHmac]) => target.key.includes(objHmac))?.[1];
         // Committing would record an object nobody uploaded.
         if (!ct) throw new Error("Cloud Sync asked for an object that is not part of this upload");
-        const putObj = await fetch(target.uploadUrl, {
-            method: "PUT",
-            body: new Uint8Array(ct),
-        });
-        if (!putObj.ok) throw new Error(`Object upload failed (HTTP ${putObj.status})`);
+        return { url: target.uploadUrl, ct };
+    });
+    for (let i = 0; i < uploads.length; i += OBJECT_UPLOADS_AT_ONCE) {
+        await Promise.all(uploads.slice(i, i + OBJECT_UPLOADS_AT_ONCE).map(async ({ url, ct }) => {
+            const putObj = await fetch(url, { method: "PUT", body: new Uint8Array(ct) });
+            if (!putObj.ok) throw new Error(`Object upload failed (HTTP ${putObj.status})`);
+        }));
     }
 
     const putDelta = await fetch(prep.deltaTarget.uploadUrl, {
@@ -731,9 +782,16 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
     let pushedSeq: number | null = null;
     const nextMarkers = { ...syncState.markers };
     let objectsUploaded = syncState.objectsUploaded ?? false;
+    const saveProgress = (lastCloudSyncAt: string | null) => saveSyncState(uid, {
+        keyEpoch: currentEpoch,
+        lastCloudSeq,
+        lastCloudSyncAt,
+        markers: nextMarkers,
+        objectsUploaded,
+    });
     const pulledEntries: Record<string, string> = {};
 
-    for (let attempt = 0; attempt <= 2; attempt++) {
+    attempts: for (let attempt = 0; attempt <= 2; attempt++) {
         // 1. Paginate unseen encrypted deltas and external objects.
         let pullSince = lastCloudSeq;
         let latestServerSeq = lastCloudSeq;
@@ -841,13 +899,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             Object.assign(pulledEntries, mergedBatch);
         }
         lastCloudSeq = latestServerSeq;
-        await saveSyncState(uid, {
-            keyEpoch: currentEpoch,
-            lastCloudSeq,
-            lastCloudSyncAt: syncState.lastCloudSyncAt,
-            markers: nextMarkers,
-            objectsUploaded,
-        });
+        await saveProgress(syncState.lastCloudSyncAt);
 
         // 2. Upload any local web book files missing from R2, then push changed metadata/annotations.
         if (attempt === 0) {
@@ -855,32 +907,26 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         }
 
         const changed = await collectChangedEntries(nextMarkers, pulledEntries, objectsUploaded);
-        if (changed.length === 0) {
-            objectsUploaded = true;
-            break;
-        }
-        const push = await pushDelta(uid, currentEpoch, dekSession.dekB64, lastCloudSeq, changed);
-        if ("conflict" in push) {
-            if (attempt < 2) continue;
-            throw push.conflict;
-        }
-        lastCloudSeq = push.seq;
-        pushedSeq = push.seq;
-        // Only a committed push proves these entries reached the cloud; a
-        // failed or retried commit must find them still changed.
-        for (const item of changed) nextMarkers[item.key] = item.marker;
+        // The markers of entries that were never uploaded are gone now.
         objectsUploaded = true;
+        await saveProgress(syncState.lastCloudSyncAt);
+        for (const delta of splitIntoDeltas(changed)) {
+            const push = await pushDelta(uid, currentEpoch, dekSession.dekB64, lastCloudSeq, delta);
+            if ("conflict" in push) {
+                if (attempt < 2) continue attempts;
+                throw push.conflict;
+            }
+            lastCloudSeq = push.seq;
+            pushedSeq = push.seq;
+            // Only a committed push proves these entries reached the cloud; a
+            // failed or retried commit must find them still changed.
+            for (const item of delta) nextMarkers[item.key] = item.marker;
+            await saveProgress(syncState.lastCloudSyncAt);
+        }
         break;
     }
 
-    const nowIso = new Date().toISOString();
-    await saveSyncState(uid, {
-        keyEpoch: currentEpoch,
-        lastCloudSeq,
-        lastCloudSyncAt: nowIso,
-        markers: nextMarkers,
-        objectsUploaded,
-    });
+    await saveProgress(new Date().toISOString());
 
     return {
         pulledDeltas,

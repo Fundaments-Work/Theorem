@@ -265,6 +265,15 @@ describe("what is already in the cloud", () => {
         expect(Object.keys(envelope(1).entries)).toEqual(["anno:b1:a1"]);
         expect(JSON.parse(envelope(1).entries["anno:b1:a1"]).noteContent).toBe("mine");
     });
+
+    it("is still known after the push of that round failed", async () => {
+        useLibraryStore.setState({ annotations: [annotation("mine")] });
+        pushFromAnotherDevice({ "anno:b1:a1": annotation("a1") });
+        server.prepareReplies = [reply({ title: "down" }, 503)];
+        await expect(webCloudSyncNow()).rejects.toThrow("down");
+        await webCloudSyncNow();
+        expect(Object.keys(envelope(1).entries)).toEqual(["anno:b1:mine"]);
+    });
 });
 
 describe("a round that cannot read everything", () => {
@@ -347,5 +356,63 @@ describe("a refused push", () => {
         await expect(webCloudSyncNow()).rejects.toThrow("Another device was syncing");
         await webCloudSyncNow();
         expect(Object.keys(envelope(0).entries)).toEqual(["anno:b1:mine"]);
+    });
+});
+
+describe("a push larger than the server takes at once", () => {
+    const MIB = 1024 * 1024;
+    const allKeys = () => server.deltas.flatMap((_, i) => [...Object.keys(envelope(i).entries), ...Object.keys(envelope(i).externalObjects)]);
+
+    it("is split at 1,000 objects", async () => {
+        const text = "z".repeat(16 * 1024);
+        useLibraryStore.setState({ annotations: Array.from({ length: 1001 }, (_, i) => annotation(`a${i}`, text)) });
+        await webCloudSyncNow();
+        expect(server.prepares.map((p) => p.objects.length)).toEqual([1000, 1]);
+        expect(new Set(allKeys()).size).toBe(1001);
+        expect(server.commits.map((c) => c.baseSeq)).toEqual([0, 1]);
+        await webCloudSyncNow();
+        expect(server.deltas).toHaveLength(2);
+    });
+
+    it("is split at 64 MiB of objects", async () => {
+        useLibraryStore.setState({ annotations: Array.from({ length: 5 }, (_, i) => annotation(`a${i}`, "z".repeat(16 * MIB))) });
+        await webCloudSyncNow();
+        for (const p of server.prepares) {
+            expect(p.objects.reduce((sum, o) => sum + o.sizeBytes, 0)).toBeLessThanOrEqual(64 * MIB);
+        }
+        expect(new Set(allKeys()).size).toBe(5);
+    });
+
+    it("is split at 12 MiB inside the delta, counted in bytes", async () => {
+        // Three bytes each in UTF-8: 900 entries of 15,000 bytes are 12.9 MiB.
+        const text = "\u20ac".repeat(5000);
+        useLibraryStore.setState({ annotations: Array.from({ length: 900 }, (_, i) => annotation(`a${i}`, text)) });
+        await webCloudSyncNow();
+        expect(server.deltas).toHaveLength(2);
+        for (let i = 0; i < 2; i++) {
+            const size = Object.values(envelope(i).entries).reduce((sum, v) => sum + new TextEncoder().encode(v).byteLength, 0);
+            expect(size).toBeLessThanOrEqual(12 * MIB);
+        }
+        expect(new Set(allKeys()).size).toBe(900);
+    });
+
+    it("is split at 5,000 deletions", async () => {
+        useLibraryStore.setState({ deletionTombstones: Array.from({ length: 5001 }, (_, i) => tombstone("annotation", `a${i}`)) });
+        await webCloudSyncNow();
+        expect(server.commits.map((c) => c.deletedMarkers.length)).toEqual([5000, 1]);
+    });
+
+    it("keeps what was committed when a later part fails", async () => {
+        const text = "z".repeat(16 * 1024);
+        useLibraryStore.setState({ annotations: Array.from({ length: 1001 }, (_, i) => annotation(`a${i}`, text)) });
+        const put = globalThis.fetch;
+        vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+            server.deltas.length === 1 && init?.method === "PUT" ? reply({}, 500) : put(input, init));
+        await expect(webCloudSyncNow()).rejects.toThrow();
+        vi.stubGlobal("fetch", put);
+        expect(saved()!.lastCloudSeq).toBe(1);
+        await webCloudSyncNow();
+        expect(server.deltas).toHaveLength(2);
+        expect(Object.keys(envelope(1).externalObjects)).toEqual(["anno:b1:a1000"]);
     });
 });
