@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Feeds and articles from other devices (#262, #267, #270)** — Feeds sent by the desktop and Android sync were rejected or never stored; they now arrive and stay. An update no longer clears an article's saved mark, author, dates or full text, undated articles are no longer dated 1970, and deleted or cleaned up articles and feeds stay gone after a restart.
+- **Vocabulary from other devices (#266)** — Words sent one by one reach the word list, also in the browser. Lookup counts, tags and contexts are kept in SQLite, and the same word saved on two devices becomes one entry with both sides' details.
+- **Shelves, deletions, settings and statistics (#268)** — They are saved together with the rest of a sync, so closing the app right after one loses nothing and `theorem sync` reaches the app. Newer settings bring their date with them, folders to scan and local source folders stay on the device, covers removed on one device are removed on the others, and statistics merge even when the reading rhythm comes from a newer version, over a full year.
+- **Books added on two devices (#269)** — Highlights and covers of a book that both devices imported go to the book you have instead of one that does not exist. Streamed audiobooks keep their parts, new books and text-to-speech settings sync without waiting for another change, and removing a book without its file also removes its cover and rows.
+- **Deleted items that came back (#270)** — A book removed from a shelf no longer returns after a later edit of that shelf, deleting a feed also removes its articles from the sync document, deleted article highlights stay deleted, and a book imported again after its deletion is kept.
+- **Sync right after starting (#271)** — Sync waits until the library is read from the database instead of treating it as empty, and writes everything again after its own store had to be rebuilt. Cloud Sync no longer runs on its own on plans without automatic sync; "Sync Now" still works.
+- **Sync on phones (#272)** — Changes are written before the app goes to the background, coming back always leads to a fresh round, edits made during a round are sent with the next one, and live changes keep arriving after a longer sleep.
+- **Browser reader sync (#265)** — Large entries are uploaded, deletions and just downloaded items are no longer sent every time, and a download that failed or a history that cannot be read stops the round instead of being skipped. Words, feeds, articles, settings and statistics now sync from the browser too.
+
 ## [1.6.5] - 2026-12-26 (Pre-release)
 
 ### Features & Enhancements
