@@ -305,7 +305,9 @@ impl StarDict {
         // Parse entry start offsets in the index
         let offset_bytes = if ifo.idxoffsetbits == 64 { 8 } else { 4 };
         let entry_tail_len = offset_bytes + 4; // offset + size
-        let mut entry_offsets = Vec::with_capacity(ifo.wordcount as usize);
+        let max_possible = idx_mmap.len() / (1 + entry_tail_len).max(1);
+        let est_entries = (ifo.wordcount as usize).min(max_possible).min(2_000_000);
+        let mut entry_offsets = Vec::with_capacity(est_entries);
 
         let mut cursor = 0;
         while cursor < idx_mmap.len() {
@@ -521,6 +523,12 @@ impl StarDict {
 
     /// Read raw definition bytes for offset and size
     pub fn read_definition_bytes(&self, offset: u64, size: u32) -> Result<Vec<u8>, String> {
+        const MAX_STARDICT_DEF_BYTES: u32 = 16 * 1024 * 1024;
+        if size > MAX_STARDICT_DEF_BYTES {
+            return Err(format!(
+                "Dictionary entry exceeds maximum allowed size ({size} bytes)"
+            ));
+        }
         let mut file = File::open(&self.dict_file_path)
             .map_err(|e| format!("Failed to open dict file: {e}"))?;
 
@@ -893,12 +901,17 @@ fn dict_cache() -> &'static RwLock<HashMap<String, Arc<StarDict>>> {
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn get_dict_dir(app: &AppHandle, dict_id: &str) -> PathBuf {
+fn validate_dict_id(dict_id: &str) -> Result<(), String> {
+    crate::database::validate_single_id_segment(dict_id, "dictionary ID").map_err(|e| e.to_string())
+}
+
+fn get_dict_dir(app: &AppHandle, dict_id: &str) -> Result<PathBuf, String> {
+    validate_dict_id(dict_id)?;
     let app_data = app
         .path()
         .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."));
-    app_data.join("dictionaries").join(dict_id)
+        .map_err(|e| format!("App data dir unavailable: {e}"))?;
+    Ok(app_data.join("dictionaries").join(dict_id))
 }
 
 /// Check whether a directory contains all required StarDict files (.ifo, .idx, and .dict/.dict.dz)
@@ -941,7 +954,7 @@ fn get_or_load_dictionary(app: &AppHandle, dict_id: &str) -> Result<Arc<StarDict
         }
     }
 
-    let dir = get_dict_dir(app, dict_id);
+    let dir = get_dict_dir(app, dict_id)?;
     if !is_valid_stardict_dir(&dir) {
         // Check if dictionary exists in SQLite blobs and export it to disk
         export_stardict_from_sqlite(app, dict_id, &dir)?;
@@ -1105,25 +1118,33 @@ pub async fn stardict_delete(app: AppHandle, dict_id: String) -> Result<(), Stri
         cache.remove(&dict_id);
     }
 
-    let dir = get_dict_dir(&app, &dict_id);
-    if dir.exists() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    let dir = get_dict_dir(&app, &dict_id)?;
+    tokio::task::spawn_blocking(move || {
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
 
-    // Also delete SQLite legacy entries if present
-    let _ = crate::database::sqlite_delete_kv(
-        app.clone(),
-        format!("theorem-stardict:{dict_id}:manifest"),
-    );
-    let _ =
-        crate::database::sqlite_delete_blob(app.clone(), format!("theorem-stardict:{dict_id}:ifo"));
-    let _ =
-        crate::database::sqlite_delete_blob(app.clone(), format!("theorem-stardict:{dict_id}:idx"));
-    let _ = crate::database::sqlite_delete_blob(
-        app.clone(),
-        format!("theorem-stardict:{dict_id}:dict"),
-    );
-    let _ = crate::database::sqlite_delete_blob(app, format!("theorem-stardict:{dict_id}:syn"));
+        // Also delete SQLite legacy entries if present
+        let _ = crate::database::sqlite_delete_kv(
+            app.clone(),
+            format!("theorem-stardict:{dict_id}:manifest"),
+        );
+        let _ = crate::database::sqlite_delete_blob(
+            app.clone(),
+            format!("theorem-stardict:{dict_id}:ifo"),
+        );
+        let _ = crate::database::sqlite_delete_blob(
+            app.clone(),
+            format!("theorem-stardict:{dict_id}:idx"),
+        );
+        let _ = crate::database::sqlite_delete_blob(
+            app.clone(),
+            format!("theorem-stardict:{dict_id}:dict"),
+        );
+        let _ = crate::database::sqlite_delete_blob(app, format!("theorem-stardict:{dict_id}:syn"));
+    })
+    .await
+    .map_err(|e| format!("Delete task failed: {e}"))?;
 
     Ok(())
 }

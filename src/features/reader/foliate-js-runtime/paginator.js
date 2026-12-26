@@ -253,7 +253,7 @@ class View {
         })
         
         this.#iframe.setAttribute('allowtransparency', 'true')
-        this.#iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
+        this.#iframe.setAttribute('sandbox', 'allow-same-origin')
         this.#iframe.setAttribute('scrolling', 'no')
     }
     get element() {

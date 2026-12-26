@@ -313,6 +313,7 @@ const DEVICE_LOCAL_BOOK_FIELDS: &[&str] = &[
     "storagePath",
     "storage_path",
     "syncedWithoutFile",
+    "sourceFolders",
 ];
 
 /// The book as a peer may describe it: device-local fields removed, and a

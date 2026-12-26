@@ -2264,8 +2264,11 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
                             // Paged mode: show only the current page proxy or placeholder
                             renderPageSlot(currentPage)
                         ) : presentationMode === 'two-page' ? (
-                            // Two-page facing spread mode
-                            spreads.map((spread) => (
+                            // Two-page facing spread mode (windowed for huge PDFs to prevent DOM OOM)
+                            (totalPages > 2000
+                                ? spreads.filter((s) => Math.abs(s[0] - currentPage) <= 120)
+                                : spreads
+                            ).map((spread) => (
                                 <div
                                     key={`spread-${spread[0]}`}
                                     className="pdf-spread-row flex flex-row flex-nowrap items-center gap-2 sm:gap-4 my-1 sm:my-2 mx-auto"
@@ -2274,8 +2277,40 @@ export const PDFJsEngine = memo(forwardRef<PDFJsEngineRef, PDFJsEngineProps>(
                                 </div>
                             ))
                         ) : hasVirtualLayout ? (
-                            // Scroll mode with Rust pre-fetch: render all N page slots immediately
-                            Array.from({ length: totalPages }, (_, i) => renderPageSlot(i + 1))
+                            totalPages > 2000 ? (() => {
+                                const slotStart = Math.max(1, currentPage - 80);
+                                const slotEnd = Math.min(totalPages, currentPage + 80);
+                                const topCount = slotStart - 1;
+                                const bottomCount = totalPages - slotEnd;
+                                return (
+                                    <>
+                                        {topCount > 0 && (
+                                            <div
+                                                aria-hidden="true"
+                                                style={{
+                                                    width: `${placeholderCssWidth}px`,
+                                                    height: `${topCount * placeholderCssHeight}px`,
+                                                }}
+                                            />
+                                        )}
+                                        {Array.from({ length: slotEnd - slotStart + 1 }, (_, i) =>
+                                            renderPageSlot(slotStart + i)
+                                        )}
+                                        {bottomCount > 0 && (
+                                            <div
+                                                aria-hidden="true"
+                                                style={{
+                                                    width: `${placeholderCssWidth}px`,
+                                                    height: `${bottomCount * placeholderCssHeight}px`,
+                                                }}
+                                            />
+                                        )}
+                                    </>
+                                );
+                            })() : (
+                                // Scroll mode with Rust pre-fetch: render all N page slots immediately
+                                Array.from({ length: totalPages }, (_, i) => renderPageSlot(i + 1))
+                            )
                         ) : (
                             // Fallback (no Rust pre-fetch / browser env): render loaded proxies
                             pages.map((page) => renderPageSlot(page.pageNumber))

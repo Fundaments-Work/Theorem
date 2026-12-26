@@ -92,15 +92,24 @@ fn replace_or_insert_dc(metadata: &str, field: &str, value: &str) -> String {
 }
 
 fn extract_attr(tag: &str, attr: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let attr_lower = attr.to_ascii_lowercase();
+    let bytes = tag.as_bytes();
+    let attr_bytes = attr.as_bytes();
+    if attr_bytes.is_empty() || bytes.len() < attr_bytes.len() {
+        return None;
+    }
     let mut search_from = 0;
-    while let Some(rel) = lower[search_from..].find(&attr_lower) {
+    while search_from + attr_bytes.len() <= bytes.len() {
+        let Some(rel) = bytes[search_from..]
+            .windows(attr_bytes.len())
+            .position(|w| w.eq_ignore_ascii_case(attr_bytes))
+        else {
+            break;
+        };
         let idx = search_from + rel;
         let before_ok = idx == 0
-            || lower.as_bytes()[idx - 1].is_ascii_whitespace()
-            || matches!(lower.as_bytes()[idx - 1], b'<' | b'/');
-        let after = lower[idx + attr_lower.len()..].trim_start();
+            || bytes[idx - 1].is_ascii_whitespace()
+            || matches!(bytes[idx - 1], b'<' | b'/');
+        let after = tag[idx + attr_bytes.len()..].trim_start();
         if before_ok && after.starts_with('=') {
             let rest = after[1..].trim_start();
             let (delim, value) = if let Some(v) = rest.strip_prefix('"') {
@@ -108,13 +117,13 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
             } else if let Some(v) = rest.strip_prefix('\'') {
                 ('\'', v)
             } else {
-                search_from = idx + attr_lower.len();
+                search_from = idx + attr_bytes.len();
                 continue;
             };
             let end = value.find(delim)?;
             return Some(value[..end].to_string());
         }
-        search_from = idx + attr_lower.len();
+        search_from = idx + attr_bytes.len();
     }
     None
 }
@@ -233,6 +242,9 @@ fn rewrite_zip(
     let options = zip::write::FileOptions::<()>::default()
         .compression_method(zip::CompressionMethod::Deflated);
 
+    const MAX_REWRITE_TOTAL_BYTES: usize = 512 * 1024 * 1024;
+    let mut total_bytes: usize = 0;
+
     for i in 0..archive.len() {
         let (name, is_dir) = {
             let entry = archive
@@ -284,6 +296,11 @@ fn rewrite_zip(
                 &name,
             )?;
         }
+
+        total_bytes = total_bytes
+            .checked_add(buf.len())
+            .filter(|&total| total <= MAX_REWRITE_TOTAL_BYTES)
+            .ok_or_else(|| "EPUB archive total uncompressed size exceeds limit".to_string())?;
 
         if is_dir {
             let dir = name.clone();
@@ -647,5 +664,18 @@ mod tests {
             ("OEBPS/content.opf", opf_xml()),
         ]);
         assert!(rewrite_epub_bytes(&epub, &EpubMetadataEdit::default(), None).is_err());
+    }
+
+    #[test]
+    fn extract_attr_preserves_mixed_case_hrefs() {
+        let tag = r#"<item id="CoverImg" href="Images/CoverArt.PNG" media-type="image/png"/>"#;
+        assert_eq!(
+            extract_attr(tag, "href").as_deref(),
+            Some("Images/CoverArt.PNG")
+        );
+        assert_eq!(
+            extract_attr(tag, "HREF").as_deref(),
+            Some("Images/CoverArt.PNG")
+        );
     }
 }

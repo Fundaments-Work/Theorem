@@ -1266,6 +1266,12 @@ async fn cloud_sync_round(
             }
             local_key_epoch = key_epoch;
 
+            if pull.checkpoint_download_url.is_some() {
+                return Err(AppError::network(
+                    "Cloud history was compacted into a checkpoint; reset and re-sync from your primary device to pull the full snapshot",
+                ));
+            }
+
             let expected_deltas = report.pulled_deltas + pull.deltas.len();
             for delta in &pull.deltas {
                 progress(CloudSyncProgress {
@@ -1568,15 +1574,23 @@ async fn push_local_delta(
     }
     report_phase(progress, CloudSyncPhase::Pushing);
 
-    for (index, delta) in split_into_deltas(changed, MAX_DELTA_INLINE_BYTES)
-        .into_iter()
-        .enumerate()
-    {
-        // The first delta carries every deletion.
-        if index > 0 {
-            deleted_keys.clear();
-            deleted_markers.clear();
-        }
+    // Chunk deleted_markers to stay within server limit (5000 per push).
+    let marker_chunks: Vec<(&[String], &[DeletedMarkerWire])> = deleted_keys
+        .chunks(5_000)
+        .zip(deleted_markers.chunks(5_000))
+        .collect();
+    let base_deltas = split_into_deltas(changed, MAX_DELTA_INLINE_BYTES);
+    let total_batches = base_deltas.len().max(marker_chunks.len());
+    let mut delta_iter = base_deltas.into_iter();
+    for index in 0..total_batches {
+        let delta = delta_iter.next().unwrap_or_default();
+        let (batch_deleted_keys, batch_deleted_markers): (Vec<String>, Vec<DeletedMarkerWire>) =
+            marker_chunks
+                .get(index)
+                .map(|(k, m)| (k.to_vec(), m.to_vec()))
+                .unwrap_or_default();
+        let deleted_keys = batch_deleted_keys;
+        let deleted_markers = batch_deleted_markers;
         let mut inline_entries = HashMap::new();
         let mut external_objects = HashMap::new();
         let mut ext_ciphertexts: Vec<(String, String, Vec<u8>)> = Vec::new();

@@ -82,7 +82,7 @@ export class FixedLayout extends HTMLElement {
             overflow: 'hidden',
         })
         
-        iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
+        iframe.setAttribute('sandbox', 'allow-same-origin')
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
         if (src && index != null && index >= 0) iframe.dataset.index = String(index)

@@ -355,7 +355,17 @@
                  const el = lastActive?.deref()
                  if (el) {
                      el.classList.remove(activeClass)
-@@ -304,6 +524,7 @@
+@@ -297,6 +517,9 @@
+     close() {
+         this.renderer?.destroy()
+         this.renderer?.remove()
++        if (typeof window !== 'undefined' && window.__THEOREM_CORE_WORKER__?.closeEpub) {
++            void window.__THEOREM_CORE_WORKER__.closeEpub()
++        }
+         this.#sectionProgress = null
+         this.#tocProgress = null
+         this.#pageProgress = null
+@@ -304,6 +527,7 @@
          this.lastLocation = null
          this.history.clear()
          this.tts = null
@@ -363,7 +373,7 @@
          this.mediaOverlay = null
      }
      goToTextStart() {
-@@ -334,10 +555,12 @@
+@@ -334,10 +558,12 @@
          this.lastLocation = { ...progress, tocItem, pageItem, cfi, range }
          if (reason === 'snap' || reason === 'page' || reason === 'scroll')
              this.history.replaceState(cfi)
@@ -378,7 +388,7 @@
          doc.documentElement.lang ||= this.language.canonical ?? ''
          if (!this.language.isCJK)
              doc.documentElement.dir ||= this.language.direction ?? ''
-@@ -350,17 +573,74 @@
+@@ -350,17 +576,77 @@
      #handleLinks(doc, index) {
          const { book } = this
          const section = book.sections[index]
@@ -426,6 +436,9 @@
 +                                    if (text) {
 +                                        const rect = a.getBoundingClientRect()
 +                                        const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect()
++                                        const targetOrigin = window.location.origin && window.location.origin !== 'null'
++                                            ? window.location.origin
++                                            : '*'
 +                                        window.parent?.postMessage({
 +                                            type: 'foliate-footnote',
 +                                            text,
@@ -440,7 +453,7 @@
 +                                                width: rect.width,
 +                                                height: rect.height,
 +                                            }
-+                                        }, '*')
++                                        }, targetOrigin)
 +                                        return
 +                                    }
 +                                }
@@ -456,7 +469,7 @@
                  .then(x => x ? this.goTo(href) : null)
                  .catch(e => console.error(e))
          })
-@@ -388,9 +668,25 @@
+@@ -388,9 +674,25 @@
              const { overlayer, doc } = obj
              overlayer.remove(value)
              if (!remove) {
@@ -485,7 +498,7 @@
              }
          }
          const label = this.#tocProgress.getProgress(index)?.label ?? ''
-@@ -405,7 +701,40 @@
+@@ -405,7 +707,40 @@
      }
      #createOverlayer({ doc, index }) {
          const overlayer = new Overlayer()
@@ -526,7 +539,7 @@
              const [value, range] = overlayer.hitTest(e)
              if (value && !value.startsWith(SEARCH_PREFIX)) {
                  this.#emit('show-annotation', { value, index, range })
-@@ -423,9 +752,17 @@
+@@ -423,9 +758,17 @@
          const resolved = await this.goTo(value)
          if (resolved) {
              const { index, anchor } = resolved
@@ -547,7 +560,7 @@
          }
      }
      getCFI(index, range) {
-@@ -589,8 +926,9 @@
+@@ -589,8 +932,9 @@
              this.renderer.scrollToAnchor(range, true)), granularity)
      }
      startMediaOverlay() {

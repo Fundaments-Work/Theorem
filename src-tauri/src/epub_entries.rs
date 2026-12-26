@@ -121,7 +121,10 @@ pub fn read_entry(path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
     if declared > MAX_ENTRY_SIZE {
         return Err(format!("Entry {name} is too large ({declared} bytes)"));
     }
-    let mut bytes = Vec::with_capacity(declared as usize);
+    let initial_cap = usize::try_from(declared)
+        .unwrap_or(1024 * 1024)
+        .min(1024 * 1024);
+    let mut bytes = Vec::with_capacity(initial_cap);
     // `take` also bounds entries whose header under-reports their size.
     (&mut entry)
         .take(MAX_ENTRY_SIZE + 1)

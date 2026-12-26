@@ -70,9 +70,7 @@ curl -fsSL https://raw.githubusercontent.com/fundaments-work/Theorem/main/script
 curl -fsSL https://raw.githubusercontent.com/fundaments-work/Theorem/main/scripts/install-linux.sh | bash -s -- --version 1.6.1
 ```
 
-The script detects the distro, downloads the latest release, and installs a
-`.deb` or the AppImage into `~/.local`. rpm-based distros use the AppImage
-because no `.rpm` is currently published.
+The script detects the distro, downloads the latest release along with `SHA256SUMS` into a private temporary directory, verifies the package checksum before invoking root package managers (pass `--allow-unverified` to bypass checksum verification), and installs a `.deb` or the AppImage into `~/.local`. rpm-based distros use the AppImage because no `.rpm` is currently published.
 
 ### APT (Debian / Ubuntu)
 

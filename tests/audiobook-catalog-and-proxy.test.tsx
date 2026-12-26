@@ -267,11 +267,19 @@ describe("standalone audiobook catalog & proxy support", () => {
         expect(isAllowedPublicOpdsUrl(new URL("https://169.254.169.254/latest"))).toBe(false);
         expect(isAllowedPublicOpdsUrl(new URL("https://10.0.0.5/opds"))).toBe(false);
         expect(isAllowedPublicOpdsUrl(new URL("https://[::1]/opds"))).toBe(false);
+        expect(isAllowedPublicOpdsUrl(new URL("https://localhost./opds"))).toBe(false);
+        expect(isAllowedPublicOpdsUrl(new URL("https://192.0.2.1/opds"))).toBe(false);
+        expect(isAllowedPublicOpdsUrl(new URL("https://198.18.0.1/opds"))).toBe(false);
         expect(isAllowedPublicOpdsUrl(new URL("https://example.org:8443/opds"))).toBe(false);
 
         expect(browserOpdsProxyUrl("https://standardebooks.org/feeds/opds")).toBe(
             "/api/opds?url=https%3A%2F%2Fstandardebooks.org%2Ffeeds%2Fopds",
         );
+
+        const missingOriginRes = await onRequestGet({
+            request: new Request("https://read.fundaments.work/api/opds?url=https%3A%2F%2Fexample.org%2Fopds"),
+        });
+        expect(missingOriginRes.status).toBe(403);
 
         const crossSiteRes = await onRequestGet({
             request: new Request("https://read.fundaments.work/api/opds?url=https%3A%2F%2Fexample.org%2Fopds", {
@@ -280,8 +288,12 @@ describe("standalone audiobook catalog & proxy support", () => {
         });
         expect(crossSiteRes.status).toBe(403);
 
+        const sameOriginHeaders = { "sec-fetch-site": "same-origin" };
+
         const localRes = await onRequestGet({
-            request: new Request("https://read.fundaments.work/api/opds?url=https%3A%2F%2F127.0.0.1%2Fsecret"),
+            request: new Request("https://read.fundaments.work/api/opds?url=https%3A%2F%2F127.0.0.1%2Fsecret", {
+                headers: sameOriginHeaders,
+            }),
         });
         expect(localRes.status).toBe(400);
 
@@ -293,7 +305,9 @@ describe("standalone audiobook catalog & proxy support", () => {
         );
         vi.stubGlobal("fetch", htmlFetch);
         const badTypeRes = await onRequestGet({
-            request: new Request("https://read.fundaments.work/api/opds?url=https%3A%2F%2Fstandardebooks.org%2Ffeeds%2Fopds"),
+            request: new Request("https://read.fundaments.work/api/opds?url=https%3A%2F%2Fstandardebooks.org%2Ffeeds%2Fopds", {
+                headers: sameOriginHeaders,
+            }),
         });
         expect(badTypeRes.status).toBe(415);
 
@@ -305,10 +319,13 @@ describe("standalone audiobook catalog & proxy support", () => {
         );
         vi.stubGlobal("fetch", opdsFetch);
         const okRes = await onRequestGet({
-            request: new Request("https://read.fundaments.work/api/opds?url=https%3A%2F%2Fstandardebooks.org%2Ffeeds%2Fopds"),
+            request: new Request("https://read.fundaments.work/api/opds?url=https%3A%2F%2Fstandardebooks.org%2Ffeeds%2Fopds", {
+                headers: sameOriginHeaders,
+            }),
         });
         expect(okRes.status).toBe(200);
         expect(okRes.headers.get("content-security-policy")).toBe("sandbox; default-src 'none'");
         expect(okRes.headers.get("x-opds-final-url")).toBe("https://standardebooks.org/feeds/opds");
+        expect(await okRes.text()).toContain("Feed");
     });
 });

@@ -504,7 +504,8 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
-            const { assertReleaseAssets, buildUpdaterManifest } = require('./scripts/release-target.cjs');
+            const crypto = require('node:crypto');
+            const { assertReleaseAssets, buildUpdaterManifest, buildSha256Sums } = require('./scripts/release-target.cjs');
             const release_id = Number(${{ toJSON(needs.create-release.outputs.release_id) }});
             const tag = ${{ toJSON(needs.create-release.outputs.release_tag) }};
             const { data: release } = await github.rest.repos.getRelease({ ...context.repo, release_id });
@@ -533,6 +534,22 @@ jobs:
                   : Buffer.from(resp.data).toString('utf8');
               signaturesByAsset[asset.name] = content;
             }
+            const checksumsByAsset = {};
+            for (const asset of assets) {
+              if (asset.name === 'SHA256SUMS' || asset.name === 'latest.json' || asset.name.endsWith('.sig')) {
+                continue;
+              }
+              const resp = await github.rest.repos.getReleaseAsset({
+                ...context.repo,
+                asset_id: asset.id,
+                headers: { accept: 'application/octet-stream' },
+              });
+              const bytes = Buffer.isBuffer(resp.data)
+                ? resp.data
+                : Buffer.from(resp.data);
+              checksumsByAsset[asset.name] = crypto.createHash('sha256').update(bytes).digest('hex');
+            }
+            const sha256SumsText = buildSha256Sums(checksumsByAsset);
             const manifest = buildUpdaterManifest({
               version: tag,
               notes: `Theorem ${tag}`,
@@ -540,9 +557,16 @@ jobs:
               downloadBaseUrl: `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/download/${tag}`,
               signaturesByAsset,
             });
-            for (const existing of assets.filter((asset) => asset.name === 'latest.json')) {
+            for (const existing of assets.filter((asset) => asset.name === 'latest.json' || asset.name === 'SHA256SUMS')) {
               await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: existing.id });
             }
+            await github.rest.repos.uploadReleaseAsset({
+              ...context.repo,
+              release_id,
+              name: 'SHA256SUMS',
+              data: sha256SumsText,
+              headers: { 'content-type': 'text/plain; charset=utf-8' },
+            });
             await github.rest.repos.uploadReleaseAsset({
               ...context.repo,
               release_id,

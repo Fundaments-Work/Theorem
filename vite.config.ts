@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 import { readFileSync } from "node:fs";
+import { Readable } from "node:stream";
 import { onRequestGet as proxyGutenberg } from "./functions/api/gutenberg";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf-8"));
@@ -25,11 +26,20 @@ export default defineConfig(async () => ({
                     const pathname = req.url.split("?")[0];
                     if (pathname !== "/api/gutenberg") return next();
                     try {
-                        const request = new Request(new URL(req.url, "http://localhost:1420"));
+                        const headers = new Headers();
+                        for (const [key, value] of Object.entries(req.headers)) {
+                            if (typeof value === "string") headers.set(key, value);
+                            else if (Array.isArray(value)) headers.set(key, value.join(", "));
+                        }
+                        const request = new Request(new URL(req.url, "http://localhost:1420"), { headers });
                         const response = await proxyGutenberg({ request });
                         res.statusCode = response.status;
                         response.headers.forEach((value, name) => res.setHeader(name, value));
-                        res.end(Buffer.from(await response.arrayBuffer()));
+                        if (response.body) {
+                            Readable.fromWeb(response.body as import("node:stream/web").ReadableStream).pipe(res);
+                        } else {
+                            res.end();
+                        }
                     } catch {
                         res.statusCode = 502;
                         res.end("Gutenberg proxy failed");

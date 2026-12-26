@@ -230,20 +230,33 @@ impl MdxDictionary {
 
     /// Fast O(log N) lookup returning clean definition HTML and metadata in < 0.5 ms
     pub fn lookup(&self, term: &str) -> Result<Option<MdxEntryResult>, String> {
+        let mut visited = std::collections::HashSet::new();
+        self.lookup_with_visited(term, &mut visited)
+    }
+
+    fn lookup_with_visited(
+        &self,
+        term: &str,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> Result<Option<MdxEntryResult>, String> {
+        const MAX_MDX_LINK_DEPTH: usize = 16;
         let clean_term = term.trim();
-        if clean_term.is_empty() {
+        if clean_term.is_empty() || visited.len() >= MAX_MDX_LINK_DEPTH {
+            return Ok(None);
+        }
+        let lower = clean_term.to_lowercase();
+        if !visited.insert(lower.clone()) {
             return Ok(None);
         }
 
         // 1. Try Exact Match
-        if let Some(res) = self.lookup_exact(clean_term)? {
+        if let Some(res) = self.lookup_exact(clean_term, visited)? {
             return Ok(Some(res));
         }
 
         // 2. Try Lowercase Match
-        let lower = clean_term.to_lowercase();
         if lower != clean_term {
-            if let Some(res) = self.lookup_exact(&lower)? {
+            if let Some(res) = self.lookup_exact(&lower, visited)? {
                 return Ok(Some(res));
             }
         }
@@ -253,11 +266,11 @@ impl MdxDictionary {
             .trim_matches(|c: char| !c.is_alphanumeric())
             .to_string();
         if !stripped.is_empty() && stripped != clean_term && stripped != lower {
-            if let Some(res) = self.lookup_exact(&stripped)? {
+            if let Some(res) = self.lookup_exact(&stripped, visited)? {
                 return Ok(Some(res));
             }
             let stripped_lower = stripped.to_lowercase();
-            if let Some(res) = self.lookup_exact(&stripped_lower)? {
+            if let Some(res) = self.lookup_exact(&stripped_lower, visited)? {
                 return Ok(Some(res));
             }
         }
@@ -266,7 +279,7 @@ impl MdxDictionary {
         let lemmas = crate::stemmer::lemmatize(clean_term);
         for lemma in lemmas {
             if lemma != clean_term && lemma != lower {
-                if let Some(res) = self.lookup_exact(&lemma)? {
+                if let Some(res) = self.lookup_exact(&lemma, visited)? {
                     return Ok(Some(res));
                 }
             }
@@ -275,7 +288,11 @@ impl MdxDictionary {
         Ok(None)
     }
 
-    fn lookup_exact(&self, word: &str) -> Result<Option<MdxEntryResult>, String> {
+    fn lookup_exact(
+        &self,
+        word: &str,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> Result<Option<MdxEntryResult>, String> {
         let norm_query = word.to_lowercase();
 
         // 1. Binary search over Key Block Metas to find candidate block.
@@ -310,7 +327,7 @@ impl MdxDictionary {
         };
 
         // 2. Check the candidate block.
-        if let Some(res) = self.lookup_in_block(block_idx, word)? {
+        if let Some(res) = self.lookup_in_block(block_idx, word, visited)? {
             return Ok(Some(res));
         }
 
@@ -324,7 +341,7 @@ impl MdxDictionary {
             {
                 continue;
             }
-            if let Some(res) = self.lookup_in_block(i, word)? {
+            if let Some(res) = self.lookup_in_block(i, word, visited)? {
                 return Ok(Some(res));
             }
         }
@@ -340,6 +357,7 @@ impl MdxDictionary {
         &self,
         block_idx: usize,
         word: &str,
+        visited: &mut std::collections::HashSet<String>,
     ) -> Result<Option<MdxEntryResult>, String> {
         let kb = &self.key_blocks[block_idx];
         let comp_bytes = mmap_slice(&self.mmap, kb.file_offset, kb.comp_size, "MDX key block")?;
@@ -362,7 +380,7 @@ impl MdxDictionary {
         if let Some(redirect_target) = definition_html.strip_prefix("@@@LINK=") {
             let target_word = redirect_target.trim();
             if target_word != word {
-                return self.lookup(target_word);
+                return self.lookup_with_visited(target_word, visited);
             }
         }
 

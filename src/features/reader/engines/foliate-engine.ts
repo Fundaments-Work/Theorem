@@ -37,6 +37,7 @@ import {
     SELECTION_FILL,
     SELECTION_OVERLAY_CLASS,
 } from './foliate-styles';
+import { isSafeLinkUrl } from "../../../core/lib/url-safety";
 import { FoliateSelectionController } from './foliate-selection';
 
 const READER_SEARCH_EXACT_LIMIT = 120;
@@ -434,6 +435,12 @@ export class FoliateEngine {
             this.annotationSectionCache.clear();
             this.annotationAnchorCache.clear();
 
+            this.book?.transformTarget?.addEventListener?.('load', (e: any) => {
+                if (e?.detail?.isScript) {
+                    e.detail.allow = false;
+                }
+            });
+
             this.view = document.createElement('foliate-view');
             this.view.style.width = '100%';
             this.view.style.height = '100%';
@@ -784,6 +791,23 @@ export class FoliateEngine {
                 draw(Overlayer.highlight, { color });
             } catch (err) {
                 console.error('[draw-annotation] failed to draw highlight', err);
+            }
+        });
+
+        this.view.addEventListener('external-link', (e: any) => {
+            e.preventDefault();
+            const rawHref = typeof e?.detail?.href_ === 'string' ? e.detail.href_.trim() : '';
+            if (!rawHref || !isSafeLinkUrl(rawHref)) {
+                return;
+            }
+            if (isTauri()) {
+                void import('@tauri-apps/plugin-opener')
+                    .then(({ openUrl }) => openUrl(rawHref))
+                    .catch(() => {
+                        window.open(rawHref, '_blank', 'noopener,noreferrer');
+                    });
+            } else {
+                window.open(rawHref, '_blank', 'noopener,noreferrer');
             }
         });
 

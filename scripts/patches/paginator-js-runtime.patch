@@ -160,7 +160,7 @@
  }
  
  const makeMarginals = (length, part) => Array.from({ length }, () => {
-@@ -232,15 +239,20 @@
+@@ -232,16 +239,21 @@
              display: 'flex',
              justifyContent: 'center',
              alignItems: 'center',
@@ -178,11 +178,13 @@
          })
 -        // `allow-scripts` is needed for events because of WebKit bug
 -        // https://bugs.webkit.org/show_bug.cgi?id=218086
+-        this.#iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
 +        
 +        this.#iframe.setAttribute('allowtransparency', 'true')
-         this.#iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
++        this.#iframe.setAttribute('sandbox', 'allow-same-origin')
          this.#iframe.setAttribute('scrolling', 'no')
      }
+     get element() {
 @@ -257,26 +269,26 @@
                  const doc = this.document
                  afterLoad?.(doc)

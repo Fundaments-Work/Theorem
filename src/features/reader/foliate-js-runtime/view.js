@@ -517,6 +517,9 @@ export class View extends HTMLElement {
     close() {
         this.renderer?.destroy()
         this.renderer?.remove()
+        if (typeof window !== 'undefined' && window.__THEOREM_CORE_WORKER__?.closeEpub) {
+            void window.__THEOREM_CORE_WORKER__.closeEpub()
+        }
         this.#sectionProgress = null
         this.#tocProgress = null
         this.#pageProgress = null
@@ -614,6 +617,9 @@ export class View extends HTMLElement {
                                     if (text) {
                                         const rect = a.getBoundingClientRect()
                                         const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect()
+                                        const targetOrigin = window.location.origin && window.location.origin !== 'null'
+                                            ? window.location.origin
+                                            : '*'
                                         window.parent?.postMessage({
                                             type: 'foliate-footnote',
                                             text,
@@ -628,7 +634,7 @@ export class View extends HTMLElement {
                                                 width: rect.width,
                                                 height: rect.height,
                                             }
-                                        }, '*')
+                                        }, targetOrigin)
                                         return
                                     }
                                 }

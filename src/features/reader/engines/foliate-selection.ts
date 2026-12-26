@@ -103,6 +103,15 @@ export class FoliateSelectionController {
 
         if (!this.postMessageHandler) {
             this.postMessageHandler = (event: MessageEvent) => {
+                const expectedOrigin = window.location.origin;
+                if (
+                    expectedOrigin
+                    && expectedOrigin !== "null"
+                    && event.origin
+                    && event.origin !== expectedOrigin
+                ) {
+                    return;
+                }
                 const contents = this.host.getView()?.renderer?.getContents?.() || [];
                 if (
                     event.source !== window

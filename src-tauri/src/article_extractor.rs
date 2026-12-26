@@ -96,6 +96,46 @@ pub fn extract_article_from_html(html: &str, base_url: &str) -> NativeExtractedA
 }
 
 /// Strip clutter tags (<script>, <style>, <nav>, <header>, <footer>, <aside>, <form>, <iframe>)
+fn strip_tag_blocks(input: &str, tag: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let open_pat = format!("<{tag}");
+    let close_pat = format!("</{tag}>");
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+
+    while let Some(rel_start) = lower[cursor..].find(&open_pat) {
+        let start = cursor + rel_start;
+        let after_name = start + open_pat.len();
+        let next_byte = lower.as_bytes().get(after_name).copied();
+        let is_tag_boundary = matches!(
+            next_byte,
+            None | Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'\x0c')
+        );
+        if !is_tag_boundary {
+            out.push_str(&input[cursor..after_name]);
+            cursor = after_name;
+            continue;
+        }
+
+        out.push_str(&input[cursor..start]);
+        if let Some(rel_end) = lower[after_name..].find(&close_pat) {
+            out.push(' ');
+            cursor = after_name + rel_end + close_pat.len();
+        } else if let Some(rel_tag_end) = input[after_name..].find('>') {
+            out.push(' ');
+            cursor = after_name + rel_tag_end + 1;
+        } else {
+            cursor = input.len();
+            break;
+        }
+    }
+
+    if cursor < input.len() {
+        out.push_str(&input[cursor..]);
+    }
+    out
+}
+
 fn clean_html_content(raw: &str, base_url: &str) -> String {
     let mut s = raw.to_string();
 
@@ -104,22 +144,7 @@ fn clean_html_content(raw: &str, base_url: &str) -> String {
     ];
 
     for &tag in STRIP_TAGS {
-        let open_pat = format!("<{tag}");
-        let close_pat = format!("</{tag}>");
-
-        loop {
-            let lower = s.to_ascii_lowercase();
-            let Some(start) = lower.find(&open_pat) else {
-                break;
-            };
-            if let Some(end) = lower[start..].find(&close_pat) {
-                s.replace_range(start..start + end + close_pat.len(), " ");
-            } else if let Some(tag_end) = s[start..].find('>') {
-                s.replace_range(start..=start + tag_end, " ");
-            } else {
-                break;
-            }
-        }
+        s = strip_tag_blocks(&s, tag);
     }
 
     // Extract main container if present (<article>, <main>, or entire body)
@@ -341,5 +366,16 @@ mod tests {
         assert!(!article.content.contains("bad()"));
         assert!(!article.content.contains('<') || article.content.contains("<p>İçerik ok</p>"));
         assert!(article.content.contains("<p>İçerik ok</p>"));
+    }
+
+    #[test]
+    fn strip_tag_blocks_preserves_similar_tag_prefixes() {
+        let cleaned = strip_tag_blocks(
+            "<p><scripting-note>keep</scripting-note><script>drop()</script>ok</p>",
+            "script",
+        );
+        assert!(cleaned.contains("keep"));
+        assert!(!cleaned.contains("drop()"));
+        assert!(cleaned.contains("ok"));
     }
 }

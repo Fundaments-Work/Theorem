@@ -5,6 +5,7 @@ const {
     assertAndroidReleaseFiles,
     assertReleaseAssets,
     buildUpdaterManifest,
+    buildSha256Sums,
 } = require('./release-target.cjs');
 
 test('allows a tag with no existing release', () => {
@@ -89,4 +90,19 @@ test('reconciles authoritative latest.json across all four desktop platforms wit
     ]);
     assert.equal(manifest.platforms['linux-x86_64'].signature, 'linux-sig');
     assert.match(manifest.platforms['darwin-aarch64'].url, /Theorem_aarch64\.app\.tar\.gz$/);
+});
+
+test('formats SHA256SUMS sorted by filename and excludes signatures and manifests', () => {
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const text = buildSha256Sums({
+        'Theorem_1.6.5_amd64.deb': hashB,
+        'Theorem_1.6.5_amd64.AppImage': hashA,
+        'Theorem_1.6.5_amd64.AppImage.sig': 'c'.repeat(64),
+        'latest.json': 'd'.repeat(64),
+    });
+    assert.equal(
+        text,
+        `${hashA}  Theorem_1.6.5_amd64.AppImage\n${hashB}  Theorem_1.6.5_amd64.deb\n`,
+    );
 });

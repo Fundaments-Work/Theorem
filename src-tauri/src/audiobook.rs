@@ -821,12 +821,13 @@ fn parse_flac_picture_data_url(data: &[u8]) -> Option<Box<str>> {
         .trim()
         .to_ascii_lowercase();
     let desc_len_off = mime_end;
+    let desc_len_end = desc_len_off.checked_add(4)?;
     let desc_len =
-        u32::from_be_bytes(data.get(desc_len_off..desc_len_off + 4)?.try_into().ok()?) as usize;
-    let img_len_off = desc_len_off + 4 + desc_len + 16;
-    let img_len =
-        u32::from_be_bytes(data.get(img_len_off..img_len_off + 4)?.try_into().ok()?) as usize;
-    let img_start = img_len_off + 4;
+        u32::from_be_bytes(data.get(desc_len_off..desc_len_end)?.try_into().ok()?) as usize;
+    let img_len_off = desc_len_end.checked_add(desc_len)?.checked_add(16)?;
+    let img_len_end = img_len_off.checked_add(4)?;
+    let img_len = u32::from_be_bytes(data.get(img_len_off..img_len_end)?.try_into().ok()?) as usize;
+    let img_start = img_len_end;
     let img_end = img_start.checked_add(img_len)?;
     let img_bytes = data.get(img_start..img_end)?;
     if !matches!(
@@ -872,16 +873,22 @@ fn parse_vorbis_comment_block(data: &[u8], duration_sec: f64) -> VorbisCommentFi
         std::collections::BTreeMap::new();
 
     for _ in 0..comment_count {
-        let Some(len_bytes) = data.get(pos..pos + 4) else {
+        let Some(len_end) = pos.checked_add(4) else {
+            break;
+        };
+        let Some(len_bytes) = data.get(pos..len_end) else {
             break;
         };
         let len =
             u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
-        pos += 4;
-        let Some(raw) = data.get(pos..pos + len) else {
+        pos = len_end;
+        let Some(raw_end) = pos.checked_add(len) else {
             break;
         };
-        pos += len;
+        let Some(raw) = data.get(pos..raw_end) else {
+            break;
+        };
+        pos = raw_end;
         let Ok(entry) = std::str::from_utf8(raw) else {
             continue;
         };

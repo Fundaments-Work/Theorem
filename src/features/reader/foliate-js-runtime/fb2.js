@@ -1,3 +1,5 @@
+import { sanitizeBookDocument, sanitizeBookCss, isSafeBookResourceUrl } from '../lib/book-content-sanitizer'
+
 const normalizeWhitespace = str => str ? str
     .replace(/[\t\n\f\r ]+/g, ' ')
     .replace(/^[\t\n\f\r ]+/, '')
@@ -82,11 +84,16 @@ class FB2Converter {
         const href = el.getAttributeNS(NS.XLINK, 'href')
         if (!href) return 'data:,'
         const [, id] = href.split('#')
-        if (!id) return href
-        const bin = this.bins.get(id)
-        return bin
-            ? `data:${bin.getAttribute('content-type')};base64,${bin.textContent}`
-            : href
+        if (id) {
+            const bin = this.bins.get(id)
+            if (bin) {
+                const contentType = (bin.getAttribute('content-type') || 'image/png').split(';')[0].trim().toLowerCase()
+                if (/^image\/(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(contentType)) {
+                    return `data:${contentType};base64,${bin.textContent}`
+                }
+            }
+        }
+        return /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,/i.test(href) ? href : 'data:,'
     }
     image(node) {
         const el = this.doc.createElement('img')
@@ -97,7 +104,10 @@ class FB2Converter {
     }
     anchor(node) {
         const el = this.convert(node, { 'a': ['a', STYLE] })
-        el.setAttribute('href', node.getAttributeNS(NS.XLINK, 'href'))
+        const href = node.getAttributeNS(NS.XLINK, 'href')
+        if (isSafeBookResourceUrl(href, 'href', 'a')) {
+            el.setAttribute('href', href)
+        }
         if (node.getAttribute('type') === 'note')
             el.setAttributeNS(NS.EPUB, 'epub:type', 'noteref')
         return el
@@ -118,8 +128,8 @@ class FB2Converter {
         }
         return el
     }
-    convert(node, def) {
-        
+    convert(node, def, depth = 0) {
+        if (depth > 256) return null
         if (node.nodeType === 3) return this.doc.createTextNode(node.textContent)
         if (node.nodeType === 4) return this.doc.createCDATASection(node.textContent)
         if (node.nodeType === 8) return this.doc.createComment(node.textContent)
@@ -142,7 +152,7 @@ class FB2Converter {
         const childDef = opts === 'self' ? def : opts
         let child = node.firstChild
         while (child) {
-            const childEl = this.convert(child, childDef)
+            const childEl = this.convert(child, childDef, depth + 1)
             if (childEl) el.append(childEl)
             child = child.nextSibling
         }
@@ -217,7 +227,10 @@ body:not(.notesBodyType) > .title, body:not(.notesBodyType) > .epigraph {
 
 const template = html => `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
-    <head><link href="${style}" rel="stylesheet" type="text/css"/></head>
+    <head>
+        <meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none';"/>
+        <link href="${style}" rel="stylesheet" type="text/css"/>
+    </head>
     <body>${html}</body>
 </html>`
 
@@ -264,20 +277,21 @@ export const makeFB2 = async blob => {
     }
     if ($('coverpage image')) {
         const src = converter.getImageSrc($('coverpage image'))
-        book.getCover = () => fetch(src).then(res => res.blob())
+        book.getCover = () => src && src !== 'data:,' ? fetch(src).then(res => res.blob()) : null
     } else book.getCover = () => null
 
     const bodyData = Array.from(doc.querySelectorAll('body'), body => {
         const converted = converter.convert(body, { body: ['body', BODY] })
+        if (!converted) return null
         return [Array.from(converted.children, el => {
             
             const ids = [el, ...el.querySelectorAll('[id]')].map(el => el.id)
             return { el, ids }
         }), converted]
-    })
+    }).filter(Boolean)
 
     const urls = []
-    const sectionData = bodyData[0][0]
+    const sectionData = (bodyData[0]?.[0] ?? [])
         
         .map(({ el, ids }) => {
             

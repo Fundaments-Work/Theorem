@@ -1,4 +1,23 @@
 import * as CFI from './epubcfi.js'
+import { sanitizeBookDocument, sanitizeBookCss } from '../lib/book-content-sanitizer'
+
+const safeDecodeURI = uri => {
+    if (typeof uri !== 'string') return ''
+    try {
+        return decodeURI(uri)
+    } catch {
+        return uri
+    }
+}
+
+const safeDecodeURIComponent = uri => {
+    if (typeof uri !== 'string') return ''
+    try {
+        return decodeURIComponent(uri)
+    } catch {
+        return uri
+    }
+}
 
 const NS = {
     CONTAINER: 'urn:oasis:names:tc:opendocument:xmlns:container',
@@ -165,6 +184,7 @@ const getPropertyURL = (value, prefixes) => {
 const getMetadata = opf => {
     const { $ } = childGetter(opf, NS.OPF)
     const $metadata = $(opf.documentElement, 'metadata')
+    if (!$metadata) return { metadata: {}, rendition: {}, media: {} }
 
     const els = Object.groupBy($metadata.children, el =>
         el.namespaceURI === NS.DC ? 'dc'
@@ -303,7 +323,7 @@ const getMetadata = opf => {
 
 const parseNav = (doc, resolve = f => f) => {
     const { $, $$, $$$ } = childGetter(doc, NS.XHTML)
-    const resolveHref = href => href ? decodeURI(resolve(href)) : null
+    const resolveHref = href => href ? safeDecodeURI(resolve(href)) : null
     const parseLI = getType => $li => {
         const $a = $($li, 'a') ?? $($li, 'span')
         const $ol = $($li, 'ol')
@@ -334,12 +354,13 @@ const parseNav = (doc, resolve = f => f) => {
 
 const parseNCX = (doc, resolve = f => f) => {
     const { $, $$ } = childGetter(doc, NS.NCX)
-    const resolveHref = href => href ? decodeURI(resolve(href)) : null
+    const resolveHref = href => href ? safeDecodeURI(resolve(href)) : null
     const parseItem = el => {
         const $label = $(el, 'navLabel')
         const $content = $(el, 'content')
         const label = getElementText($label)
-        const href = resolveHref($content.getAttribute('src'))
+        const src = $content?.getAttribute('src')
+        const href = src ? resolveHref(src) : null
         if (el.localName === 'navPoint') {
             const els = $$(el, 'navPoint')
             return { label, href, subitems: els.length ? els.map(parseItem) : null }
@@ -709,9 +730,9 @@ class Resources {
 
         const $manifest = $(opf.documentElement, 'manifest')
         const $spine = $(opf.documentElement, 'spine')
-        const $$itemref = $$($spine, 'itemref')
+        const $$itemref = $spine ? $$($spine, 'itemref') : []
 
-        this.manifest = $$($manifest, 'item')
+        this.manifest = ($manifest ? $$($manifest, 'item') : [])
             .map(getAttributes('href', 'id', 'media-type', 'properties', 'media-overlay'))
             .map(item => {
                 item.href = resolveHref(item.href)
@@ -723,10 +744,10 @@ class Resources {
             .map(getAttributes('idref', 'id', 'linear', 'properties'))
             .map(item => (item.properties = item.properties?.split(/\s/), item))
         this.pageProgressionDirection = $spine
-            .getAttribute('page-progression-direction')
+            ?.getAttribute('page-progression-direction')
 
         this.navPath = this.getItemByProperty('nav')?.href
-        this.ncxPath = (this.getItemByID($spine.getAttribute('toc'))
+        this.ncxPath = (this.getItemByID($spine?.getAttribute('toc'))
             ?? this.manifest.find(item => item.mediaType === MIME.NCX))?.href
 
         const $guide = $(opf.documentElement, 'guide')
@@ -837,6 +858,7 @@ class Loader {
         const { href, mediaType } = item
 
         const isScript = MIME.JS.test(item.mediaType)
+        if (isScript) return null
         const detail = { type: mediaType, isScript, allow: true}
         const event = new CustomEvent('load', { detail })
         this.eventTarget.dispatchEvent(event)
@@ -861,10 +883,10 @@ class Loader {
         let item = this.manifest.find(item => item.href === path)
         if (!item) {
             const cleanPath = path.split('#')[0].split('?')[0]
-            const decodedPath = decodeURIComponent(cleanPath)
+            const decodedPath = safeDecodeURIComponent(cleanPath)
             item = this.manifest.find(item => {
                 const h = (item.href || '').split('#')[0].split('?')[0]
-                return h === cleanPath || h === decodedPath || decodeURIComponent(h) === decodedPath
+                return h === cleanPath || h === decodedPath || safeDecodeURIComponent(h) === decodedPath
             })
         }
         if (!item) {
@@ -927,7 +949,9 @@ class Loader {
                     child = child.nextSibling
                 }
             }
-            
+
+            sanitizeBookDocument(doc, item.mediaType)
+
             const replace = async (el, attr) => el.setAttribute(attr,
                 await this.loadHref(el.getAttribute(attr), href, parents))
             for (const el of doc.querySelectorAll('link[href]')) await replace(el, 'href')
@@ -954,13 +978,15 @@ class Loader {
             for (const el of doc.querySelectorAll('[style]'))
                 el.setAttribute('style',
                     await this.replaceCSS(el.getAttribute('style'), href, parents))
-            
+
+            sanitizeBookDocument(doc, item.mediaType)
+
             const result = new XMLSerializer().serializeToString(doc)
             return this.createURL(href, result, item.mediaType, parent)
         }
 
         const result = mediaType === MIME.CSS
-            ? await this.replaceCSS(str, href, parents)
+            ? sanitizeBookCss(await this.replaceCSS(str, href, parents))
             : await this.replaceString(str, href, parents)
         return this.createURL(href, result, mediaType, parent)
     }
@@ -1150,8 +1176,8 @@ ${doc.querySelector('parsererror').innerText}`)
         return this.resources.resolveCFI(cfi)
     }
     resolveHref(href) {
-        const [path, hash] = href.split('#')
-        const item = this.resources.getItemByHref(decodeURI(path))
+        const [path, hash] = (href || '').split('#')
+        const item = this.resources.getItemByHref(safeDecodeURI(path))
         if (!item) return null
         const index = this.resources.spine.findIndex(({ idref }) => idref === item.id)
         const anchor = hash ? doc => getHTMLFragment(doc, hash) : () => 0
@@ -1177,8 +1203,12 @@ ${doc.querySelector('parsererror').innerText}`)
         const txt = await this.loadText('META-INF/calibre_bookmarks.txt')
         const magic = 'encoding=json+base64:'
         if (txt?.startsWith(magic)) {
-            const json = atob(txt.slice(magic.length))
-            return JSON.parse(json)
+            try {
+                const json = atob(txt.slice(magic.length))
+                return JSON.parse(json)
+            } catch {
+                return null
+            }
         }
     }
     destroy() {

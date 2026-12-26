@@ -2,6 +2,21 @@
 
 use super::*;
 
+pub(crate) fn validate_single_id_segment(id: &str, label: &str) -> Result<(), AppError> {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains('\0')
+        || id.contains("..")
+        || id.contains(':')
+    {
+        return Err(AppError::invalid_input(format!("Invalid {label}")));
+    }
+    Ok(())
+}
+
 pub(crate) fn materialized_book_path_in_dir(app_data_dir: &Path, book_id: &str) -> PathBuf {
     app_data_dir
         .join(MATERIALIZED_BOOK_CACHE_DIR)
@@ -12,6 +27,7 @@ pub(super) fn materialized_book_path_creating(
     app_data_dir: &Path,
     book_id: &str,
 ) -> Result<PathBuf, AppError> {
+    validate_single_id_segment(book_id, "book ID")?;
     let cache_dir = app_data_dir.join(MATERIALIZED_BOOK_CACHE_DIR);
     fs::create_dir_all(&cache_dir).map_err(|error| {
         AppError::io(format!(
@@ -27,7 +43,9 @@ pub(crate) fn materialized_book_path(app: &AppHandle, book_id: &str) -> Result<P
 }
 
 pub(super) fn remove_materialized_cache_file_in(app_data_dir: &Path, book_id: &str) {
-    let _ = fs::remove_file(materialized_book_path_in_dir(app_data_dir, book_id));
+    if validate_single_id_segment(book_id, "book ID").is_ok() {
+        let _ = fs::remove_file(materialized_book_path_in_dir(app_data_dir, book_id));
+    }
 }
 
 pub(crate) fn reconcile_synced_without_file_metadata(
@@ -58,12 +76,16 @@ pub(crate) fn reconcile_synced_without_file_metadata(
     let mut updates = Vec::new();
     for row in rows {
         let (book_id, json_str) = row.map_err(|e| e.to_string())?;
+        if validate_single_id_segment(&book_id, "book ID").is_err() {
+            continue;
+        }
         let book_path = materialized_book_path_in_dir(app_data_dir, &book_id);
+        let mut parsed_val = serde_json::from_str::<serde_json::Value>(&json_str).ok();
         let mut source_file = None;
 
         if book_path.is_file() {
             source_file = Some(book_path.clone());
-        } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+        } else if let Some(val) = parsed_val.as_ref() {
             if let Some(file_path) = val.get("filePath").and_then(|v| v.as_str()) {
                 let p = Path::new(file_path);
                 if p.is_file() {
@@ -79,7 +101,7 @@ pub(crate) fn reconcile_synced_without_file_metadata(
         }
 
         if source_file.is_some() {
-            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+            if let Some(mut val) = parsed_val.take() {
                 if val.get("syncedWithoutFile") == Some(&serde_json::Value::Bool(true)) {
                     val["syncedWithoutFile"] = serde_json::Value::Bool(false);
                     val["storagePath"] =
@@ -192,6 +214,7 @@ pub fn sqlite_register_materialized_book(app: AppHandle, id: String) -> Result<(
 }
 
 pub fn sqlite_get_book_data(app: AppHandle, id: String) -> Result<Option<Vec<u8>>, AppError> {
+    validate_single_id_segment(&id, "book ID")?;
     if let Ok(Some(path)) = sqlite_get_materialized_book_path(app.clone(), id.clone()) {
         let content = fs::read(&path).map_err(|e| format!("Failed to read book file: {}", e))?;
         return Ok(Some(content));
@@ -214,6 +237,7 @@ pub fn sqlite_delete_book_data(app: AppHandle, id: String) -> Result<(), AppErro
 
 /// Remove a book's cached file and every row stored for it.
 pub fn delete_book_data_in(store: &DataStore, id: &str) -> Result<(), AppError> {
+    validate_single_id_segment(id, "book ID")?;
     // Close cached EPUB archives first: Windows cannot delete an open file.
     crate::epub_entries::clear_cache();
     remove_materialized_cache_file_in(store.dir(), id);
@@ -1208,5 +1232,17 @@ mod tests {
             .unwrap();
         sqlite_delete_book_inner(&conn, "b").unwrap();
         assert!(rowids().is_empty());
+    }
+
+    #[test]
+    fn single_id_segment_rejects_traversal_and_separators() {
+        assert!(validate_single_id_segment("book-123_abc", "book ID").is_ok());
+        assert!(validate_single_id_segment("", "book ID").is_err());
+        assert!(validate_single_id_segment("..", "book ID").is_err());
+        assert!(validate_single_id_segment("../secret", "book ID").is_err());
+        assert!(validate_single_id_segment("foo/bar", "book ID").is_err());
+        assert!(validate_single_id_segment("foo\\bar", "book ID").is_err());
+        assert!(validate_single_id_segment("C:secret", "book ID").is_err());
+        assert!(validate_single_id_segment("bad\0id", "book ID").is_err());
     }
 }

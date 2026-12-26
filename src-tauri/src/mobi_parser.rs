@@ -156,7 +156,7 @@ pub fn extract_mobi_text(path: &Path) -> Result<String, String> {
     let num_records = u16::from_be_bytes([pdb_header[76], pdb_header[77]]) as usize;
 
     // PDB record offset table: num_records 8-byte entries (offset u32, attrs, uniqueId).
-    let mut offsets = Vec::with_capacity(num_records);
+    let mut offsets = Vec::with_capacity(num_records.min(16384));
     for _ in 0..num_records {
         let mut entry = [0u8; 8];
         file.read_exact(&mut entry)
@@ -194,19 +194,24 @@ pub fn extract_mobi_text(path: &Path) -> Result<String, String> {
         rec0_buf[0x77],
     ]) as usize;
 
+    const MAX_MOBI_RECORD_BYTES: u64 = 16 * 1024 * 1024;
     let read_record = |file: &mut File, index: usize| -> Result<Vec<u8>, String> {
-        let start = offsets[index] as u64;
-        let end = if index + 1 < offsets.len() {
-            offsets[index + 1] as u64
+        let start = (offsets[index] as u64).min(file_end);
+        let raw_end = if index + 1 < offsets.len() {
+            (offsets[index + 1] as u64).min(file_end)
         } else {
             file_end
         };
-        if end <= start {
+        if raw_end <= start {
             return Ok(Vec::new());
+        }
+        let len = raw_end - start;
+        if len > MAX_MOBI_RECORD_BYTES {
+            return Err(format!("MOBI record {index} exceeds maximum allowed size"));
         }
         file.seek(SeekFrom::Start(start))
             .map_err(|e| format!("Failed to seek to record {index}: {e}"))?;
-        let mut record = vec![0u8; (end - start) as usize];
+        let mut record = vec![0u8; len as usize];
         file.read_exact(&mut record)
             .map_err(|e| format!("Failed to read record {index}: {e}"))?;
         Ok(record)
@@ -224,8 +229,11 @@ pub fn extract_mobi_text(path: &Path) -> Result<String, String> {
             }
         }
         2 if huff_record > 0 && huff_record < offsets.len() && huff_count >= 1 => {
+            if huff_count > 1024 {
+                return Err("MOBI has too many HUFF/CDIC records".to_string());
+            }
             let huff = read_record(&mut file, huff_record)?;
-            let mut cdics = Vec::with_capacity(huff_count);
+            let mut cdics = Vec::with_capacity(huff_count.min(256));
             for k in 0..huff_count {
                 let index = huff_record + 1 + k;
                 if index >= offsets.len() {
@@ -356,7 +364,7 @@ impl HuffCdic {
             .iter()
             .map(|(slice, literal)| if *literal { Some(slice.clone()) } else { None })
             .collect();
-        self.unpack_into(data, &mut expanded)
+        self.unpack_into(data, &mut expanded, 0)
     }
 
     /// Core bitstream loop, sharing `expanded` across recursive calls so each
@@ -365,7 +373,13 @@ impl HuffCdic {
         &self,
         data: &[u8],
         expanded: &mut Vec<Option<Vec<u8>>>,
+        depth: usize,
     ) -> Result<Vec<u8>, String> {
+        const MAX_HUFF_DEPTH: usize = 32;
+        const MAX_HUFF_UNPACK_BYTES: usize = 32 * 1024 * 1024;
+        if depth > MAX_HUFF_DEPTH {
+            return Err("HUFF recursion depth exceeded".to_string());
+        }
         if data.is_empty() {
             return Ok(Vec::new());
         }
@@ -416,10 +430,14 @@ impl HuffCdic {
                 // pre-set empty slice guards against cyclic references.
                 let raw = self.dictionary[r].0.clone();
                 expanded[r] = Some(Vec::new());
-                let slice = self.unpack_into(&raw, expanded)?;
+                let slice = self.unpack_into(&raw, expanded, depth + 1)?;
                 expanded[r] = Some(slice);
             }
-            out.extend_from_slice(expanded[r].as_ref().unwrap());
+            let piece = expanded[r].as_ref().unwrap();
+            if out.len().saturating_add(piece.len()) > MAX_HUFF_UNPACK_BYTES {
+                return Err("HUFF unpacked output exceeds maximum size".to_string());
+            }
+            out.extend_from_slice(piece);
         }
         Ok(out)
     }
@@ -434,13 +452,23 @@ fn load_cdic(dictionary: &mut Vec<(Vec<u8>, bool)>, cdic: &[u8]) -> Result<(), S
     }
     let phrases = be32(&cdic[8..12]) as usize;
     let bits = be32(&cdic[12..16]);
-    let capacity = 1u64.checked_shl(bits).unwrap_or(u64::MAX) as usize;
-    let n = capacity.min(phrases.saturating_sub(dictionary.len()));
-    if n == 0 {
+    let capacity = 1u64.checked_shl(bits).unwrap_or(u64::MAX);
+    let remaining = phrases.saturating_sub(dictionary.len()) as u64;
+    let n_u64 = capacity.min(remaining);
+    if n_u64 == 0 {
         return Ok(());
     }
-    if 16 + n * 2 > cdic.len() {
+    let table_end = usize::try_from(n_u64)
+        .ok()
+        .and_then(|n| n.checked_mul(2))
+        .and_then(|bytes| 16usize.checked_add(bytes))
+        .ok_or_else(|| "CDIC slice table size overflow".to_string())?;
+    if table_end > cdic.len() {
         return Err("CDIC slice table out of bounds".to_string());
+    }
+    let n = n_u64 as usize;
+    if dictionary.len().saturating_add(n) > 1_048_576 {
+        return Err("CDIC dictionary exceeds maximum entry count".to_string());
     }
     let mut offsets = Vec::with_capacity(n);
     for k in 0..n {
@@ -468,6 +496,15 @@ fn load_cdic(dictionary: &mut Vec<(Vec<u8>, bool)>, cdic: &[u8]) -> Result<(), S
 pub fn decompress_palmdoc_record(record_bytes: Vec<u8>) -> Result<String, String> {
     let decompressed = decompress_palmdoc(&record_bytes)?;
     Ok(String::from_utf8_lossy(&decompressed).into_owned())
+}
+
+pub fn get_mobi_metadata_for_app(
+    app: &tauri::AppHandle,
+    path: String,
+) -> Result<MobiMetadata, String> {
+    let file_path = crate::reader_files::authorize_reader_file(app, Path::new(&path))
+        .map_err(|e| e.to_string())?;
+    parse_mobi_file(&file_path)
 }
 
 pub fn get_mobi_metadata(path: String) -> Result<MobiMetadata, String> {
@@ -617,5 +654,25 @@ mod tests {
         huff.extend_from_slice(&16u32.to_be_bytes());
         huff.resize(512, 0);
         assert!(HuffCdic::new(&huff, &[]).is_err());
+    }
+
+    #[test]
+    fn cdic_decoder_rejects_self_referential_cycle() {
+        let huff = build_huff();
+        let mut phrases = literal_phrases();
+        // Cycle terminates cleanly via memoization without stack overflow.
+        phrases[255] = (vec![0x00], false);
+        let cdics = vec![build_cdic(&phrases)];
+        let decoder = HuffCdic::new(&huff, &cdics).unwrap();
+        assert!(decoder.unpack(&[0x00]).unwrap().is_empty());
+
+        // A non-cyclic chain deeper than MAX_HUFF_DEPTH is rejected cleanly.
+        let mut deep_phrases = literal_phrases();
+        for b in 0..40u8 {
+            deep_phrases[255 - b as usize] = (vec![b + 1], false);
+        }
+        let deep_cdics = vec![build_cdic(&deep_phrases)];
+        let deep_decoder = HuffCdic::new(&huff, &deep_cdics).unwrap();
+        assert!(deep_decoder.unpack(&[0x00]).is_err());
     }
 }

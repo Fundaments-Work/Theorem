@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-26 (Pre-release)
+
+### Security
+
+- **Web reader & book content isolation** — Stripped script execution (`allow-scripts` removed from paginator and fixed-layout reader iframes), executable elements, event handlers, obfuscated scriptable URL schemes, and dangerous CSS (`expression()`, `-moz-binding`, `behavior:`, unsafe imports) across EPUB, MOBI/KF8, FB2, article HTML, and OPDS/book sanitization, backed by document CSP injection and `public/_headers` response security headers.
+- **Desktop filesystem & IPC scope hardening** — Removed broad `$HOME/**` and `**` capabilities and asset protocol wildcards, scoping Tauri FS/asset permissions to app directories and user-selected `$DOWNLOAD/Theorem/**` paths while authorizing native IPC file/PDF/EPUB/MOBI/CBR reads exclusively against app directories, active Tauri FS scopes, or registered library books.
+- **Hardened web catalog proxies** — Restricted `/api/opds` and `/api/gutenberg` to verified same-origin requests, normalized trailing-dot hostnames and additional reserved/documentation IPv4 ranges, cleared forwarded authorization on cross-origin redirects, sanitized `WWW-Authenticate` headers, rejected unsupported Gutenberg MIME types with `415`, and enforced streaming byte limits and upstream timeouts.
+- **Linux installer checksum & temp directory hardening** — Replaced the predictable `/tmp/theorem-install` download directory with `mktemp -d` cleanup traps, quoted PID termination loops, and mandatory `SHA256SUMS` verification in `install-linux.sh` (with `--allow-unverified` opt-out) paired with CI generation of `SHA256SUMS` in the release workflow.
+- **Malicious archive & parser bounds** — Bounded ZIP, EPUB, MOBI HUFF/CDIC recursion and output size, PDF xref/`ObjStm` allocations and UTF-8 hex decoding, MDict `@@@LINK=` redirect depth, StarDict definition sizes, image decoding memory allocations, core-worker EPUB unpacking (`CLOSE_EPUB` memory release), and multi-thousand-page PDF DOM slot virtualization.
+
 ### Fixed
 
 - **Readable update notes (#239)** — The update card in Settings → Help lists a few short, formatted notes instead of the raw Markdown of the whole release with its download table.

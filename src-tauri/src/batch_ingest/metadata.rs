@@ -206,7 +206,7 @@ pub(crate) fn parse_epub_native(path: &Path) -> Result<ParsedMetadata, String> {
     }
 
     // 2. Read and parse OPF content
-    let (opf_content, opf_dir) = {
+    let (opf_content, _opf_dir) = {
         let mut opf_entry = archive
             .by_name(&opf_path)
             .map_err(|e| format!("Failed to read OPF '{opf_path}': {e}"))?;
@@ -250,14 +250,7 @@ pub(crate) fn parse_epub_native(path: &Path) -> Result<ParsedMetadata, String> {
     // 3. Extract cover image if found
     let mut cover_data_url = None;
     if let Some(href) = cover_href {
-        let full_cover_path = if opf_dir.is_empty() {
-            href
-        } else {
-            format!("{opf_dir}/{href}")
-        };
-
-        // Normalize path
-        let norm_path = full_cover_path.replace('\\', "/");
+        let norm_path = crate::epub_parser::resolve_relative(&opf_path, &href);
         const MAX_COVER_ENTRY_BYTES: usize = 32 * 1024 * 1024;
         if let Ok(cover_entry) = archive.by_name(&norm_path) {
             let mut cover_bytes = Vec::new();

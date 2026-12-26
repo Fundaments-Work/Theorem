@@ -141,14 +141,51 @@ export function rewriteEpubWithFflate(
     meta: EpubWriteMeta,
     cover: Uint8Array | null,
 ): Uint8Array {
-    const files = unzipSync(input);
+    const MAX_EPUB_ENTRIES = 20_000;
+    const MAX_EPUB_ENTRY_BYTES = 128 * 1024 * 1024;
+    const MAX_EPUB_TOTAL_BYTES = 512 * 1024 * 1024;
+    let entryCount = 0;
+    let totalBytes = 0;
+    const files = unzipSync(input, {
+        filter(file) {
+            entryCount += 1;
+            if (entryCount > MAX_EPUB_ENTRIES) {
+                throw new Error(`EPUB archive exceeds maximum entry count (${MAX_EPUB_ENTRIES})`);
+            }
+            const declaredSize = typeof file.originalSize === "number" && Number.isFinite(file.originalSize)
+                ? file.originalSize
+                : 0;
+            if (declaredSize > MAX_EPUB_ENTRY_BYTES) {
+                throw new Error(`EPUB entry ${file.name} exceeds size limit`);
+            }
+            totalBytes += declaredSize;
+            if (totalBytes > MAX_EPUB_TOTAL_BYTES) {
+                throw new Error(`EPUB archive exceeds uncompressed size limit (${MAX_EPUB_TOTAL_BYTES} bytes)`);
+            }
+            return true;
+        },
+    });
     const dirs = Object.keys(files).filter((k) => k.endsWith("/"));
     for (const dir of dirs) delete files[dir];
 
     const containerKey = Object.keys(files).find((k) => normalizeName(k) === "META-INF/container.xml");
     if (!containerKey) throw new Error("META-INF/container.xml not found");
     const containerText = new TextDecoder().decode(files[containerKey]);
-    const rootfileMatch = /full-path\s*=\s*["']([^"']+\.opf)["']/i.exec(containerText);
+    const rootfileMatch = (() => {
+        if (typeof DOMParser !== "undefined") {
+            try {
+                const doc = new DOMParser().parseFromString(containerText, "application/xml");
+                const rootfile = doc.querySelector("rootfile[full-path]");
+                const fullPath = rootfile?.getAttribute("full-path")?.trim();
+                if (fullPath) {
+                    return [fullPath, fullPath] as const;
+                }
+            } catch {
+                // Fall back to regex only if XML parsing throws in a minimal environment.
+            }
+        }
+        return /full-path\s*=\s*["']([^"']+)["']/i.exec(containerText);
+    })();
     if (!rootfileMatch) throw new Error("Could not locate the OPF (content.opf).");
     const opfPath = rootfileMatch[1];
 

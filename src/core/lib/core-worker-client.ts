@@ -145,13 +145,46 @@ export class CoreWorkerClient {
 
         // Main-thread fallback using fflate (keeps core/ independent of features/reader/)
         const { unzipSync } = await import("fflate");
-        const files = unzipSync(new Uint8Array(buffer));
+        const MAX_EPUB_ENTRIES = 20_000;
+        const MAX_EPUB_ENTRY_BYTES = 128 * 1024 * 1024;
+        const MAX_EPUB_TOTAL_BYTES = 512 * 1024 * 1024;
+        let entryCount = 0;
+        let totalBytes = 0;
+        const files = unzipSync(new Uint8Array(buffer), {
+            filter(file) {
+                entryCount += 1;
+                if (entryCount > MAX_EPUB_ENTRIES) {
+                    throw new Error(`EPUB archive exceeds maximum entry count (${MAX_EPUB_ENTRIES})`);
+                }
+                const declaredSize = typeof file.originalSize === "number" && Number.isFinite(file.originalSize)
+                    ? file.originalSize
+                    : 0;
+                if (declaredSize > MAX_EPUB_ENTRY_BYTES) {
+                    throw new Error(`EPUB entry ${file.name} exceeds size limit`);
+                }
+                totalBytes += declaredSize;
+                if (totalBytes > MAX_EPUB_TOTAL_BYTES) {
+                    throw new Error(`EPUB archive exceeds uncompressed size limit (${MAX_EPUB_TOTAL_BYTES} bytes)`);
+                }
+                return true;
+            },
+        });
         return {
             entries: Object.entries(files).map(([filename, data]) => ({
                 filename,
                 uncompressedSize: data.byteLength,
             })),
         };
+    }
+
+    public async closeEpub(): Promise<void> {
+        if (this.isWorkerAvailable()) {
+            try {
+                await this.send<null>("CLOSE_EPUB", {});
+            } catch {
+                // Ignore worker errors on close
+            }
+        }
     }
 
     /**

@@ -548,8 +548,15 @@ fn parse_rdf(bytes: &[u8]) -> Result<ParsedFeed, String> {
     parse_rss_2(bytes)
 }
 
+const MAX_RSS_BYTES: usize = 25 * 1024 * 1024;
+
 #[tauri::command]
 pub async fn parse_rss_feed_native(xml: String) -> Result<ParsedFeed, crate::error::AppError> {
+    if xml.len() > MAX_RSS_BYTES {
+        return Err(crate::error::AppError::invalid_input(format!(
+            "RSS feed payload exceeds {MAX_RSS_BYTES} byte limit"
+        )));
+    }
     tokio::task::spawn_blocking(move || parse_feed_bytes(xml.as_bytes()))
         .await
         .map_err(|e| crate::error::AppError::internal(format!("Join error: {e}")))?
@@ -668,14 +675,18 @@ pub fn looks_like_markdown(text: &str) -> bool {
 /// Async so large documents render off the main thread (sync commands run on it).
 #[tauri::command]
 pub async fn render_markdown_to_html(markdown: String) -> String {
-    markdown_to_html(&markdown)
+    tokio::task::spawn_blocking(move || markdown_to_html(&markdown))
+        .await
+        .unwrap_or_default()
 }
 
 /// Render many Markdown strings in one IPC round trip (used to convert
 /// articles stored before feeds were converted at parse time).
 #[tauri::command]
 pub async fn render_markdown_batch(items: Vec<String>) -> Vec<String> {
-    items.iter().map(|item| markdown_to_html(item)).collect()
+    tokio::task::spawn_blocking(move || items.iter().map(|item| markdown_to_html(item)).collect())
+        .await
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
