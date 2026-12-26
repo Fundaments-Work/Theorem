@@ -588,6 +588,118 @@ async function uploadMissingWebBookBlobs(
     }
 }
 
+/** Uploads entries as one delta. A `conflict` means another device pushed first: pull, then push again. */
+async function pushDelta(
+    uid: string,
+    keyEpoch: number,
+    dekB64: string,
+    baseSeq: number,
+    entries: PushCandidate[],
+): Promise<{ seq: number } | { conflict: Error }> {
+    const inlineEntries: Record<string, string> = {};
+    const externalObjects: Record<string, string> = {};
+    const objectSpecs: Array<{ objHmac: string; sizeBytes: number }> = [];
+    const extPayloads = new Map<string, Uint8Array>();
+    const encoder = new TextEncoder();
+
+    for (const item of entries) {
+        const itemBytes = encoder.encode(item.value);
+        if (itemBytes.byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES) {
+            const objHmac = wasm_cloud_blinded_object_hmac(dekB64, itemBytes);
+            const objCt = wasm_cloud_encrypt_object(
+                dekB64,
+                uid,
+                keyEpoch,
+                objHmac,
+                itemBytes,
+            );
+            externalObjects[item.key] = objHmac;
+            objectSpecs.push({ objHmac, sizeBytes: objCt.byteLength });
+            extPayloads.set(objHmac, objCt);
+        } else {
+            inlineEntries[item.key] = item.value;
+        }
+    }
+
+    const deletions = entries.flatMap((item) => item.deletion ?? []);
+    const deletedMarkers = deletions.map((d) => ({
+        entityHmac: wasm_cloud_blinded_entity_hmac(dekB64, d.entityKey),
+        deletedAtMs: d.deletedAtMs,
+    }));
+
+    const envPayload: DeltaEnvelopePayload = {
+        formatVersion: 1,
+        protocol: SYNC_PROTOCOL,
+        uid,
+        deviceId: WEB_DEVICE_ID,
+        keyEpoch,
+        sentAtMs: Date.now(),
+        entries: inlineEntries,
+        externalObjects,
+        deletedKeys: deletions.map((d) => d.entityKey),
+    };
+    const zstdFrame = wasm_cloud_zstd_raw_frame(encoder.encode(JSON.stringify(envPayload)));
+    const deltaCt = wasm_cloud_encrypt_delta(
+        dekB64,
+        uid,
+        keyEpoch,
+        WEB_DEVICE_ID,
+        zstdFrame,
+    );
+
+    const prepRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/prepare`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            keyEpoch,
+            deltaSizeBytes: deltaCt.byteLength,
+            objects: objectSpecs,
+        }),
+    });
+    if (!prepRes.ok) {
+        throw (await pushFailure(prepRes, uid, "Failed to prepare sync upload")).error;
+    }
+    const prep = (await prepRes.json()) as PushPrepareResponse;
+
+    for (const target of prep.objectTargets) {
+        // The key names the object by its HMAC ("…/{objHmac}.enc").
+        const ct = [...extPayloads].find(([objHmac]) => target.key.includes(objHmac))?.[1];
+        // Committing would record an object nobody uploaded.
+        if (!ct) throw new Error("Cloud Sync asked for an object that is not part of this upload");
+        const putObj = await fetch(target.uploadUrl, {
+            method: "PUT",
+            body: new Uint8Array(ct),
+        });
+        if (!putObj.ok) throw new Error(`Object upload failed (HTTP ${putObj.status})`);
+    }
+
+    const putDelta = await fetch(prep.deltaTarget.uploadUrl, {
+        method: "PUT",
+        body: new Uint8Array(deltaCt),
+    });
+    if (!putDelta.ok) throw new Error(`Delta upload failed (HTTP ${putDelta.status})`);
+
+    const commitRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/commit`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            reservationId: prep.reservationId,
+            keyEpoch,
+            baseSeq,
+            deletedMarkers,
+        }),
+    });
+    if (!commitRes.ok) {
+        const { error, retry } = await pushFailure(commitRes, uid, "Failed to commit sync delta");
+        if (retry) return { conflict: error };
+        throw error;
+    }
+    const commit = (await commitRes.json()) as PushCommitResponse;
+    return { seq: commit.seq };
+}
+
 let inFlightWebSync: Promise<CloudSyncOutcome> | null = null;
 
 export function webCloudSyncNow(): Promise<CloudSyncOutcome> {
@@ -747,114 +859,16 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             objectsUploaded = true;
             break;
         }
-        const inlineEntries: Record<string, string> = {};
-        const externalObjects: Record<string, string> = {};
-        const objectSpecs: Array<{ objHmac: string; sizeBytes: number }> = [];
-        const extPayloads = new Map<string, Uint8Array>();
-        const pushedMarkers: Record<string, string> = {};
-        const encoder = new TextEncoder();
-
-        for (const item of changed) {
-            pushedMarkers[item.key] = item.marker;
-            const itemBytes = encoder.encode(item.value);
-            if (itemBytes.byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES) {
-                const objHmac = wasm_cloud_blinded_object_hmac(dekSession.dekB64, itemBytes);
-                const objCt = wasm_cloud_encrypt_object(
-                    dekSession.dekB64,
-                    uid,
-                    currentEpoch,
-                    objHmac,
-                    itemBytes,
-                );
-                externalObjects[item.key] = objHmac;
-                objectSpecs.push({ objHmac, sizeBytes: objCt.byteLength });
-                extPayloads.set(objHmac, objCt);
-            } else {
-                inlineEntries[item.key] = item.value;
-            }
+        const push = await pushDelta(uid, currentEpoch, dekSession.dekB64, lastCloudSeq, changed);
+        if ("conflict" in push) {
+            if (attempt < 2) continue;
+            throw push.conflict;
         }
-
-        const deletions = changed.flatMap((item) => item.deletion ?? []);
-        const deletedMarkers = deletions.map((d) => ({
-            entityHmac: wasm_cloud_blinded_entity_hmac(dekSession.dekB64, d.entityKey),
-            deletedAtMs: d.deletedAtMs,
-        }));
-
-        const envPayload: DeltaEnvelopePayload = {
-            formatVersion: 1,
-            protocol: SYNC_PROTOCOL,
-            uid,
-            deviceId: WEB_DEVICE_ID,
-            keyEpoch: currentEpoch,
-            sentAtMs: Date.now(),
-            entries: inlineEntries,
-            externalObjects,
-            deletedKeys: deletions.map((d) => d.entityKey),
-        };
-        const zstdFrame = wasm_cloud_zstd_raw_frame(encoder.encode(JSON.stringify(envPayload)));
-        const deltaCt = wasm_cloud_encrypt_delta(
-            dekSession.dekB64,
-            uid,
-            currentEpoch,
-            WEB_DEVICE_ID,
-            zstdFrame,
-        );
-
-        const prepRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/prepare`, {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                keyEpoch: currentEpoch,
-                deltaSizeBytes: deltaCt.byteLength,
-                objects: objectSpecs,
-            }),
-        });
-        if (!prepRes.ok) {
-            throw (await pushFailure(prepRes, uid, "Failed to prepare sync upload")).error;
-        }
-        const prep = (await prepRes.json()) as PushPrepareResponse;
-
-        for (const target of prep.objectTargets) {
-            // The key names the object by its HMAC ("…/{objHmac}.enc").
-            const ct = [...extPayloads].find(([objHmac]) => target.key.includes(objHmac))?.[1];
-            // Committing would record an object nobody uploaded.
-            if (!ct) throw new Error("Cloud Sync asked for an object that is not part of this upload");
-            const putObj = await fetch(target.uploadUrl, {
-                method: "PUT",
-                body: new Uint8Array(ct),
-            });
-            if (!putObj.ok) throw new Error(`Object upload failed (HTTP ${putObj.status})`);
-        }
-
-        const putDelta = await fetch(prep.deltaTarget.uploadUrl, {
-            method: "PUT",
-            body: new Uint8Array(deltaCt),
-        });
-        if (!putDelta.ok) throw new Error(`Delta upload failed (HTTP ${putDelta.status})`);
-
-        const commitRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/commit`, {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                reservationId: prep.reservationId,
-                keyEpoch: currentEpoch,
-                baseSeq: lastCloudSeq,
-                deletedMarkers,
-            }),
-        });
-        if (!commitRes.ok) {
-            const { error, retry } = await pushFailure(commitRes, uid, "Failed to commit sync delta");
-            if (retry && attempt < 2) continue;
-            throw error;
-        }
-        const commit = (await commitRes.json()) as PushCommitResponse;
-        lastCloudSeq = commit.seq;
-        pushedSeq = commit.seq;
+        lastCloudSeq = push.seq;
+        pushedSeq = push.seq;
         // Only a committed push proves these entries reached the cloud; a
         // failed or retried commit must find them still changed.
-        Object.assign(nextMarkers, pushedMarkers);
+        for (const item of changed) nextMarkers[item.key] = item.marker;
         objectsUploaded = true;
         break;
     }
