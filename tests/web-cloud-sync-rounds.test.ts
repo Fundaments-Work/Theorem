@@ -359,6 +359,91 @@ describe("a refused push", () => {
     });
 });
 
+describe("vocabulary, feeds, settings and reading stats", () => {
+    it("are pushed under the keys the other devices read, once", async () => {
+        useVocabularyStore.setState({ vocabularyTerms: [term("v1")] });
+        useRssStore.setState({ feeds: [feed("f1")], articles: [article("r1")], deletionTombstones: [tombstone("feed", "f0")] });
+        useSettingsStore.setState((s) => ({
+            settings: { ...s.settings, theme: "light" }, settingsLastModifiedAt: at,
+            stats: { ...s.stats, totalReadingTime: 5 },
+        }));
+        await webCloudSyncNow();
+        const { entries, deletedKeys } = envelope(0);
+        expect(Object.keys(entries).sort()).toEqual([
+            "reading_stats", "rss_article:r1", "rss_feed:f1", "settings", "tomb:feed:f0", "vocab:v1",
+        ]);
+        expect(deletedKeys).toEqual(["feed:f0"]);
+        expect(JSON.parse(entries["vocab:v1"])).toEqual(term("v1"));
+        expect(JSON.parse(entries["rss_feed:f1"])).toEqual(feed("f1"));
+        expect(JSON.parse(entries["rss_article:r1"])).toEqual(article("r1"));
+        expect(JSON.parse(entries.settings)).toMatchObject({ theme: "light", _settingsUpdatedAt: at });
+        expect(JSON.parse(entries.reading_stats)).toMatchObject({ totalReadingTime: 5 });
+        await webCloudSyncNow();
+        expect(server.deltas).toHaveLength(1);
+    });
+
+    it("never include this device's own settings, and stay readable for other devices", async () => {
+        useSettingsStore.setState((s) => ({
+            settingsLastModifiedAt: at,
+            settings: {
+                ...s.settings,
+                cli: { enabled: true },
+                vault: { ...s.settings.vault, enabled: true, vaultPath: "/home/me/secret-vault" },
+                deviceSync: { ...s.settings.deviceSync, deviceId: "secret-id", deviceName: "secret-name" },
+            },
+        }));
+        await webCloudSyncNow();
+        const value = envelope(0).entries.settings;
+        expect(value).not.toContain("secret");
+        expect(JSON.parse(value)).not.toHaveProperty("cli");
+        const { validateSyncDomain } = await import("../src/core/lib/sync-schemas");
+        expect(validateSyncDomain("settings", value)).not.toBeNull();
+    });
+
+    it("are not sent by a browser where they were never touched", async () => {
+        await webCloudSyncNow();
+        expect(server.prepares).toEqual([]);
+    });
+
+    it("are not pushed back in the round that pulled them", async () => {
+        const { settings, stats } = useSettingsStore.getInitialState();
+        pushFromAnotherDevice({
+            "rss_feed:f1": { ...feed("f1"), unreadCount: 7 },
+            "rss_article:r1": article("r1"),
+            settings: { ...settings, theme: "light", deviceSync: { ...settings.deviceSync, deviceId: "desktop" }, _settingsUpdatedAt: at },
+        });
+        // Changed here too, but before the other device's change.
+        useSettingsStore.setState({ settingsLastModifiedAt: "2026-05-01T00:00:00.000Z", settings: { ...settings, theme: "system" }, stats });
+        await webCloudSyncNow();
+        expect(useRssStore.getState().articles).toHaveLength(1);
+        expect(useSettingsStore.getState().settings.theme).toBe("light");
+        expect(server.prepares).toEqual([]);
+        await webCloudSyncNow();
+        expect(server.prepares).toEqual([]);
+    });
+
+    it("send settings changed here after the pulled ones", async () => {
+        const { settings } = useSettingsStore.getInitialState();
+        pushFromAnotherDevice({ settings: { ...settings, theme: "light", _settingsUpdatedAt: at } });
+        useSettingsStore.setState({ settings: { ...settings, theme: "system" }, settingsLastModifiedAt: "2026-07-01T00:00:00.000Z" });
+        await webCloudSyncNow();
+        expect(JSON.parse(envelope(1).entries.settings).theme).toBe("system");
+    });
+
+    it("hold back an article whose text this browser cut short when it was saved", async () => {
+        // What the RSS store keeps in browser storage: see its `partialize`.
+        useRssStore.setState({ articles: [
+            article("cut", { content: `${"y".repeat(1000)}...`, isRead: true }),
+            article("cut-with-summary", { content: `${"y".repeat(500)}...`, summary: "s", isRead: true }),
+            article("no-full-text", { contentSource: "extracted", isRead: true }),
+            article("whole", { content: "y".repeat(1003), isRead: true }),
+            article("whole-extracted", { contentSource: "extracted", fullContent: "all of it" }),
+        ] });
+        await webCloudSyncNow();
+        expect(Object.keys(envelope(0).entries).sort()).toEqual(["rss_article:whole", "rss_article:whole-extracted"]);
+    });
+});
+
 describe("a push larger than the server takes at once", () => {
     const MIB = 1024 * 1024;
     const allKeys = () => server.deltas.flatMap((_, i) => [...Object.keys(envelope(i).entries), ...Object.keys(envelope(i).externalObjects)]);

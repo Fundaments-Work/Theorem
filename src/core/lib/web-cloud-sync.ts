@@ -9,18 +9,23 @@
  */
 import { decompress as decompressZstd } from "fzstd";
 import { get as idbGet, set as idbSet } from "idb-keyval";
-import { useLibraryStore } from "../store";
+import { useLibraryStore, useRssStore, useSettingsStore, useVocabularyStore } from "../store";
+import type { RssArticle } from "../types";
 import { getBookData, saveBookData } from "./storage";
 import { CLOUD_SYNC_API_ORIGIN } from "./distribution";
 import { initTheoremCoreWasm } from "./theorem-core";
 import { buildCoverEntry, coverEntryKey, needsCoverEntry } from "./sync-covers";
+import { mergeTombstones } from "./sync-import";
 import { mergeIncomingData } from "./sync-merge-engine";
 import { serializeBookForSync } from "./sync-provision";
 import {
     annotationEntryKey,
     epochOf,
     fingerprint,
+    RSS_ARTICLE_KEY_PREFIX,
+    RSS_FEED_KEY_PREFIX,
     tombstoneEntryKey,
+    VOCAB_KEY_PREFIX,
 } from "./sync-runtime-state";
 import {
     wasm_cloud_blinded_blob_hmac,
@@ -438,15 +443,62 @@ function canonicalJson(value: unknown): string {
     ));
 }
 
-/** Whether this browser holds an entry exactly as it was pulled. */
+/**
+ * An entry's contents without the parts that differ between devices holding
+ * the same thing: a change in those alone is nothing to push.
+ */
+function sharedContents(key: string, value: string): string {
+    const contents = JSON.parse(value) as Record<string, unknown>;
+    if (key === "settings") {
+        for (const own of ["_settingsUpdatedAt", "deviceSync", "vault", "cli"]) delete contents[own];
+    } else if (key.startsWith(RSS_FEED_KEY_PREFIX)) {
+        delete contents.unreadCount; // counted again on every device
+    } else if (key.startsWith(RSS_ARTICLE_KEY_PREFIX)) {
+        delete contents.content; // cut short in browser storage
+        delete contents.fullContent;
+    }
+    return canonicalJson(contents);
+}
+
+/** Whether the cloud's version of an entry, as just pulled, is the one held here. */
 function heldAsPulled(candidate: PushCandidate, pulled: string | undefined): boolean {
     if (pulled === undefined) return false;
     if (pulled === candidate.value) return true;
     try {
-        return canonicalJson(JSON.parse(pulled)) === canonicalJson(JSON.parse(candidate.value));
+        if (candidate.key === "settings") {
+            // Merging newer settings keeps the local date: pushing them would
+            // put an older date on them, and other devices would ignore them.
+            const dateOf = (value: string) => epochOf((JSON.parse(value) as { _settingsUpdatedAt?: string })._settingsUpdatedAt);
+            if (dateOf(pulled) > dateOf(candidate.value)) return true;
+        }
+        return sharedContents(candidate.key, pulled) === sharedContents(candidate.key, candidate.value);
     } catch {
         return false;
     }
+}
+
+/**
+ * Browser storage keeps only the start of an article's text and drops its full
+ * text (`partialize` in the RSS store). Another device replaces its own text
+ * with what it receives, so such an article must not be pushed.
+ */
+function isCutShort(article: RssArticle): boolean {
+    if (article.fullContent) return false;
+    return article.contentSource === "extracted"
+        || ((article.content.length === 503 || article.content.length === 1003) && article.content.endsWith("..."));
+}
+
+/**
+ * The settings as other devices read them. Their schema requires `deviceSync`
+ * and `vault`, which every device keeps to itself: those go out as defaults.
+ * Null when nothing was ever changed in this browser.
+ */
+function settingsForSync(): string | null {
+    const { settings, settingsLastModifiedAt } = useSettingsStore.getState();
+    if (epochOf(settingsLastModifiedAt) <= 0) return null;
+    const { cli: _cli, ...shared } = settings;
+    const { deviceSync, vault } = useSettingsStore.getInitialState().settings;
+    return JSON.stringify({ ...shared, deviceSync, vault, _settingsUpdatedAt: settingsLastModifiedAt });
 }
 
 /**
@@ -461,6 +513,7 @@ async function collectChangedEntries(
     objectsUploaded: boolean,
 ): Promise<PushCandidate[]> {
     const lib = useLibraryStore.getState();
+    const rss = useRssStore.getState();
     const candidates: PushCandidate[] = [];
 
     for (const book of lib.books) {
@@ -491,7 +544,8 @@ async function collectChangedEntries(
         candidates.push({ key, value, marker: toMarkerString(col.updatedAt) || toMarkerString(col.createdAt) });
     }
 
-    for (const tomb of lib.deletionTombstones) {
+    // The same record can be in both stores, with different dates.
+    for (const tomb of mergeTombstones(lib.deletionTombstones, rss.deletionTombstones ?? [])) {
         const key = tombstoneEntryKey(tomb);
         const value = JSON.stringify(tomb);
         candidates.push({
@@ -504,6 +558,19 @@ async function collectChangedEntries(
             },
         });
     }
+
+    const add = (key: string, value: string) => {
+        candidates.push({ key, value, marker: fingerprint(sharedContents(key, value)) });
+    };
+    for (const term of useVocabularyStore.getState().vocabularyTerms) add(VOCAB_KEY_PREFIX + term.id, JSON.stringify(term));
+    for (const feed of rss.feeds) add(RSS_FEED_KEY_PREFIX + feed.id, JSON.stringify(feed));
+    for (const article of rss.articles) {
+        if (!isCutShort(article)) add(RSS_ARTICLE_KEY_PREFIX + article.id, JSON.stringify(article));
+    }
+    const settings = settingsForSync();
+    if (settings) add("settings", settings);
+    const stats = JSON.stringify(useSettingsStore.getState().stats);
+    if (stats !== JSON.stringify(useSettingsStore.getInitialState().stats)) add("reading_stats", stats);
 
     return candidates.filter((c) => {
         // An entry without a date is told apart by its contents.
