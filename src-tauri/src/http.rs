@@ -10,11 +10,15 @@
 //! Building a client can fail (no usable TLS backend). That is returned to
 //! the caller as an error, never a panic, and remembered, so each request
 //! does not retry the build.
+//!
+//! The async clients are handed out as `Arc`s, so [`reset_connections`] can
+//! replace them when the network changes: their pooled connections then belong
+//! to an interface that is gone, and a request sent on one only times out.
 
 use futures::StreamExt;
 use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// A desktop browser's user agent, for sites that refuse unknown clients
@@ -264,26 +268,57 @@ pub(crate) fn tls_config() -> Result<rustls::ClientConfig, String> {
     Ok(config)
 }
 
+type ClientSlot = Mutex<Option<Result<Arc<reqwest::Client>, String>>>;
+
+static DIRECT_OBJECT_CLIENT: ClientSlot = Mutex::new(None);
+static SHARED_CLIENT: ClientSlot = Mutex::new(None);
+static DOWNLOAD_CLIENT: ClientSlot = Mutex::new(None);
+
+fn build_failed(kind: &str, error: &str) -> String {
+    log::error!("[http] Failed to build the {kind} HTTP client: {error}");
+    format!("Could not start the network client: {error}")
+}
+
+/// The client in `slot`, built when it is empty.
+fn shared_client(
+    slot: &ClientSlot,
+    kind: &str,
+    build: impl FnOnce() -> Result<reqwest::Client, String>,
+) -> Result<Arc<reqwest::Client>, String> {
+    slot.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(|| build().map(Arc::new).map_err(|e| build_failed(kind, &e)))
+        .clone()
+}
+
+fn reset(slots: &[&ClientSlot]) {
+    for slot in slots {
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// Drops the pooled connections of the async clients, for a network change.
+/// Requests already running keep their client. The blocking client stays: each
+/// of its requests has a deadline, and it must not be dropped on a runtime
+/// thread.
+pub(crate) fn reset_connections() {
+    reset(&[&DIRECT_OBJECT_CLIENT, &SHARED_CLIENT, &DOWNLOAD_CLIENT]);
+}
+
 fn remember<C>(
     cell: &'static OnceLock<Result<C, String>>,
     kind: &str,
     build: impl FnOnce() -> Result<C, String>,
 ) -> Result<&'static C, String> {
-    cell.get_or_init(|| {
-        build().map_err(|e| {
-            log::error!("[http] Failed to build the {kind} HTTP client: {e}");
-            format!("Could not start the network client: {e}")
-        })
-    })
-    .as_ref()
-    .map_err(Clone::clone)
+    cell.get_or_init(|| build().map_err(|e| build_failed(kind, &e)))
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// Direct object-storage transfer client (presigned R2 URLs): no cookies,
 /// no automatic redirects (so bearer credentials can never be forwarded).
-pub(crate) fn direct_object_client() -> Result<&'static reqwest::Client, String> {
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    remember(&CLIENT, "direct-object", || {
+pub(crate) fn direct_object_client() -> Result<Arc<reqwest::Client>, String> {
+    shared_client(&DIRECT_OBJECT_CLIENT, "direct-object", || {
         reqwest::Client::builder()
             .tls_backend_preconfigured(tls_config()?)
             .user_agent(THEOREM_USER_AGENT)
@@ -299,9 +334,8 @@ pub(crate) fn direct_object_client() -> Result<&'static reqwest::Client, String>
 /// agent and no cookies. There is no whole-request deadline on the client:
 /// every request sets its own (`RequestBuilder::timeout`), because a feed and
 /// a streamed book download need very different ones.
-pub(crate) fn client() -> Result<&'static reqwest::Client, String> {
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    remember(&CLIENT, "shared", || {
+pub(crate) fn client() -> Result<Arc<reqwest::Client>, String> {
+    shared_client(&SHARED_CLIENT, "shared", || {
         reqwest::Client::builder()
             .tls_backend_preconfigured(tls_config()?)
             .user_agent(THEOREM_USER_AGENT)
@@ -316,9 +350,8 @@ pub(crate) fn client() -> Result<&'static reqwest::Client, String> {
 /// Large file downloads (dictionaries, the neural voice): a browser user
 /// agent and a cookie store, which some download hosts need across their
 /// redirects. Requests set their own (long) deadline.
-pub(crate) fn download_client() -> Result<&'static reqwest::Client, String> {
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    remember(&CLIENT, "download", || {
+pub(crate) fn download_client() -> Result<Arc<reqwest::Client>, String> {
+    shared_client(&DOWNLOAD_CLIENT, "download", || {
         reqwest::Client::builder()
             .tls_backend_preconfigured(tls_config()?)
             .user_agent(BROWSER_USER_AGENT)
@@ -386,15 +419,34 @@ mod tests {
 
     #[test]
     fn clients_are_built_once_and_shared() {
-        assert!(std::ptr::eq(client().unwrap(), client().unwrap()));
-        assert!(std::ptr::eq(
-            download_client().unwrap(),
-            download_client().unwrap()
+        assert!(Arc::ptr_eq(&client().unwrap(), &client().unwrap()));
+        assert!(Arc::ptr_eq(
+            &download_client().unwrap(),
+            &download_client().unwrap()
         ));
         assert!(std::ptr::eq(
             blocking_client().unwrap(),
             blocking_client().unwrap()
         ));
+    }
+
+    /// On slots of its own: the shared clients are in use by other tests.
+    #[test]
+    fn a_reset_replaces_a_client_and_leaves_running_requests_theirs() {
+        let slot: ClientSlot = Mutex::new(None);
+        let get = || {
+            shared_client(&slot, "test", || {
+                reqwest::Client::builder()
+                    .tls_backend_preconfigured(tls_config()?)
+                    .build()
+                    .map_err(|e| e.to_string())
+            })
+        };
+        let before = get().unwrap();
+        assert!(Arc::ptr_eq(&before, &get().unwrap()));
+        reset(&[&slot]);
+        assert!(!Arc::ptr_eq(&before, &get().unwrap()));
+        assert_eq!(Arc::strong_count(&before), 1);
     }
 
     #[test]
