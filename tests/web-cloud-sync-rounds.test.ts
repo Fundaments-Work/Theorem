@@ -221,3 +221,48 @@ describe("large entries, stored as objects", () => {
         expect(server.deltas).toHaveLength(1);
     });
 });
+
+describe("what is already in the cloud", () => {
+    it("is not pushed again: a deletion goes out once, dated when it was made", async () => {
+        const deletion = tombstone("book", "old");
+        useLibraryStore.setState({ deletionTombstones: [deletion] });
+        await webCloudSyncNow();
+        await webCloudSyncNow();
+        expect(server.deltas).toHaveLength(1);
+        expect(envelope(0).deletedKeys).toEqual(["book:old"]);
+        expect(server.commits[0].deletedMarkers).toEqual([
+            { entityHmac: "hmac-book:old", deletedAtMs: Date.parse(deletion.deletedAt as unknown as string) },
+        ]);
+    });
+
+    it("is not pushed again: an annotation without any date goes out once", async () => {
+        const { createdAt: _c, updatedAt: _u, ...undated } = annotation("a1");
+        useLibraryStore.setState({ annotations: [undated as Annotation] });
+        await webCloudSyncNow();
+        await webCloudSyncNow();
+        expect(server.deltas).toHaveLength(1);
+    });
+
+    it("is not pushed back in the round that pulled it", async () => {
+        pushFromAnotherDevice({
+            "anno:b1:a1": annotation("a1"),
+            "collection:c1": collection("c1"),
+            "tomb:book:gone": tombstone("book", "gone"),
+        });
+        await webCloudSyncNow();
+        expect(useLibraryStore.getState().annotations).toHaveLength(1);
+        expect(useLibraryStore.getState().collections).toHaveLength(1);
+        expect(useLibraryStore.getState().deletionTombstones).toHaveLength(1);
+        expect(server.prepares).toEqual([]);
+        await webCloudSyncNow();
+        expect(server.prepares).toEqual([]);
+    });
+
+    it("is pushed when this browser holds a newer version than the pulled one", async () => {
+        useLibraryStore.setState({ annotations: [{ ...annotation("a1", "mine"), updatedAt: new Date("2026-07-01") }] });
+        pushFromAnotherDevice({ "anno:b1:a1": annotation("a1", "theirs"), "anno:b1:a2": annotation("a2") });
+        await webCloudSyncNow();
+        expect(Object.keys(envelope(1).entries)).toEqual(["anno:b1:a1"]);
+        expect(JSON.parse(envelope(1).entries["anno:b1:a1"]).noteContent).toBe("mine");
+    });
+});

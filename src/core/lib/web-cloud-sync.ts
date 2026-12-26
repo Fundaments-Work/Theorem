@@ -18,6 +18,8 @@ import { mergeIncomingData } from "./sync-merge-engine";
 import { serializeBookForSync } from "./sync-provision";
 import {
     annotationEntryKey,
+    epochOf,
+    fingerprint,
     tombstoneEntryKey,
 } from "./sync-runtime-state";
 import {
@@ -363,15 +365,46 @@ function isExternal(value: string): boolean {
         || new TextEncoder().encode(value).byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES;
 }
 
+/** One entry this browser can push. `marker` is what the sync state remembers of it. */
+interface PushCandidate {
+    key: string;
+    value: string;
+    marker: string;
+    /** For a deletion record: what was deleted, and when. */
+    deletion?: { entityKey: string; deletedAtMs: number };
+}
+
+/** JSON with sorted keys: equal contents give equal text, whoever wrote them. */
+function canonicalJson(value: unknown): string {
+    return JSON.stringify(value, (_key, v: unknown) => (
+        v && typeof v === "object" && !Array.isArray(v)
+            ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+            : v
+    ));
+}
+
+/** Whether this browser holds an entry exactly as it was pulled. */
+function heldAsPulled(candidate: PushCandidate, pulled: string | undefined): boolean {
+    if (pulled === undefined) return false;
+    if (pulled === candidate.value) return true;
+    try {
+        return canonicalJson(JSON.parse(pulled)) === canonicalJson(JSON.parse(candidate.value));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * What the cloud does not have yet. Entries held just as they were `pulled`
+ * are in the cloud, so their markers are recorded in `markers` instead.
+ */
 async function collectChangedEntries(
-    existingMarkers: Record<string, string>,
+    markers: Record<string, string>,
+    pulled: Record<string, string>,
     objectsUploaded: boolean,
-): Promise<{
-    changed: Array<{ key: string; value: string; marker: string }>;
-    deletedKeys: string[];
-}> {
+): Promise<PushCandidate[]> {
     const lib = useLibraryStore.getState();
-    const candidates: Array<{ key: string; value: string; marker: string }> = [];
+    const candidates: PushCandidate[] = [];
 
     for (const book of lib.books) {
         if (book.syncedWithoutFile) continue;
@@ -401,17 +434,29 @@ async function collectChangedEntries(
         candidates.push({ key, value, marker: toMarkerString(col.updatedAt) || toMarkerString(col.createdAt) });
     }
 
-    const deletedKeys: string[] = [];
     for (const tomb of lib.deletionTombstones) {
         const key = tombstoneEntryKey(tomb);
         const value = JSON.stringify(tomb);
-        candidates.push({ key, value, marker: toMarkerString(tomb.deletedAt) });
-        deletedKeys.push(`${tomb.entityType}:${tomb.entityId}`);
+        candidates.push({
+            key,
+            value,
+            marker: toMarkerString(tomb.deletedAt),
+            deletion: {
+                entityKey: `${tomb.entityType}:${tomb.entityId}`,
+                deletedAtMs: epochOf(tomb.deletedAt) || Date.now(),
+            },
+        });
     }
 
-    const changed = candidates.filter((c) => existingMarkers[c.key] !== c.marker
-        || (!objectsUploaded && isExternal(c.value)));
-    return { changed, deletedKeys };
+    return candidates.filter((c) => {
+        // An entry without a date is told apart by its contents.
+        c.marker ||= fingerprint(c.value);
+        if (heldAsPulled(c, pulled[c.key])) {
+            markers[c.key] = c.marker;
+            return false;
+        }
+        return markers[c.key] !== c.marker || (!objectsUploaded && isExternal(c.value));
+    });
 }
 
 interface BlobPrepareResponse {
@@ -529,6 +574,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
     let pushedSeq: number | null = null;
     const nextMarkers = { ...syncState.markers };
     let objectsUploaded = syncState.objectsUploaded ?? false;
+    const pulledEntries: Record<string, string> = {};
 
     for (let attempt = 0; attempt <= 2; attempt++) {
         // 1. Paginate unseen encrypted deltas and external objects.
@@ -633,6 +679,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         if (batchCount > 0) {
             mergedEntries += batchCount;
             await mergeIncomingData(mergedBatch);
+            Object.assign(pulledEntries, mergedBatch);
         }
         lastCloudSeq = latestServerSeq;
         await saveSyncState(uid, {
@@ -648,8 +695,8 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64, nextMarkers);
         }
 
-        const { changed, deletedKeys } = await collectChangedEntries(nextMarkers, objectsUploaded);
-        if (changed.length === 0 && deletedKeys.length === 0) {
+        const changed = await collectChangedEntries(nextMarkers, pulledEntries, objectsUploaded);
+        if (changed.length === 0) {
             objectsUploaded = true;
             break;
         }
@@ -661,7 +708,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         const encoder = new TextEncoder();
 
         for (const item of changed) {
-            if (item.marker) pushedMarkers[item.key] = item.marker;
+            pushedMarkers[item.key] = item.marker;
             const itemBytes = encoder.encode(item.value);
             if (itemBytes.byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES) {
                 const objHmac = wasm_cloud_blinded_object_hmac(dekSession.dekB64, itemBytes);
@@ -680,9 +727,10 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             }
         }
 
-        const deletedMarkers = deletedKeys.map((ek) => ({
-            entityHmac: wasm_cloud_blinded_entity_hmac(dekSession.dekB64, ek),
-            deletedAtMs: Date.now(),
+        const deletions = changed.flatMap((item) => item.deletion ?? []);
+        const deletedMarkers = deletions.map((d) => ({
+            entityHmac: wasm_cloud_blinded_entity_hmac(dekSession.dekB64, d.entityKey),
+            deletedAtMs: d.deletedAtMs,
         }));
 
         const envPayload: DeltaEnvelopePayload = {
@@ -694,7 +742,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             sentAtMs: Date.now(),
             entries: inlineEntries,
             externalObjects,
-            deletedKeys,
+            deletedKeys: deletions.map((d) => d.entityKey),
         };
         const zstdFrame = wasm_cloud_zstd_raw_frame(encoder.encode(JSON.stringify(envPayload)));
         const deltaCt = wasm_cloud_encrypt_delta(
