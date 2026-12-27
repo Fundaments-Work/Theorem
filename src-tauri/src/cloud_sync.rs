@@ -70,6 +70,10 @@ const BLOB_CHUNK_OVERHEAD_BYTES: u64 = 4 + 12 + 16;
 /// Largest delta read back. Versions before 1.6.5 pushed any size in one delta.
 const MAX_PULLED_DELTA_BYTES: usize = 256 * 1024 * 1024;
 const MAX_SEQ_CONFLICT_RETRIES: usize = 2;
+/// `syncd` rejects checkpoint ciphertext above this size.
+const MAX_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
+/// Compact old deltas into a checkpoint once this many sit after the last one.
+const CHECKPOINT_COMPACT_AFTER_DELTAS: u64 = 50;
 
 static CLOUD_SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Wakes the running round; `CLOUD_SYNC_CANCEL_ROUND` makes a cancel that
@@ -278,6 +282,13 @@ struct PullResponse {
     deltas: Vec<PullDeltaDescriptor>,
     deleted_markers: Vec<DeletedMarkerWire>,
     server_time_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointPrepareResponse {
+    reservation_id: String,
+    target: PresignedUploadTarget,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1635,6 +1646,7 @@ async fn cloud_sync_round(
 
     'attempts: for attempt in 0..=MAX_SEQ_CONFLICT_RETRIES {
         // 1. Paginate unseen deltas since `last_cloud_seq`.
+        let mut active_checkpoint_seq: u64;
         let mut pull_since = last_cloud_seq;
         let mut merged_batch: HashMap<String, String> = HashMap::new();
         let mut external_objects: HashMap<String, Vec<String>> = HashMap::new();
@@ -1662,6 +1674,7 @@ async fn cloud_sync_round(
                 .map_err(|e| AppError::network(format!("invalid pull response: {e}")))?;
             key_epoch = pull.key_epoch.max(1);
             latest_server_seq = pull.latest_seq;
+            active_checkpoint_seq = pull.active_checkpoint_seq;
 
             // Without a recorded epoch (sign-ins before 1.6.5 lost it) only the
             // server's envelope tells whether the held key is still the current one.
@@ -1685,10 +1698,86 @@ async fn cloud_sync_round(
             }
             local_key_epoch = key_epoch;
 
-            if pull.checkpoint_download_url.is_some() {
-                return Err(AppError::network(
-                    "Cloud history was compacted into a checkpoint; reset and re-sync from your primary device to pull the full snapshot",
-                ));
+            if let Some(url) = &pull.checkpoint_download_url {
+                // The server compacted history: start from the snapshot at
+                // `active_checkpoint_seq` and pull deltas after it. Failures
+                // here leave `last_cloud_seq` untouched so the next round retries.
+                if pull.active_checkpoint_seq > last_cloud_seq {
+                    progress(CloudSyncProgress {
+                        phase: CloudSyncPhase::Pulling,
+                        done: 0,
+                        total: 1,
+                    });
+                    let (cp_status, cp_ct) = download_object(
+                        r2_client,
+                        url,
+                        MAX_CHECKPOINT_BYTES,
+                        "checkpoint download",
+                    )
+                    .await?;
+                    if !cp_status.is_success() {
+                        return Err(map_http_error(cp_status, &cp_ct));
+                    }
+                    let compressed = cloud_crypto::decrypt_checkpoint_payload(
+                        &subkeys.batch_key,
+                        &session.uid,
+                        pull.key_epoch,
+                        &cp_ct,
+                    )
+                    .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+                    let plain = decompress_zstd(&compressed)?;
+                    let env: DeltaEnvelopePayload =
+                        serde_json::from_slice(&plain).map_err(|e| {
+                            AppError::new(
+                                ErrorKind::Crypto,
+                                format!("corrupt checkpoint JSON: {e}"),
+                            )
+                        })?;
+                    if env.uid != session.uid || env.key_epoch != pull.key_epoch {
+                        return Err(AppError::new(
+                            ErrorKind::Crypto,
+                            "checkpoint does not belong to this account or key epoch",
+                        ));
+                    }
+                    let clamped_sent_at = sync_engine::clamp_timestamp_ms(
+                        env.sent_at_ms,
+                        pull.server_time_ms,
+                        300_000,
+                    );
+                    for (k, v) in env.entries {
+                        external_objects.remove(&k);
+                        merged_batch.insert(k, v);
+                    }
+                    for entity_key in env.deleted_keys {
+                        if let Some((entity_type, entity_id)) = entity_key.split_once(':') {
+                            let tomb_key = format!("tomb:{entity_key}");
+                            merged_batch.entry(tomb_key).or_insert_with(|| {
+                                serde_json::json!({
+                                    "entityType": entity_type,
+                                    "entityId": entity_id,
+                                    "deletedAt": iso_from_ms(clamped_sent_at),
+                                })
+                                .to_string()
+                            });
+                        }
+                    }
+                    for (entry_key, obj_hmac) in env.external_objects {
+                        external_objects
+                            .entry(entry_key)
+                            .or_default()
+                            .push(obj_hmac);
+                    }
+                    pull_since = pull_since.max(pull.active_checkpoint_seq);
+                    log::info!(
+                        "[cloud-sync] pulled checkpoint at seq {}",
+                        pull.active_checkpoint_seq
+                    );
+                    progress(CloudSyncProgress {
+                        phase: CloudSyncPhase::Pulling,
+                        done: 1,
+                        total: 1,
+                    });
+                }
             }
 
             let expected_deltas = report.pulled_deltas + pull.deltas.len();
@@ -1848,6 +1937,30 @@ async fn cloud_sync_round(
             progress,
         )
         .await;
+        // 4. Compact history into a checkpoint once enough deltas pile up.
+        // Failure here is never fatal: the next round retries.
+        match maybe_compact_checkpoint(
+            data_dir,
+            store,
+            &session,
+            r2_client,
+            &subkeys,
+            key_epoch,
+            last_cloud_seq,
+            active_checkpoint_seq,
+            CHECKPOINT_COMPACT_AFTER_DELTAS,
+        )
+        .await
+        {
+            Ok(Some(seq)) => {
+                log::info!("[cloud-sync] compacted history through seq {seq} into a checkpoint")
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!(
+                "[cloud-sync] checkpoint compaction skipped: {}",
+                e.message()
+            ),
+        }
         break;
     }
 
@@ -1864,6 +1977,146 @@ async fn cloud_sync_round(
         )
     })?;
     Ok(())
+}
+
+/// Builds a full snapshot of the entries this device has already synced (the
+/// markers in `cloud_provision_state` match their content, so any external
+/// objects they reference exist in the cloud), encrypts it with the checkpoint
+/// AAD and commits it through `/v1/sync/checkpoint/prepare` + put + `commit`.
+#[allow(clippy::too_many_arguments)]
+async fn maybe_compact_checkpoint(
+    _data_dir: &Path,
+    store: &DataStore,
+    session: &Session<'_>,
+    r2_client: &reqwest::Client,
+    subkeys: &theorem_sync_core::cloud_crypto::CloudSubkeys,
+    key_epoch: u32,
+    up_to_seq: u64,
+    active_checkpoint_seq: u64,
+    min_deltas: u64,
+) -> Result<Option<u64>, AppError> {
+    let api_origin = session.api_origin;
+    if up_to_seq == 0
+        || up_to_seq <= active_checkpoint_seq
+        || up_to_seq.saturating_sub(active_checkpoint_seq) < min_deltas
+    {
+        return Ok(None);
+    }
+    let snapshot = store.with_connection(|conn| {
+        let candidates = collect_sqlite_sync_entries_inner(conn, false)?;
+        let hashes = load_cloud_provision_hashes_inner(conn)?;
+        Ok(candidates
+            .into_iter()
+            .filter(|c| {
+                hashes
+                    .get(&c.key)
+                    .is_some_and(|h| *h == sync_engine::content_fingerprint(&c.marker))
+            })
+            .collect::<Vec<_>>())
+    })?;
+    if snapshot.is_empty() {
+        return Ok(None);
+    }
+
+    let mut inline_entries = HashMap::new();
+    let mut external_objects = HashMap::new();
+    let mut inline_bytes = 0usize;
+    for entry in snapshot {
+        if entry.value.len() > EXTERNAL_OBJECT_THRESHOLD_BYTES {
+            // Same deterministic object key as delta pushes; the object was
+            // uploaded when this entry was first pushed (or came from another
+            // device) and still exists in the cloud.
+            let obj_hmac =
+                cloud_crypto::blinded_object_hmac(&subkeys.index_key, entry.value.as_bytes())
+                    .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+            external_objects.insert(entry.key, obj_hmac);
+        } else {
+            inline_bytes = inline_bytes.saturating_add(entry.key.len() + entry.value.len());
+            if inline_bytes > MAX_DELTA_INLINE_BYTES {
+                log::info!("[cloud-sync] checkpoint skipped: snapshot too large inline");
+                return Ok(None);
+            }
+            inline_entries.insert(entry.key, entry.value);
+        }
+    }
+
+    let envelope = DeltaEnvelopePayload {
+        format_version: 1,
+        protocol: sync_protocol::SYNC_PROTOCOL,
+        uid: session.uid.clone(),
+        device_id: "checkpoint".to_string(),
+        key_epoch,
+        sent_at_ms: now_ms(),
+        entries: inline_entries,
+        external_objects,
+        deleted_keys: Vec::new(),
+    };
+    let env_json = serde_json::to_vec(&envelope)
+        .map_err(|e| AppError::internal(format!("serialize checkpoint envelope: {e}")))?;
+    let compressed = compress_zstd(&env_json)?;
+    let checkpoint_ct = cloud_crypto::encrypt_checkpoint_payload(
+        &subkeys.batch_key,
+        &session.uid,
+        key_epoch,
+        &compressed,
+    )
+    .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
+    if checkpoint_ct.len() > MAX_CHECKPOINT_BYTES {
+        log::info!("[cloud-sync] checkpoint skipped: ciphertext over size limit");
+        return Ok(None);
+    }
+    let checkpoint_size = u64::try_from(checkpoint_ct.len()).unwrap_or(u64::MAX);
+
+    let prep_resp = session
+        .send("checkpoint prepare", |c| {
+            c.post(format!("{api_origin}/v1/sync/checkpoint/prepare"))
+                .timeout(CLOUD_REQUEST_TIMEOUT)
+                .json(&serde_json::json!({
+                    "keyEpoch": key_epoch,
+                    "upToSeq": up_to_seq,
+                    "sizeBytes": checkpoint_size,
+                }))
+        })
+        .await?;
+    let prep_status = prep_resp.status();
+    let prep_bytes = crate::http::read_response_bytes_bounded(prep_resp, 64 * 1024)
+        .await
+        .map_err(AppError::network)?;
+    if !prep_status.is_success() {
+        return Err(map_http_error(prep_status, &prep_bytes));
+    }
+    let prep: CheckpointPrepareResponse = serde_json::from_slice(&prep_bytes)
+        .map_err(|e| AppError::network(format!("invalid checkpoint prepare response: {e}")))?;
+
+    upload_object(
+        r2_client,
+        &prep.target.upload_url,
+        checkpoint_size,
+        upload_pieces(checkpoint_ct),
+        UPLOAD_IDLE_TIMEOUT,
+        "checkpoint upload",
+    )
+    .await?;
+
+    let commit_resp = session
+        .send("checkpoint commit", |c| {
+            c.post(format!("{api_origin}/v1/sync/checkpoint/commit"))
+                .timeout(CLOUD_REQUEST_TIMEOUT)
+                .json(&serde_json::json!({
+                    "reservationId": prep.reservation_id,
+                    "keyEpoch": key_epoch,
+                    "upToSeq": up_to_seq,
+                }))
+        })
+        .await?;
+    let commit_status = commit_resp.status();
+    let commit_bytes = crate::http::read_response_bytes_bounded(commit_resp, 64 * 1024)
+        .await
+        .map_err(AppError::network)?;
+    if !commit_status.is_success() {
+        return Err(map_http_error(commit_status, &commit_bytes));
+    }
+    Ok(Some(up_to_seq))
 }
 
 enum PushOutcome {
@@ -3202,6 +3455,10 @@ mod tests {
         /// The status the device login poll answers with instead of tokens.
         login_status: Option<u16>,
         entitlement: Option<serde_json::Value>,
+        /// Latest delta seq ever committed, even after compaction pruned older ones.
+        last_seq: u64,
+        /// Seq through which deltas were compacted into a checkpoint.
+        active_checkpoint_seq: u64,
     }
 
     impl MockServerState {
@@ -3399,6 +3656,8 @@ mod tests {
                                 guard.deltas.clear();
                                 guard.objects.clear();
                                 guard.deleted_markers.clear();
+                                guard.last_seq = 0;
+                                guard.active_checkpoint_seq = 0;
                                 (200, "application/json", serde_json::to_vec(&env).unwrap())
                             } else {
                                 (
@@ -3456,7 +3715,7 @@ mod tests {
                         ("POST", "/v1/sync/push/prepare") => {
                             let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
                             let delta_key =
-                                format!("delta_{}", state.lock().unwrap().deltas.len() + 1);
+                                format!("delta_{}", state.lock().unwrap().last_seq + 1);
                             let mut obj_targets = Vec::new();
                             if let Some(objs) = v.get("objects").and_then(|o| o.as_array()) {
                                 for obj in objs {
@@ -3511,7 +3770,8 @@ mod tests {
                                     .unwrap_or_default();
                             let mut guard = state.lock().unwrap();
                             let ct = guard.r2_store.get(&res_id).cloned().unwrap_or_default();
-                            let next_seq = (guard.deltas.len() as u64) + 1;
+                            guard.last_seq += 1;
+                            let next_seq = guard.last_seq;
                             guard.deltas.push((next_seq, device_id, ct));
                             guard.deleted_markers.extend(markers);
                             let resp = serde_json::json!({
@@ -3521,6 +3781,35 @@ mod tests {
                             });
                             (200, "application/json", serde_json::to_vec(&resp).unwrap())
                         }
+                        ("POST", "/v1/sync/checkpoint/prepare") => {
+                            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                            let up_to = v["upToSeq"].as_u64().unwrap();
+                            let size = v["sizeBytes"].as_u64().unwrap();
+                            let guard = state.lock().unwrap();
+                            let res_id = format!("cp_{up_to}_{}", guard.requests.len());
+                            let resp = serde_json::json!({
+                                "reservationId": res_id,
+                                "target": {
+                                    "key": format!("checkpoints/{up_to:012}_{res_id}.enc"),
+                                    "uploadUrl": format!("{origin}/r2/{res_id}"),
+                                    "contentLength": size,
+                                    "expiresAtMs": 9_999_999_999_999_i64,
+                                },
+                            });
+                            (200, "application/json", serde_json::to_vec(&resp).unwrap())
+                        }
+                        ("POST", "/v1/sync/checkpoint/commit") => {
+                            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                            let res_id = v["reservationId"].as_str().unwrap().to_string();
+                            let up_to = v["upToSeq"].as_u64().unwrap();
+                            let mut guard = state.lock().unwrap();
+                            let ct = guard.r2_store.get(&res_id).cloned().unwrap_or_default();
+                            let key = format!("checkpoints/{up_to:012}.enc");
+                            guard.r2_store.insert(key, ct);
+                            guard.active_checkpoint_seq = guard.active_checkpoint_seq.max(up_to);
+                            guard.deltas.retain(|(seq, _, _)| *seq > up_to);
+                            (204, "text/plain", Vec::new())
+                        }
                         ("GET", p) if p.starts_with("/v1/sync/pull") => {
                             let since: u64 = p
                                 .split("since=")
@@ -3529,11 +3818,20 @@ mod tests {
                                 .and_then(|s| s.parse().ok())
                                 .unwrap_or(0);
                             let guard = state.lock().unwrap();
-                            let latest_seq = guard.deltas.len() as u64;
+                            let latest_seq = guard.last_seq;
+                            let active_checkpoint_seq = guard.active_checkpoint_seq;
+                            let effective_since = since.max(active_checkpoint_seq);
+                            let checkpoint_download_url = if since < active_checkpoint_seq {
+                                Some(format!(
+                                    "{origin}/r2/checkpoints/{active_checkpoint_seq:012}.enc"
+                                ))
+                            } else {
+                                None
+                            };
                             let deltas: Vec<_> = guard
                                 .deltas
                                 .iter()
-                                .filter(|(seq, _, _)| *seq > since)
+                                .filter(|(seq, _, _)| *seq > effective_since)
                                 .map(|(seq, dev, bytes)| {
                                     serde_json::json!({
                                         "seq": seq,
@@ -3546,8 +3844,8 @@ mod tests {
                             let resp = serde_json::json!({
                                 "keyEpoch": guard.key_epoch().unwrap_or(1),
                                 "latestSeq": latest_seq,
-                                "activeCheckpointSeq": 0,
-                                "checkpointDownloadUrl": null,
+                                "activeCheckpointSeq": active_checkpoint_seq,
+                                "checkpointDownloadUrl": checkpoint_download_url,
                                 "deltas": deltas,
                                 "deletedMarkers": guard.deleted_markers,
                                 "serverTimeMs": 1_700_000_000_000_i64,
@@ -5309,6 +5607,142 @@ mod tests {
                 "GET /v1/sync/events?sinceSeq=0",
             ]
         );
+        server.abort();
+    }
+
+    /// #264: a second device behind a compacted checkpoint pulls the snapshot
+    /// plus any deltas after it, instead of being told to reset and resync.
+    #[tokio::test]
+    async fn a_checkpoint_snapshot_and_later_deltas_are_pulled_and_merged() {
+        let (state, origin, server) = mock_server(MockServerState::default()).await;
+        let first = TestDevice::signed_in("dev_a");
+        first
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        first.add_book("book-1", false);
+        first.sync(&origin).await.unwrap();
+        first.add_book("book-2", false);
+        first.sync(&origin).await.unwrap();
+        assert_eq!(first.state().1, 2);
+
+        let client = test_client();
+        let session = Session::open(first.path(), &origin, &client).await.unwrap();
+        let dek = cloud_keystore::load_dek(first.path()).unwrap().unwrap();
+        let subkeys = cloud_crypto::derive_subkeys(&dek).unwrap();
+        // Below the threshold nothing is compacted.
+        assert_eq!(
+            maybe_compact_checkpoint(
+                first.path(),
+                &first.store,
+                &session,
+                &client,
+                &subkeys,
+                1,
+                2,
+                0,
+                5,
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            maybe_compact_checkpoint(
+                first.path(),
+                &first.store,
+                &session,
+                &client,
+                &subkeys,
+                1,
+                2,
+                0,
+                2,
+            )
+            .await
+            .unwrap(),
+            Some(2)
+        );
+        {
+            let guard = state.lock().unwrap();
+            assert_eq!(guard.active_checkpoint_seq, 2);
+            assert!(guard.deltas.is_empty(), "compacted deltas are pruned");
+        }
+
+        // Another device pushes one more book after the checkpoint.
+        let third = TestDevice::signed_in("dev_c");
+        third.unlock(&origin, "passphrase one").await.unwrap();
+        third.add_book("book-3", false);
+        third.sync(&origin).await.unwrap();
+
+        let second = TestDevice::signed_in("dev_b");
+        second.unlock(&origin, "passphrase one").await.unwrap();
+        let report = second.sync(&origin).await.unwrap();
+        for id in ["book-1", "book-2", "book-3"] {
+            assert!(second.has_book(id), "{id}");
+        }
+        assert_eq!(second.state(), (1, 3));
+        assert_eq!(report.last_cloud_seq, 3);
+        let requests = state.lock().unwrap().requests.clone();
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.starts_with("GET /r2/checkpoints/")),
+            "checkpoint was downloaded: {requests:?}"
+        );
+        server.abort();
+    }
+
+    /// A tampered checkpoint fails authentication and leaves the pull position
+    /// where it was.
+    #[tokio::test]
+    async fn a_tampered_checkpoint_does_not_move_the_position() {
+        let (state, origin, server) = mock_server(MockServerState::default()).await;
+        let first = TestDevice::signed_in("dev_a");
+        first
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        first.add_book("book-1", false);
+        first.sync(&origin).await.unwrap();
+
+        let client = test_client();
+        let session = Session::open(first.path(), &origin, &client).await.unwrap();
+        let dek = cloud_keystore::load_dek(first.path()).unwrap().unwrap();
+        let subkeys = cloud_crypto::derive_subkeys(&dek).unwrap();
+        assert_eq!(
+            maybe_compact_checkpoint(
+                first.path(),
+                &first.store,
+                &session,
+                &client,
+                &subkeys,
+                1,
+                1,
+                0,
+                1,
+            )
+            .await
+            .unwrap(),
+            Some(1)
+        );
+        // Tamper with the stored checkpoint ciphertext's authentication tag.
+        {
+            let mut guard = state.lock().unwrap();
+            let wrong = guard
+                .r2_store
+                .get_mut("checkpoints/000000000001.enc")
+                .expect("compacted checkpoint stored");
+            let last = wrong.len() - 1;
+            wrong[last] ^= 0x01;
+        }
+
+        let second = TestDevice::signed_in("dev_b");
+        second.unlock(&origin, "passphrase one").await.unwrap();
+        let err = second.sync(&origin).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Crypto);
+        assert_eq!(second.state(), (1, 0));
+        assert!(!second.has_book("book-1"));
         server.abort();
     }
 }

@@ -249,6 +249,29 @@ pub fn decrypt_delta_payload(
     aead_decrypt(batch_key, aad.as_bytes(), ciphertext)
 }
 
+/// A compacted checkpoint uses the delta envelope format but a distinct AAD
+/// (`delta:{uid}:{keyEpoch}:checkpoint`), so a checkpoint cannot be replayed
+/// as a delta or the other way round.
+pub fn encrypt_checkpoint_payload(
+    batch_key: &[u8; 32],
+    uid: &str,
+    key_epoch: u32,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CloudCryptoError> {
+    let aad = format!("delta:{uid}:{key_epoch}:checkpoint");
+    aead_encrypt(batch_key, aad.as_bytes(), plaintext)
+}
+
+pub fn decrypt_checkpoint_payload(
+    batch_key: &[u8; 32],
+    uid: &str,
+    key_epoch: u32,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, CloudCryptoError> {
+    let aad = format!("delta:{uid}:{key_epoch}:checkpoint");
+    aead_decrypt(batch_key, aad.as_bytes(), ciphertext)
+}
+
 pub fn encrypt_external_object(
     batch_key: &[u8; 32],
     uid: &str,
@@ -375,6 +398,22 @@ mod tests {
 
         assert!(decrypt_blob_chunk(&sub.blob_key, "u_1", 1, &hmac_tag, 1, false, &c0).is_err());
         assert!(decrypt_blob_chunk(&sub.blob_key, "u_1", 1, &hmac_tag, 0, true, &c0).is_err());
+    }
+
+    #[test]
+    fn checkpoints_round_trip_under_their_own_aad() {
+        let dek = generate_dek();
+        let sub = derive_subkeys(&dek).unwrap();
+        let checkpoint = encrypt_checkpoint_payload(&sub.batch_key, "u_1", 2, b"snapshot").unwrap();
+        assert_eq!(
+            decrypt_checkpoint_payload(&sub.batch_key, "u_1", 2, &checkpoint).unwrap(),
+            b"snapshot"
+        );
+        // Neither another epoch, uid nor a delta AAD (device id) may open it.
+        assert!(decrypt_checkpoint_payload(&sub.batch_key, "u_1", 1, &checkpoint).is_err());
+        assert!(decrypt_checkpoint_payload(&sub.batch_key, "u_2", 2, &checkpoint).is_err());
+        let delta = encrypt_delta_payload(&sub.batch_key, "u_1", 2, "d_1", b"snapshot").unwrap();
+        assert!(decrypt_checkpoint_payload(&sub.batch_key, "u_1", 2, &delta).is_err());
     }
 
     #[test]
