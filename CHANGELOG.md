@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Reading time accuracy** — Desktop windows now track OS window focus instead of DOM `blur`, which also fired when clicking into the reader iframe and paused the timer until the window regained focus. Any reader input or iframe activity resumes after a focus or idle pause, so reading time no longer undercounts while reading inside the page.
 - **Shared highlight images on desktop** — The `fs:allow-mkdir` capability now permits creating the `Downloads/Theorem` folder itself (the `.../**` glob only matches paths inside it), and a folder-creation failure is reported instead of ignored. Downloading a highlight or reading-stats image no longer fails with `failed to open file at path ... (os error 2)` on a fresh machine.
 - **RSS article reading time (#273)** — Page turns and in-article activity inside foliate iframes now refresh the idle timer, so reading an RSS article keeps incrementing reading time past three minutes, and switching articles resets location deduplication.
 - **Feeds and articles from other devices (#262, #267, #270)** — Feeds sent by the desktop and Android sync were rejected or never stored; they now arrive and stay. An update no longer clears an article's saved mark, author, dates or full text, undated articles are no longer dated 1970, and deleted or cleaned up articles and feeds stay gone after a restart.
