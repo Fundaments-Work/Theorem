@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **RSS article reading time (#273)** — Page turns and in-article activity inside foliate iframes now refresh the idle timer, so reading an RSS article keeps incrementing reading time past three minutes, and switching articles resets location deduplication.
 - **Feeds and articles from other devices (#262, #267, #270)** — Feeds sent by the desktop and Android sync were rejected or never stored; they now arrive and stay. An update no longer clears an article's saved mark, author, dates or full text, undated articles are no longer dated 1970, and deleted or cleaned up articles and feeds stay gone after a restart.
 - **Vocabulary from other devices (#266)** — Words sent one by one reach the word list, also in the browser. Lookup counts, tags and contexts are kept in SQLite, and the same word saved on two devices becomes one entry with both sides' details.
 - **Shelves, deletions, settings and statistics (#268)** — They are saved together with the rest of a sync, so closing the app right after one loses nothing and `theorem sync` reaches the app. Newer settings bring their date with them, folders to scan and local source folders stay on the device, covers removed on one device are removed on the others, and statistics merge even when the reading rhythm comes from a newer version, over a full year.

@@ -26,6 +26,7 @@ export interface UseDocumentReaderOptions {
     onViewportTap?: () => void;
     shouldForceViewportTap?: () => boolean;
     onFootnote?: (data: FootnoteData) => void;
+    onActivity?: () => void;
 }
 
 export interface UseDocumentReaderReturn {
@@ -181,6 +182,7 @@ export function useDocumentReader(options: UseDocumentReaderOptions = {}): UseDo
             },
             shouldForceViewportTap: () => callbacksRef.current.shouldForceViewportTap?.() ?? false,
             onFootnote: (data) => callbacksRef.current.onFootnote?.(data),
+            onActivity: () => callbacksRef.current.onActivity?.(),
         });
 
         let isCancelled = false;

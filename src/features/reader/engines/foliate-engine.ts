@@ -96,6 +96,8 @@ export interface FoliateEngineOptions {
     onViewportTap?: () => void;
     shouldForceViewportTap?: () => boolean;
     onFootnote?: (data: FootnoteData) => void;
+    /** User activity inside rendered section iframes (which does not bubble to parent document). */
+    onActivity?: () => void;
 }
 
 export class FoliateEngine {
@@ -138,6 +140,8 @@ export class FoliateEngine {
     private unsubscribeFromStyles: (() => void) | null = null;
 
     private _keyboardAttached = new WeakSet<Document>();
+    private readonly _handleActivity = () => { this.options.onActivity?.(); };
+    private _activityCleanups = new Map<Document, () => void>();
 
     private _awaitingInitialRelocate = false;
     
@@ -161,6 +165,26 @@ export class FoliateEngine {
             shouldForceViewportTap: () => this.options.shouldForceViewportTap?.() ?? false,
             onFootnote: (data) => this.options.onFootnote?.(data),
         });
+    }
+
+    private attachActivityListeners(doc: Document | null | undefined) {
+        if (!doc || !this.options.onActivity || this._activityCleanups.has(doc)) return;
+        const events = ['pointerdown', 'wheel', 'touchstart', 'keydown', 'scroll'] as const;
+        for (const name of events) {
+            doc.addEventListener(name, this._handleActivity, { capture: true, passive: true });
+        }
+        this._activityCleanups.set(doc, () => {
+            for (const name of events) {
+                doc.removeEventListener(name, this._handleActivity, { capture: true });
+            }
+        });
+    }
+
+    private attachActivityListenersToContents() {
+        const contents = this.view?.renderer?.getContents?.() || [];
+        for (const content of contents) {
+            this.attachActivityListeners(content?.doc);
+        }
     }
 
     private async withTimeout<T>(promise: Promise<T>, timeoutMs: number, operation: string): Promise<T> {
@@ -767,7 +791,8 @@ export class FoliateEngine {
 
         this.view.addEventListener('load', (e: any) => {
             const detail = e.detail;
-            
+            this.attachActivityListeners(detail?.doc);
+
             requestAnimationFrame(() => {
                 if (this.options.onTextSelected) {
                     this.setupIframeSelectionListener(this.options.onTextSelected);
@@ -778,6 +803,7 @@ export class FoliateEngine {
                 if (detail?.doc) this.attachSelectionOverlay(detail.doc);
             });
         });
+        this.attachActivityListenersToContents();
 
         this.view.addEventListener('draw-annotation', (e: any) => {
             const { draw, annotation } = e.detail;
@@ -1868,6 +1894,8 @@ export class FoliateEngine {
             window.clearTimeout(timerId);
         }
         this.pendingTimeouts.clear();
+        for (const cleanup of this._activityCleanups.values()) cleanup();
+        this._activityCleanups.clear();
         this.selectionController.destroy();
         
         if (this.unsubscribeFromStyles) {

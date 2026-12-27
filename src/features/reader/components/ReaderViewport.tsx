@@ -63,6 +63,7 @@ interface ReaderViewportProps {
     onLocationsSaved?: (locations: string) => void;
     onViewportTap?: () => void;
     shouldForceViewportTap?: () => boolean;
+    onActivity?: () => void;
     onZoomGestureChange?: (zoom: number) => void;
     initialLocation?: string;
     savedLocations?: string;
@@ -88,6 +89,7 @@ export const ReaderViewport = memo(forwardRef<ReaderViewportHandle, ReaderViewpo
     onLocationsSaved,
     onViewportTap,
     shouldForceViewportTap,
+    onActivity,
     onZoomGestureChange,
     initialLocation,
     savedLocations,
@@ -173,6 +175,7 @@ export const ReaderViewport = memo(forwardRef<ReaderViewportHandle, ReaderViewpo
         onViewportTap,
         shouldForceViewportTap,
         onFootnote: setFootnote,
+        onActivity,
     });
 
     useImperativeHandle(ref, () => ({

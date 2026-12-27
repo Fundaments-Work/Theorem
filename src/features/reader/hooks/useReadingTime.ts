@@ -54,6 +54,9 @@ export function useReadingTime({
     const isTtsActiveRef = useRef<boolean>(!!isTtsActive);
     isTtsActiveRef.current = !!isTtsActive;
     const markActivityRef = useRef<(() => void) | null>(null);
+    const markActivity = useCallback(() => {
+        markActivityRef.current?.();
+    }, []);
 
     /**
      * Words on the page just turned to, sampled after the page settles. Only
@@ -345,5 +348,5 @@ export function useReadingTime({
         };
     }, [currentBookId, addReadingTime, updateStats]);
 
-    return { recordPageTurn, setCurrentPageWordCount };
+    return { recordPageTurn, setCurrentPageWordCount, markActivity };
 }

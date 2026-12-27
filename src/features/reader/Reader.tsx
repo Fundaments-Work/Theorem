@@ -706,7 +706,7 @@ const BookReaderPage = memo(function BookReaderPage() {
         setLoadError,
     });
 
-    const { recordPageTurn, setCurrentPageWordCount } = useReadingTime({
+    const { recordPageTurn, setCurrentPageWordCount, markActivity } = useReadingTime({
         currentBookId: activeDocId ?? undefined,
         addReadingTime,
         isTtsActive: ttsState === 'playing' || isExternalNarrationPlaying,
@@ -735,7 +735,7 @@ const BookReaderPage = memo(function BookReaderPage() {
     useEffect(() => {
         lastPersistedPdfStateRef.current = null;
         lastRecordedLocKeyRef.current = null;
-    }, [currentBookId]);
+    }, [activeDocId]);
 
     // PDF presentation: full screen, one page at a time, whole page visible.
     // Leaving full screen (Esc, F11, menu) ends it and restores the layout.
@@ -1004,31 +1004,34 @@ const BookReaderPage = memo(function BookReaderPage() {
             if (decision === 'arrived') return;
         }
 
-        if (currentBookId) {
-            const currentLocKey = loc.cfi || (loc.pageInfo ? String(loc.pageInfo.currentPage) : String(loc.percentage));
-            if (lastRecordedLocKeyRef.current !== currentLocKey) {
-                lastRecordedLocKeyRef.current = currentLocKey;
-                recordPageTurn();
+        // Activity and reading-time heartbeats apply to books and RSS articles alike:
+        // RSS articles live in foliate iframes, so parent-document listeners alone
+        // cannot keep the idle timer awake during in-article reading.
+        const currentLocKey = loc.cfi || (loc.pageInfo ? String(loc.pageInfo.currentPage) : String(loc.percentage));
+        if (lastRecordedLocKeyRef.current !== currentLocKey) {
+            lastRecordedLocKeyRef.current = currentLocKey;
+            recordPageTurn();
 
-                if (pageTurnWordTimeoutRef.current) {
-                    clearTimeout(pageTurnWordTimeoutRef.current);
-                }
-                pageTurnWordTimeoutRef.current = setTimeout(() => {
-                    const sampleVisibleWords = () => {
-                        const currentData = readerRef.current?.getVisibleTextForTts?.();
-                        const words = currentData?.text ? currentData.text.trim().split(/\s+/).filter(Boolean).length : undefined;
-                        if (words && words > 20) {
-                            setCurrentPageWordCount(words);
-                        }
-                    };
-                    if (typeof requestIdleCallback !== 'undefined') {
-                        requestIdleCallback(sampleVisibleWords);
-                    } else {
-                        sampleVisibleWords();
-                    }
-                }, 1000);
+            if (pageTurnWordTimeoutRef.current) {
+                clearTimeout(pageTurnWordTimeoutRef.current);
             }
+            pageTurnWordTimeoutRef.current = setTimeout(() => {
+                const sampleVisibleWords = () => {
+                    const currentData = readerRef.current?.getVisibleTextForTts?.();
+                    const words = currentData?.text ? currentData.text.trim().split(/\s+/).filter(Boolean).length : undefined;
+                    if (words && words > 20) {
+                        setCurrentPageWordCount(words);
+                    }
+                };
+                if (typeof requestIdleCallback !== 'undefined') {
+                    requestIdleCallback(sampleVisibleWords);
+                } else {
+                    sampleVisibleWords();
+                }
+            }, 1000);
+        }
 
+        if (currentBookId) {
             debug('[Reader] Saving location update:', {
                 cfi: loc.cfi?.substring(0, 50),
                 percentage: loc.percentage,
@@ -2166,6 +2169,7 @@ const BookReaderPage = memo(function BookReaderPage() {
                         onTextSelected={handleTextSelected}
                         onViewportTap={handleViewportTap}
                         shouldForceViewportTap={shouldForceViewportTap}
+                        onActivity={markActivity}
                         onZoomGestureChange={handleZoomGestureChange}
                         onHistoryChange={handleHistoryChange}
                         className="w-full h-full"
