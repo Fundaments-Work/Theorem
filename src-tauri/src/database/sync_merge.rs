@@ -624,6 +624,63 @@ fn drop_older_fields(existing: &serde_json::Value, incoming: &mut serde_json::Va
     }
 }
 
+/// Whether an incoming book predates a deletion of the same id or content hash
+/// on this device. A book added again after the deletion (`addedAt` newer) is
+/// a legitimate re-import and stays.
+fn is_stale_deleted_book(
+    connection: &Connection,
+    book_id: &str,
+    book: &serde_json::Value,
+) -> rusqlite::Result<bool> {
+    let hash = book
+        .get("contentHash")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let Some(cutoff) = deleted_book_history::cutoff(connection, book_id, hash)? else {
+        return Ok(false);
+    };
+    Ok(!added_after(book, cutoff))
+}
+
+/// Whether an incoming annotation or cover of `book_id` predates a deletion of
+/// that book on this device, even after the 90-day tombstone has expired.
+/// Children stamped after the deletion (or for a book imported again after it)
+/// are still accepted, as are children of books never deleted here.
+fn is_stale_child_of_deleted_book(
+    connection: &Connection,
+    book_id: &str,
+    stamp: Option<i64>,
+) -> rusqlite::Result<bool> {
+    let target = local_book_id(connection, book_id)?;
+    let local_hash = connection
+        .query_row(
+            "SELECT json_extract(metadata_json, '$.contentHash') FROM book_metadata WHERE book_id = ?1",
+            params![target],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten();
+    let mut cutoff = deleted_book_history::cutoff(connection, book_id, local_hash.as_deref())?;
+    if cutoff.is_none() {
+        cutoff = deleted_book_history::cutoff(connection, &target, local_hash.as_deref())?;
+    }
+    let Some(cutoff) = cutoff else {
+        return Ok(false);
+    };
+    if let Ok(Some(json)) = connection.query_row(
+        "SELECT metadata_json FROM book_metadata WHERE book_id = ?1",
+        params![target],
+        |row| row.get::<_, Option<String>>(0),
+    ) {
+        if let Ok(book) = serde_json::from_str::<serde_json::Value>(&json) {
+            if added_after(&book, cutoff) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(deleted_book_history::predates_deletion(stamp, cutoff))
+}
+
 /// Keys a peer may store as-is in `kv_store`. Anything else (persisted app
 /// state, preferences that are not synced) is never written from sync.
 fn is_syncable_kv_key(key: &str) -> bool {
@@ -1202,6 +1259,7 @@ fn merge_sync_entries_rows(
         match entity_type {
             "book" => {
                 tombstoned_books.insert(id.to_string());
+                let deleted_at = parse_sync_date(ts.get("deletedAt")).unwrap_or(i64::MAX);
                 let tombstone_hash = ts
                     .get("contentHash")
                     .and_then(|v| v.as_str())
@@ -1219,6 +1277,12 @@ fn merge_sync_entries_rows(
                             .filter(|s| !s.is_empty())
                     });
                 // Errors propagate so the merge transaction rolls back.
+                deleted_book_history::record(
+                    connection,
+                    id,
+                    deleted_at,
+                    tombstone_hash.as_deref(),
+                )?;
                 delete_book_rows(connection, id)?;
                 connection.execute(
                     "DELETE FROM kv_store WHERE key = ?1",
@@ -1226,7 +1290,6 @@ fn merge_sync_entries_rows(
                 )?;
                 deleted_books.push(id.to_string());
                 if let Some(hash) = tombstone_hash {
-                    let deleted_at = parse_sync_date(ts.get("deletedAt")).unwrap_or(i64::MAX);
                     tombstoned_book_hashes
                         .entry(hash.to_lowercase())
                         .and_modify(|at| *at = deleted_at.max(*at))
@@ -1247,6 +1310,7 @@ fn merge_sync_entries_rows(
                         .collect();
                     for dup_id in dup_ids {
                         tombstoned_books.insert(dup_id.clone());
+                        deleted_book_history::record(connection, &dup_id, deleted_at, None)?;
                         delete_book_rows(connection, &dup_id)?;
                         connection.execute(
                             "DELETE FROM kv_store WHERE key = ?1",
@@ -1349,7 +1413,8 @@ fn merge_sync_entries_rows(
             let Ok(book_val) = serde_json::from_str::<serde_json::Value>(value) else {
                 continue;
             };
-            if deleted_by_hash(&book_val) {
+            if deleted_by_hash(&book_val) || is_stale_deleted_book(connection, book_id, &book_val)?
+            {
                 continue;
             }
             if let Some(target_id) = merge_synced_book(
@@ -1375,6 +1440,7 @@ fn merge_sync_entries_rows(
                         if tombstoned_books.contains(book_id)
                             || !crate::sync_access::is_valid_book_id(book_id)
                             || deleted_by_hash(b)
+                            || is_stale_deleted_book(connection, book_id, b)?
                         {
                             continue;
                         }
@@ -1417,9 +1483,12 @@ fn merge_sync_entries_rows(
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
 
+                let stamp = parse_sync_date(ann_val.get("updatedAt"))
+                    .or_else(|| parse_sync_date(ann_val.get("createdAt")));
                 if !book_id.is_empty()
                     && !tombstoned_annotations.contains(&id)
                     && !tombstoned_books.contains(book_id)
+                    && !is_stale_child_of_deleted_book(connection, book_id, stamp)?
                     && upsert_annotation_of_local_book(
                         connection,
                         &id,
@@ -1443,9 +1512,12 @@ fn merge_sync_entries_rows(
                             .or_else(|| a.get("book_id"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
+                        let stamp = parse_sync_date(a.get("updatedAt"))
+                            .or_else(|| parse_sync_date(a.get("createdAt")));
                         if !book_id.is_empty()
                             && !tombstoned_annotations.contains(id)
                             && !tombstoned_books.contains(book_id)
+                            && !is_stale_child_of_deleted_book(connection, book_id, stamp)?
                         {
                             let ann_json = serde_json::to_string(a).unwrap_or_default();
                             if upsert_annotation_of_local_book(
@@ -1535,6 +1607,12 @@ fn merge_sync_entries_rows(
         } else if is_syncable_kv_key(key) {
             if let Some(book_id) = key.strip_prefix("cover:") {
                 if tombstoned_books.contains(book_id) {
+                    continue;
+                }
+                let stamp = serde_json::from_str::<serde_json::Value>(value)
+                    .ok()
+                    .and_then(|v| parse_sync_date(v.get("updatedAt")));
+                if is_stale_child_of_deleted_book(connection, book_id, stamp)? {
                     continue;
                 }
                 if merge_synced_cover(connection, book_id, value)? {
@@ -2884,5 +2962,136 @@ mod tests {
         assert!(sqlite_get_rss_articles_inner(&conn, None, None, None)
             .unwrap()
             .is_empty());
+    }
+
+    /// #270: after the 90-day tombstone expires, a device that was offline
+    /// must not bring a deleted book back through its `anno:` or `cover:`
+    /// entries, which used to look like children arriving before their book.
+    #[test]
+    fn orphan_annotations_and_covers_of_a_long_deleted_book_do_not_resurrect_it() {
+        let conn = setup_db();
+        let deleted_at = chrono::Utc::now().timestamp_millis() - 100 * 86_400_000;
+        let tombstone = format!(
+            r#"{{"entityId":"gone","entityType":"book","deletedAt":{deleted_at},"contentHash":"HASH"}}"#
+        );
+        merge_one(&conn, "tomb:book:gone", &tombstone);
+
+        let mut entries = std::collections::HashMap::new();
+        entries.insert(
+            "anno:gone:a1".to_string(),
+            format!(
+                r#"{{"id":"a1","bookId":"gone","text":"stale","createdAt":{},"updatedAt":{}}}"#,
+                deleted_at - 20_000,
+                deleted_at - 10_000
+            ),
+        );
+        entries.insert(
+            "cover:gone".to_string(),
+            format!(
+                r#"{{"id":"gone","dataUrl":"data:image/png;base64,stale","updatedAt":{}}}"#,
+                deleted_at - 10_000
+            ),
+        );
+        entries.insert(
+            "book:gone".to_string(),
+            format!(
+                r#"{{"id":"gone","title":"Ghost","addedAt":{},"updatedAt":{}}}"#,
+                deleted_at - 50_000,
+                deleted_at - 40_000
+            ),
+        );
+        let res = sqlite_merge_sync_entries_inner(&conn, entries).unwrap();
+        assert!(res.updated_books.is_empty());
+        assert!(res.updated_annotations.is_empty());
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM books", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM book_annotations", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM covers", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(kv_value(&conn, "cover:gone"), None);
+    }
+
+    /// An edit made after the deletion is real even when its `book:` arrives
+    /// later in the same batch.
+    #[test]
+    fn post_deletion_children_arriving_before_their_book_are_kept() {
+        let conn = setup_db();
+        let deleted_at = chrono::Utc::now().timestamp_millis() - 100 * 86_400_000;
+        let tombstone =
+            format!(r#"{{"entityId":"gone","entityType":"book","deletedAt":{deleted_at}}}"#);
+        merge_one(&conn, "tomb:book:gone", &tombstone);
+
+        let mut entries = std::collections::HashMap::new();
+        entries.insert(
+            "anno:gone:a2".to_string(),
+            format!(
+                r#"{{"id":"a2","bookId":"gone","text":"fresh","createdAt":{},"updatedAt":{}}}"#,
+                deleted_at + 5_000,
+                deleted_at + 5_000
+            ),
+        );
+        entries.insert(
+            "cover:gone".to_string(),
+            format!(
+                r#"{{"id":"gone","dataUrl":"data:image/png;base64,fresh","updatedAt":{}}}"#,
+                deleted_at + 5_000
+            ),
+        );
+        let res = sqlite_merge_sync_entries_inner(&conn, entries).unwrap();
+        assert_eq!(res.updated_annotations, vec!["a2".to_string()]);
+        assert!(sqlite_get_cover_image_inner(&conn, "gone")
+            .unwrap()
+            .is_some());
+
+        let book = format!(
+            r#"{{"id":"gone","title":"Back","addedAt":{},"updatedAt":{},"coverUpdatedAt":{}}}"#,
+            deleted_at + 1_000,
+            deleted_at + 5_000,
+            deleted_at + 5_000
+        );
+        merge_one(&conn, "book:gone", &book);
+        assert_eq!(
+            sqlite_get_book_metadata_inner(&conn, "gone")
+                .unwrap()
+                .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+                .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(String::from)),
+            Some("Back".to_string())
+        );
+    }
+
+    /// A book imported again after its deletion (matching the old content hash)
+    /// is a legitimate home for children stamped before that deletion.
+    #[test]
+    fn a_book_reimported_after_deletion_accepts_its_annotations() {
+        let conn = setup_db();
+        let deleted_at = chrono::Utc::now().timestamp_millis() - 100 * 86_400_000;
+        let tombstone = format!(
+            r#"{{"entityId":"gone","entityType":"book","deletedAt":{deleted_at},"contentHash":"HASH"}}"#
+        );
+        merge_one(&conn, "tomb:book:gone", &tombstone);
+
+        let book = format!(
+            r#"{{"id":"back","title":"Reimported","addedAt":{},"contentHash":"HASH"}}"#,
+            deleted_at + 1_000
+        );
+        merge_one(&conn, "book:back", &book);
+        let anno = format!(
+            r#"{{"id":"a3","bookId":"back","text":"from backup","createdAt":{},"updatedAt":{}}}"#,
+            deleted_at - 2_000,
+            deleted_at - 1_000
+        );
+        let res = merge_one(&conn, "anno:back:a3", &anno);
+        assert_eq!(res.updated_annotations, vec!["a3".to_string()]);
     }
 }

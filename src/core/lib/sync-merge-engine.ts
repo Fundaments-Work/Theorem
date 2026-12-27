@@ -32,6 +32,12 @@ import {
 } from "./sqlite-storage";
 import { diffVocabularyForSqlite } from "./vocab-sqlite-diff";
 import {
+    filterStaleDeletedBookEntries,
+    loadDeletedBookHistory,
+    mergeDeletedBookTombstones,
+    saveDeletedBookHistory,
+} from "./deleted-book-history";
+import {
     applyIncomingCover,
     COVER_KEY_PREFIX,
     coverEntryKey,
@@ -272,6 +278,30 @@ async function mergeIncomingDataLocked(
         }
     };
 
+    // Keep the device-local deletion history current and drop entries that
+    // predate a book deleted here, even after its 90-day tombstone expired.
+    const history = await loadDeletedBookHistory();
+    const incomingTombstones: Array<Record<string, unknown>> = [];
+    const rawTombstones = incomingMap["deletion_tombstones"];
+    if (rawTombstones) {
+        try {
+            const parsed = JSON.parse(rawTombstones);
+            if (Array.isArray(parsed)) incomingTombstones.push(...parsed);
+        } catch { /* ignore malformed tombstones */ }
+    }
+    for (const [key, value] of Object.entries(incomingMap)) {
+        if (!key.startsWith(TOMBSTONE_KEY_PREFIX)) continue;
+        try {
+            const parsed = JSON.parse(value);
+            if (parsed && typeof parsed === "object") incomingTombstones.push(parsed);
+        } catch { /* ignore malformed tombstones */ }
+    }
+    if (mergeDeletedBookTombstones(history, incomingTombstones)) {
+        await saveDeletedBookHistory(history).catch(() => {});
+    }
+    incomingMap = filterStaleDeletedBookEntries(history, incomingMap,
+        (bookId, cutoff) => epochOf(useLibraryStore.getState().getBook(bookId)?.addedAt) > cutoff);
+
     let safeMap = incomingMap;
     try {
         const { validateSyncPayloads } = await import("./sync-schemas");
@@ -332,6 +362,11 @@ async function mergeIncomingDataLocked(
     const localTombstones = rssTombstones.length > 0
         ? mergeTombstones(baseLib.deletionTombstones, rssTombstones)
         : baseLib.deletionTombstones;
+    // Remember still-active local deletions too (e.g. from before this device
+    // kept a history), so they outlive the 90-day tombstone after it expires.
+    if (mergeDeletedBookTombstones(history, localTombstones)) {
+        await saveDeletedBookHistory(history).catch(() => {});
+    }
 
     let nativeReport: SyncMergeResult | null = null;
     let persisted = true;

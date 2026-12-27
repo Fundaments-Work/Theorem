@@ -18,6 +18,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 mod annotations;
 mod books;
 mod covers;
+mod deleted_book_history;
 mod files;
 mod kv;
 mod legacy;

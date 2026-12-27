@@ -4,6 +4,13 @@ import { loadStoredAnnotations } from "./annotation-load";
 import { isTauri } from "./env";
 import { parseSyncEntityEntry } from "./sync-entries";
 import {
+    isStaleDeletedBook,
+    isStaleDeletedChild,
+    loadDeletedBookHistory,
+    mergeDeletedBookTombstones,
+    saveDeletedBookHistory,
+} from "./deleted-book-history";
+import {
     mergeAnnotations,
     mergeBooks,
     mergeCollections,
@@ -24,6 +31,7 @@ import {
     applyRemote,
     debug,
     type DocDeletion,
+    epochOf,
     isOwnEcho,
     MAX_PENDING_ENTRIES,
     reportConflicts,
@@ -135,7 +143,12 @@ function isSameOrderedList(a: Array<{ id: string }>, b: Array<{ id: string }>): 
 
 async function flushProgressiveBooks(): Promise<void> {
     if (_progressiveBookBatch.length === 0) return;
-    const batch = _progressiveBookBatch.splice(0);
+    let batch = _progressiveBookBatch.splice(0);
+    const history = await loadDeletedBookHistory();
+    const addedAfterCutoff = (bookId: string, cutoff: number) =>
+        epochOf(useLibraryStore.getState().getBook(bookId)?.addedAt) > cutoff;
+    batch = batch.filter((book) => !isStaleDeletedBook(history, book as unknown as Record<string, unknown>, addedAfterCutoff));
+    if (batch.length === 0) return;
     const state = useLibraryStore.getState();
     const beforeBooks = state.books;
     const merged = mergeBooks(batch, beforeBooks, state.deletionTombstones);
@@ -191,7 +204,14 @@ async function flushProgressiveBooks(): Promise<void> {
 
 async function flushProgressiveAnnos(): Promise<void> {
     if (_progressiveAnnoBatch.length === 0) return;
-    const batch = _progressiveAnnoBatch.splice(0);
+    let batch = _progressiveAnnoBatch.splice(0);
+    const history = await loadDeletedBookHistory();
+    const addedAfterCutoff = (bookId: string, cutoff: number) =>
+        epochOf(useLibraryStore.getState().getBook(bookId)?.addedAt) > cutoff;
+    batch = batch.filter((a) => !(a.bookId && !a.bookId.startsWith("rss:") && isStaleDeletedChild(
+        history, a.bookId, a.updatedAt ?? a.createdAt, addedAfterCutoff,
+    )));
+    if (batch.length === 0) return;
     const state = useLibraryStore.getState();
     const beforeAnns = state.annotations;
     const merged = mergeAnnotations(batch, beforeAnns, state.deletionTombstones);
@@ -244,6 +264,10 @@ async function flushPendingTombstonesNow(): Promise<void> {
     const fromDocs = tombstonesForDocDeletions(_pendingDocDeletions.splice(0));
     if (incoming.length === 0 && fromDocs.length === 0) return;
     try {
+        const history = await loadDeletedBookHistory();
+        if (mergeDeletedBookTombstones(history, [...incoming, ...fromDocs])) {
+            await saveDeletedBookHistory(history).catch(() => {});
+        }
         const state = useLibraryStore.getState();
         const mergedTombstones = mergeTombstones([...incoming, ...fromDocs], state.deletionTombstones);
         const prunedBooks = mergeBooks([], state.books, mergedTombstones);
