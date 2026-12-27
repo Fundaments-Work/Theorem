@@ -21,7 +21,7 @@ Theorem accepts RSS, Atom and JSON Feed addresses. If you enter the address of a
 The list on the left has four views:
 
 - **All Articles** shows everything.
-- **Unread** shows articles you have not read; use the **Unread / Read** toggle in the header to switch the same list to articles you finished or marked as read.
+- **Unread / Read** shows articles you have not read; use the **Unread / Read** toggle in the header to switch the same list to articles you finished or marked as read. The sidebar badge shows unread/read counts.
 - **Currently Reading** shows articles you opened and have not finished yet (started but below the 95% completed mark).
 - **Favorites** shows articles you starred.
 - **Saved Offline** shows articles you saved.

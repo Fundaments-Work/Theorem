@@ -383,7 +383,7 @@ describe("Shell, theme tokens, feeds, and selection regressions", () => {
         expect(buttons().some((b) => b.textContent?.replace(/\s/g, "") === "Read1")).toBe(false);
         const readingButton = buttons().find((b) => b.textContent?.includes("Currently Reading"));
         expect(readingButton?.textContent?.replace(/\s/g, "")).toBe("CurrentlyReading1");
-        const unreadButton = buttons().find((b) => b.textContent?.replace(/\s/g, "") === "Unread2");
+        const unreadButton = buttons().find((b) => b.textContent?.replace(/\s/g, "") === "Unread/Read2/1");
         expect(unreadButton).toBeDefined();
 
         act(() => { readingButton!.click(); });

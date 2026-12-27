@@ -966,11 +966,14 @@ export function FeedsPage() {
                                                     <div className="w-5 h-5 flex items-center justify-center">
                                                         <EyeOff className={cn("w-4 h-4 text-[color:var(--color-text-muted)]", selectedFeedId === "__unread__" && "text-[color:var(--color-accent)]")} />
                                                     </div>
-                                                    <span className="text-sm">Unread</span>
+                                                    <span className="text-sm">Unread / Read</span>
                                                 </div>
-                                                {row.count > 0 && (
-                                                    <span className="text-[10px] font-mono px-1.5 py-0.5 bg-[var(--color-accent)]/15 text-[color:var(--color-accent)]">
-                                                        {row.count}
+                                                {(unreadCount > 0 || readCount > 0) && (
+                                                    <span
+                                                        title={`${unreadCount} unread, ${readCount} read`}
+                                                        className="text-[10px] font-mono px-1.5 py-0.5 bg-[var(--color-surface-muted)] text-[color:var(--color-text-muted)]"
+                                                    >
+                                                        {unreadCount}/{readCount}
                                                     </span>
                                                 )}
                                             </button>
@@ -1104,7 +1107,7 @@ export function FeedsPage() {
 
                     <div className="flex items-center gap-1.5">
                         {selectedFeedId === "__unread__" && (
-                            <div className="flex items-center border border-[var(--color-border)]" role="group" aria-label="Read status">
+                            <div className="flex h-8 items-center border border-[var(--color-border)]" role="group" aria-label="Read status">
                                 {(["unread", "read"] as const).map((mode) => (
                                     <button
                                         key={mode}
@@ -1112,7 +1115,7 @@ export function FeedsPage() {
                                         aria-pressed={readViewMode === mode}
                                         onClick={() => setReadViewMode(mode)}
                                         className={cn(
-                                            "h-8 px-2.5 text-xs cursor-pointer transition-colors",
+                                            "inline-flex h-full items-center px-2.5 text-xs cursor-pointer transition-colors",
                                             readViewMode === mode
                                                 ? "bg-[var(--color-accent)]/10 text-[color:var(--color-accent)]"
                                                 : "text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)]",
@@ -1126,19 +1129,19 @@ export function FeedsPage() {
                                 ))}
                             </div>
                         )}
-                        <Button
-                            variant="ghost"
+                        <button
+                            type="button"
                             onClick={() => setSortMode((m) => (m === "recent" ? "signal" : "recent"))}
                             className={cn(
-                                "h-8 min-h-0 px-2.5 text-xs border",
+                                "inline-flex h-8 items-center border px-2.5 text-xs cursor-pointer transition-colors",
                                 sortMode === "signal"
                                     ? "border-[var(--color-accent)] text-[color:var(--color-accent)]"
-                                    : "border-[var(--color-border)] text-[color:var(--color-text-secondary)]",
+                                    : "border-[var(--color-border)] text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)]",
                             )}
                             title={sortMode === "signal" ? "Sorting by on-device signal" : "Switch to signal-ranked order"}
                         >
                             {sortMode === "signal" ? "Signal" : "Recent"}
-                        </Button>
+                        </button>
                         {displayedArticles.length > 0 && (
                             confirmClearArticles ? (
                                 <div className="flex items-center gap-1">
