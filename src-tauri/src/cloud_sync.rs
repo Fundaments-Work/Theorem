@@ -3173,6 +3173,8 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    type RequestHook = Box<dyn FnOnce(&mut MockServerState) + Send>;
+
     #[derive(Default)]
     struct MockServerState {
         key_envelope: Option<SyncKeyEnvelope>,
@@ -3196,7 +3198,7 @@ mod tests {
         /// Access tokens answered with HTTP 401.
         rejected_tokens: Vec<String>,
         /// Runs once, when a request for the path arrives.
-        on_request: Option<(&'static str, Box<dyn FnOnce(&mut MockServerState) + Send>)>,
+        on_request: Option<(&'static str, RequestHook)>,
         /// The status the device login poll answers with instead of tokens.
         login_status: Option<u16>,
         entitlement: Option<serde_json::Value>,
