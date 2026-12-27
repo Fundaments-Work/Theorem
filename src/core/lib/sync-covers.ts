@@ -68,14 +68,15 @@ export function parseCoverEntry(value: string): CoverEntry | null {
 
 /**
  * Store a peer's cover verbatim. Returns the new display path, or null when
- * the local cover is already identical (no write, no echo).
+ * the local cover is already identical (no write, no echo). A cover the native
+ * merge just stored has no display path here yet (`displayed` is false).
  */
-export async function applyIncomingCover(bookId: string, dataUrl: string, removed = false): Promise<string | null> {
+export async function applyIncomingCover(bookId: string, dataUrl: string, removed = false, displayed = true): Promise<string | null> {
     if (removed) {
         await deleteCoverImage(bookId);
         return "";
     }
     const local = await getCoverImage(bookId);
-    if (local === dataUrl) return null;
+    if (local === dataUrl && displayed) return null;
     return saveCoverDataUrl(bookId, dataUrl);
 }

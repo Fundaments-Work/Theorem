@@ -194,7 +194,7 @@ export const useSettingsStore = create<SettingsStore>()(
                 scheduleMutationSync();
             },
 
-            updateTtsSettings: (updates) =>
+            updateTtsSettings: (updates) => {
                 set((state) => ({
                     settings: {
                         ...state.settings,
@@ -204,7 +204,9 @@ export const useSettingsStore = create<SettingsStore>()(
                         },
                     },
                     settingsLastModifiedAt: new Date().toISOString(),
-                })),
+                }));
+                scheduleMutationSync();
+            },
 
             updateStats: (updates) => {
                 set((state) => ({

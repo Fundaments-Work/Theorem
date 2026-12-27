@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RssFeedDto {
     pub id: Box<str>,
@@ -44,26 +44,30 @@ pub struct RssArticleContentDto {
     pub full_content: Option<Box<str>>,
 }
 
+/// The feeds, without the blank rows that hold synced articles whose feed has
+/// not arrived yet (see `upsert_sync_rss_article`).
 pub fn sqlite_get_rss_feeds_inner(connection: &Connection) -> rusqlite::Result<Vec<RssFeedDto>> {
     let mut stmt = connection.prepare(
         "SELECT id, title, url, site_url, description, icon_url, last_fetched, added_at, error_message, unread_count
-         FROM rss_feeds ORDER BY added_at DESC",
+         FROM rss_feeds WHERE url <> '' ORDER BY added_at DESC",
     )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(RssFeedDto {
-            id: row.get::<_, String>(0)?.into_boxed_str(),
-            title: row.get::<_, String>(1)?.into_boxed_str(),
-            url: row.get::<_, String>(2)?.into_boxed_str(),
-            site_url: row.get::<_, Option<String>>(3)?.map(|s| s.into_boxed_str()),
-            description: row.get::<_, Option<String>>(4)?.map(|s| s.into_boxed_str()),
-            icon_url: row.get::<_, Option<String>>(5)?.map(|s| s.into_boxed_str()),
-            last_fetched: row.get(6)?,
-            added_at: row.get(7)?,
-            error_message: row.get::<_, Option<String>>(8)?.map(|s| s.into_boxed_str()),
-            unread_count: row.get(9)?,
-        })
-    })?;
+    let rows = stmt.query_map([], map_rss_feed_row)?;
     rows.collect()
+}
+
+pub(super) fn map_rss_feed_row(row: &rusqlite::Row) -> rusqlite::Result<RssFeedDto> {
+    Ok(RssFeedDto {
+        id: row.get::<_, String>(0)?.into_boxed_str(),
+        title: row.get::<_, String>(1)?.into_boxed_str(),
+        url: row.get::<_, String>(2)?.into_boxed_str(),
+        site_url: row.get::<_, Option<String>>(3)?.map(|s| s.into_boxed_str()),
+        description: row.get::<_, Option<String>>(4)?.map(|s| s.into_boxed_str()),
+        icon_url: row.get::<_, Option<String>>(5)?.map(|s| s.into_boxed_str()),
+        last_fetched: row.get(6)?,
+        added_at: row.get(7)?,
+        error_message: row.get::<_, Option<String>>(8)?.map(|s| s.into_boxed_str()),
+        unread_count: row.get(9)?,
+    })
 }
 
 pub fn sqlite_get_rss_feeds(app: AppHandle) -> Result<Vec<RssFeedDto>, AppError> {

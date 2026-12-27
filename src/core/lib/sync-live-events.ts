@@ -1,5 +1,6 @@
 import { useLibraryStore, useRssStore, useVocabularyStore } from "../store";
 import type { Annotation, Book, Collection, DeletionTombstone } from "../types";
+import { loadStoredAnnotations } from "./annotation-load";
 import { isTauri } from "./env";
 import { parseSyncEntityEntry } from "./sync-entries";
 import {
@@ -57,18 +58,37 @@ let _pendingTombstones: DeletionTombstone[] = [];
 let _pendingDocDeletions: DocDeletion[] = [];
 let _pendingTombstonesTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function clearProgressiveBookBatch(): void {
-    if (_progressiveBookTimer) clearTimeout(_progressiveBookTimer);
-    _progressiveBookTimer = null;
-    _progressiveBookBatch = [];
-    for (const key of [..._progressiveRawEntries.keys()]) {
-        if (key.startsWith("book:")) _progressiveRawEntries.delete(key);
+/** Drops what is still waiting. It was not acknowledged, so the next round reads it again. */
+export function clearLiveBatches(): void {
+    for (const timer of [
+        _progressiveBookTimer, _progressiveAnnoTimer, _progressiveCollectionTimer, _pendingTombstonesTimer,
+    ]) {
+        if (timer) clearTimeout(timer);
     }
+    _progressiveBookTimer = null;
+    _progressiveAnnoTimer = null;
+    _progressiveCollectionTimer = null;
+    _pendingTombstonesTimer = null;
+    _progressiveBookBatch = [];
+    _progressiveAnnoBatch = [];
+    _progressiveCollectionBatch = [];
+    _pendingTombstones = [];
+    _pendingDocDeletions = [];
+    _progressiveRawEntries.clear();
 }
 
-export async function flushProgressiveBooksOnRoundEnd(): Promise<void> {
+/** Applies what is still waiting, so a finished round has nothing left to do. */
+export async function flushLiveBatchesOnRoundEnd(): Promise<void> {
     if (_progressiveBookTimer) clearTimeout(_progressiveBookTimer);
-    await withMergeLock(flushProgressiveBooks);
+    if (_progressiveAnnoTimer) clearTimeout(_progressiveAnnoTimer);
+    if (_progressiveCollectionTimer) clearTimeout(_progressiveCollectionTimer);
+    if (_pendingTombstonesTimer) clearTimeout(_pendingTombstonesTimer);
+    await withMergeLock(async () => {
+        await flushProgressiveBooks();
+        await flushProgressiveAnnos();
+        flushProgressiveCollections();
+        await flushPendingTombstonesNow();
+    });
 }
 
 /**
@@ -176,6 +196,19 @@ async function flushProgressiveAnnos(): Promise<void> {
     const beforeAnns = state.annotations;
     const merged = mergeAnnotations(batch, beforeAnns, state.deletionTombstones);
     const persisted = await persistLiveEntries(batch.map((a: Annotation) => annotationEntryKey(a)));
+    if (isTauri() && persisted) {
+        // The native merge moves annotations of a book that is stored here
+        // under another id to that book; show them there.
+        const known = new Set(state.books.map((book) => book.id));
+        if (batch.some((a) => a.bookId && !a.bookId.startsWith("rss:") && !known.has(a.bookId))) {
+            const stored = mergeAnnotations([], await loadStoredAnnotations(), state.deletionTombstones);
+            applyRemote(() => useLibraryStore.setState((current) => ({
+                annotations: rebaseMergedList(beforeAnns, stored, current.annotations,
+                    (m, cur) => mergeAnnotations([m], [cur], current.deletionTombstones)[0] ?? cur),
+            })));
+            return;
+        }
+    }
     if (isSameOrderedList(merged, beforeAnns)) return;
     applyRemote(() => useLibraryStore.setState((current) => ({
         annotations: rebaseMergedList(beforeAnns, merged, current.annotations,
@@ -221,6 +254,9 @@ async function flushPendingTombstonesNow(): Promise<void> {
             books: prunedBooks,
             annotations: prunedAnns,
             collections: prunedCols,
+            recentBooksCache: state.recentBooksCache.filter(
+                (book) => !mergedTombstones.some((t) => t.entityType === "book" && t.entityId === book.id),
+            ),
         }));
         const rss = useRssStore.getState();
         const prunedFeeds = mergeRssFeeds([], rss.feeds, mergedTombstones).feeds;
@@ -377,20 +413,7 @@ async function registerDocsLiveListener(): Promise<() => void> {
         rawUnlisten();
         if (_docsLiveTimer) clearTimeout(_docsLiveTimer);
         _docsLiveTimer = null;
-        if (_progressiveBookTimer) clearTimeout(_progressiveBookTimer);
-        _progressiveBookTimer = null;
-        _progressiveBookBatch = [];
-        if (_progressiveAnnoTimer) clearTimeout(_progressiveAnnoTimer);
-        _progressiveAnnoTimer = null;
-        _progressiveAnnoBatch = [];
-        if (_progressiveCollectionTimer) clearTimeout(_progressiveCollectionTimer);
-        _progressiveCollectionTimer = null;
-        _progressiveCollectionBatch = [];
-        if (_pendingTombstonesTimer) clearTimeout(_pendingTombstonesTimer);
-        _pendingTombstonesTimer = null;
-        _pendingTombstones = [];
-        _pendingDocDeletions = [];
-        _progressiveRawEntries.clear();
+        clearLiveBatches();
         syncRuntime.pendingDocsEntries.clear();
         syncRuntime.docsLiveUnlisten = null;
     };

@@ -2,12 +2,13 @@ import { getPairedDevices, irohStart, irohStop } from "./device-sync";
 import { useLibraryStore, useRssStore, useSettingsStore, useVocabularyStore } from "../store";
 import type { DeviceSyncStatus } from "../types";
 import { isTauri } from "./env";
+import { nativeLoadsSettled } from "./native-hydration";
 import { errorKind } from "./error-kind";
 import { flushAllPersistence } from "./persist-storage";
 import { sqliteRegisterMaterializedBook } from "./sqlite-storage";
 import { formatSyncDomainLabel } from "./sync-domain-labels";
 import type { CloudSyncProgress } from "./cloud-sync";
-import { clearProgressiveBookBatch, flushProgressiveBooksOnRoundEnd, initDocsLiveListener } from "./sync-live-events";
+import { clearLiveBatches, flushLiveBatchesOnRoundEnd, initDocsLiveListener } from "./sync-live-events";
 import { mergeIncomingData } from "./sync-merge-engine";
 import { hydrateFromIrohDocs, markProvisioningNeeded, provisionToIrohDocs } from "./sync-provision";
 import {
@@ -70,6 +71,8 @@ export async function ensureResponderSyncReady(options?: { forceIroh?: boolean }
             if (settingsReady && libraryReady && vocabReady && rssReady) break;
             await new Promise(r => setTimeout(r, 100));
         }
+        // The stores say they are ready before their rows are read from SQLite.
+        const libraryLoaded = await nativeLoadsSettled();
 
         const rawDevices = await getPairedDevices().catch(() => null);
         if (!options?.forceIroh && Array.isArray(rawDevices) && rawDevices.length === 0) {
@@ -85,8 +88,9 @@ export async function ensureResponderSyncReady(options?: { forceIroh?: boolean }
             if (!alreadyDone) {
                 syncRuntime.bridgePaused = true;
                 try {
-                    await provisionToIrohDocs();
-                    await markProvisioned();
+                    // Not remembered after a failed load: what is missing now
+                    // must be sent on a later start.
+                    if ((await provisionToIrohDocs()) && libraryLoaded) await markProvisioned();
                 } finally {
                     syncRuntime.bridgePaused = false;
                 }
@@ -201,20 +205,55 @@ export async function runDeviceSync(
     return promise;
 }
 
+/** Whether Cloud Sync may run on its own (last known). */
 let _cloudSyncReadyCached = false;
 let _cloudRateLimitedUntil = 0;
+/** Asks the server what the plan includes, once per start; the answer is kept natively. */
+let _cloudPlanRequest: Promise<unknown> | null = null;
+let _cloudPlanAnswered = false;
+/** The newest server position a finished round has pulled and merged. */
+let _mergedCloudSeq = 0;
 
-async function isCloudSyncReady(): Promise<boolean> {
-    if (!isTauri()) return false;
+/** Whether a Cloud Sync round can run, and whether the plan lets it run without being asked. */
+async function cloudSyncReadiness(): Promise<{ ready: boolean; automatic: boolean }> {
+    if (!isTauri()) return { ready: false, automatic: false };
     try {
         const { cloudAuthStatus } = await import("./cloud-sync");
-        const status = await cloudAuthStatus();
+        let status = await cloudAuthStatus();
+        if (status.signedIn && !_cloudPlanAnswered) {
+            _cloudPlanRequest ??= cloudAuthStatus(true).catch(() => undefined);
+            await _cloudPlanRequest;
+            _cloudPlanAnswered = true;
+            status = await cloudAuthStatus();
+        }
         const ready = Boolean(status.signedIn && status.keyUnlocked);
-        _cloudSyncReadyCached = ready;
-        return ready;
+        // Unknown (an older server, or not asked yet) counts as allowed.
+        const automatic = ready && status.autoSync !== false;
+        _cloudSyncReadyCached = automatic;
+        return { ready, automatic };
     } catch {
-        return false;
+        return { ready: false, automatic: false };
     }
+}
+
+const isCloudAutoSyncReady = async (): Promise<boolean> => (await cloudSyncReadiness()).automatic;
+
+/** The server has something new: sync, after the running Cloud Sync round if there is one (it may have pulled already). */
+let _cloudRoundQueued = false;
+/** The newest position announced; 0 means that the key was reset, which always needs a round. */
+let _announcedCloudSeq: number | null = null;
+async function syncWithCloudAfterRunningRound(seq: number): Promise<void> {
+    _announcedCloudSeq = seq === 0 || _announcedCloudSeq === 0 ? 0 : Math.max(seq, _announcedCloudSeq ?? 0);
+    if (_cloudRoundQueued || !(await isCloudAutoSyncReady())) return;
+    if (_currentRound?.peerDeviceId === CLOUD_PEER_ID) {
+        _cloudRoundQueued = true;
+        await _currentRound.promise.catch(() => undefined);
+        _cloudRoundQueued = false;
+    }
+    const announced = _announcedCloudSeq;
+    _announcedCloudSeq = null;
+    if (announced !== null && announced > 0 && announced <= _mergedCloudSeq) return;
+    await runCloudSync();
 }
 
 export async function runCloudSync(notifyOnComplete = false): Promise<SyncResult> {
@@ -258,6 +297,15 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
         } finally {
             nativeStarted = false;
         }
+        const uploaded = report.uploadedBlobHashes ?? {};
+        if (Object.keys(uploaded).length > 0) {
+            // SQLite has the hashes already; without them here, the next save of a book would drop its own.
+            useLibraryStore.setState((state) => ({
+                books: state.books.map((book) => (
+                    uploaded[book.id] ? { ...book, blobHash: uploaded[book.id] } : book
+                )),
+            }));
+        }
         const pulledEntries = report.pulledEntries ?? {};
         const pulledKeys = Object.keys(pulledEntries);
         if (pulledKeys.length > 0) {
@@ -278,6 +326,7 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
                     .catch(() => undefined);
             }
         }
+        _mergedCloudSeq = report.lastCloudSeq;
         if (cancelled() || report.cancelled) {
             setStatus("idle", SYNC_CANCELLED);
             return cancelledResult();
@@ -333,7 +382,7 @@ export async function syncAllPairedDevices(
         if (cancelled()) return results;
         results.push(await runDeviceSync(id, undefined, notifyOnComplete));
     }
-    if (!cancelled() && (await isCloudSyncReady())) {
+    if (!cancelled() && (await cloudSyncReadiness()).ready) {
         results.push(await runCloudSync(notifyOnComplete));
     }
     return results;
@@ -345,6 +394,7 @@ async function runDeviceSyncRound(
     notifyOnComplete: boolean,
 ): Promise<SyncResult> {
     syncRuntime.isMerging = true;
+    const changesBefore = _localChanges;
     const cancelToken = syncRuntime.cancelGeneration;
     syncRuntime.roundCancelToken = cancelToken;
     const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
@@ -541,7 +591,7 @@ async function runDeviceSyncRound(
             for (const d of domainsUpdated) changedDomains.add(d);
         }
 
-        await flushProgressiveBooksOnRoundEnd();
+        await flushLiveBatchesOnRoundEnd();
 
         const postWaitBooks = useLibraryStore.getState().books.length;
         debug(`[sync] After wait: ${postWaitBooks} books`);
@@ -605,7 +655,8 @@ async function runDeviceSyncRound(
         }
 
         void prefetchRecentBooks(peerDeviceId);
-        syncRuntime.dataDirty = false;
+        // An edit made during the round may have missed it.
+        syncRuntime.dataDirty = _localChanges !== changesBefore;
 
         return { success: true, domainsUpdated: [...changedDomains], conflicts: roundConflicts > 0 ? roundConflicts : undefined };
     } catch (error: unknown) {
@@ -631,7 +682,7 @@ async function runDeviceSyncRound(
 export function cancelRunningSync(): void {
     syncRuntime.cancelGeneration++;
     for (const handler of [..._cancelHandlers]) handler();
-    clearProgressiveBookBatch();
+    clearLiveBatches();
     import("../store").then(({ useUIStore }) => useUIStore.getState().setDownloadingBook(undefined)).catch(() => {});
     setStatus("idle", "Sync cancelled");
     debug("[sync] Cancel requested");
@@ -701,7 +752,7 @@ export async function downloadBookOnDemand(bookId: string): Promise<boolean> {
                 }
             }
         }
-        if (cancelToken === syncRuntime.cancelGeneration && (await isCloudSyncReady())) {
+        if (cancelToken === syncRuntime.cancelGeneration && ((await cloudSyncReadiness()).ready)) {
             try {
                 const { cloudDownloadBook } = await import("./cloud-sync");
                 const destPath = await cloudDownloadBook(bookId);
@@ -786,6 +837,11 @@ let _autoSyncCleanups: Array<() => void> = [];
 let _isAutoSyncing = false;
 let _lastCloudSyncAt = 0;
 let _lastMutationKind: "edit" | "reading" = "edit";
+/** Counts local changes, to tell whether one was made while a round ran. */
+let _localChanges = 0;
+let _autoSyncStartedAt = 0;
+/** The app came back while an old round was still marked as running. */
+let _resumeAfterRound = false;
 
 async function autoSyncRound(force = false): Promise<void> {
     if (!isTauri() || _isAutoSyncing) return;
@@ -793,11 +849,13 @@ async function autoSyncRound(force = false): Promise<void> {
 
     const { settings } = useSettingsStore.getState();
     const devices = await getPairedDevices().catch(() => []);
-    const cloudReady = await isCloudSyncReady();
+    const cloudReady = await isCloudAutoSyncReady();
     if (!settings.deviceSync?.autoSyncEnabled && !cloudReady) return;
     if (devices.length === 0 && !cloudReady) return;
 
     _isAutoSyncing = true;
+    _autoSyncStartedAt = Date.now();
+    const changesBefore = _localChanges;
     const cancelToken = syncRuntime.cancelGeneration;
     const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
     try {
@@ -824,13 +882,17 @@ async function autoSyncRound(force = false): Promise<void> {
             }
         }
         if (devices.length > 0 || (cloudReady && !skipCloudForReading)) {
-            syncRuntime.dataDirty = !anySynced;
+            syncRuntime.dataDirty = !anySynced || _localChanges !== changesBefore;
         }
     } catch {
 
     } finally {
         _isAutoSyncing = false;
         _lastAutoSyncRoundAt = Date.now();
+        if (_resumeAfterRound) {
+            _resumeAfterRound = false;
+            if (!cancelled()) void autoSyncRound(true);
+        }
     }
 }
 
@@ -847,7 +909,13 @@ let _lastResumeSyncAt = 0;
  * round was started.
  */
 export function syncAfterResume(now = Date.now()): boolean {
-    if (!isTauri() || _isAutoSyncing) return false;
+    if (!isTauri()) return false;
+    if (_isAutoSyncing) {
+        // A phone suspends the app in the middle of a round. That round ends
+        // late or fails; what changed meanwhile needs another one.
+        if (now - _autoSyncStartedAt >= RESUME_SYNC_STALE_MS) _resumeAfterRound = true;
+        return false;
+    }
     const { settings } = useSettingsStore.getState();
     if (!settings.deviceSync?.autoSyncEnabled && !_cloudSyncReadyCached) return false;
     if (now - Math.max(_lastAutoSyncRoundAt, _lastResumeSyncAt) < RESUME_SYNC_STALE_MS) return false;
@@ -874,10 +942,11 @@ export function __setLastAutoSyncRoundAtForTests(at: number): void {
  */
 export function scheduleMutationSync(kind: "edit" | "reading" = "edit"): void {
     _lastMutationKind = kind;
+    _localChanges++;
+    // Also before Cloud Sync is known to be ready, just after the start.
+    syncRuntime.dataDirty = true;
     const { settings } = useSettingsStore.getState();
     if (!settings.deviceSync?.autoSyncEnabled && !_cloudSyncReadyCached) return;
-
-    syncRuntime.dataDirty = true;
 
     const delay = kind === "reading" ? READING_SYNC_THROTTLE_MS : MUTATION_SYNC_DEBOUNCE_MS;
     if (_mutationSyncTimer) {
@@ -927,16 +996,18 @@ export async function startAutoSync(): Promise<() => void> {
     const onVisibilityChange = () => {
         if (document.visibilityState === "visible") {
             syncAfterResume();
-            void isCloudSyncReady().then((ready) => {
+            void isCloudAutoSyncReady().then((ready) => {
                 if (ready) {
+                    syncAfterResume();
                     return import("./cloud-sync").then((m) => m.cloudStartEventStream()).catch(() => undefined);
                 }
             });
         } else if (document.visibilityState === "hidden") {
             void import("./cloud-sync").then((m) => m.cloudStopEventStream()).catch(() => undefined);
-            if (syncRuntime.dataDirty) {
-                void autoSyncRound(true);
-            }
+            // Written first: the system may suspend the app at any moment.
+            void flushAllPersistence().catch(() => undefined).then(() => {
+                if (syncRuntime.dataDirty) return autoSyncRound(true);
+            });
         }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -954,8 +1025,9 @@ export async function startAutoSync(): Promise<() => void> {
                             .then(({ invoke }) => invoke("iroh_network_change").catch(() => undefined))
                             .catch(() => undefined);
                     }
+                    const cloudReady = await isCloudAutoSyncReady();
                     syncAfterResume();
-                    if (await isCloudSyncReady()) {
+                    if (cloudReady) {
                         await import("./cloud-sync")
                             .then((m) => m.cloudStartEventStream())
                             .catch(() => undefined);
@@ -1077,11 +1149,11 @@ export async function startAutoSync(): Promise<() => void> {
                     .catch(() => {});
             }));
 
-            cleanups.push(await listen<{ seq?: number }>("cloud-sync-seq-advanced", () => {
-                void runCloudSync();
+            cleanups.push(await listen<{ seq?: number }>("cloud-sync-seq-advanced", (event) => {
+                void syncWithCloudAfterRunningRound(event.payload?.seq ?? 0);
             }));
             if (document.visibilityState === "visible") {
-                void isCloudSyncReady().then((ready) => {
+                void isCloudAutoSyncReady().then((ready) => {
                     if (ready) {
                         return import("./cloud-sync").then((m) => m.cloudStartEventStream()).catch(() => undefined);
                     }

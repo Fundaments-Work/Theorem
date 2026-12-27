@@ -99,6 +99,8 @@ fn apply_startup_migrations(conn: &Connection) -> Result<(), String> {
     run_v159_database_migrations(conn)
         .map_err(|e| format!("Failed to run v1.5.9 migrations: {e}"))?;
 
+    add_vocabulary_columns(conn).map_err(|e| format!("Failed to add vocabulary columns: {e}"))?;
+
     match normalize_rss_timestamp_units(conn) {
         Ok(0) => {}
         Ok(n) => log::info!("[database] Converted {n} RSS timestamps from seconds to ms"),
@@ -250,7 +252,10 @@ const DB_SCHEMA_PERSISTENT_PRAGMAS: &str = r#"
         source_book_id TEXT,
         context_sentence TEXT,
         created_at INTEGER NOT NULL,
-        updated_at INTEGER
+        updated_at INTEGER,
+        lookup_count INTEGER,
+        tags_json TEXT,
+        contexts_json TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_vocabulary_term ON vocabulary(normalized_term, language);
     CREATE INDEX IF NOT EXISTS idx_vocabulary_created_at ON vocabulary(created_at DESC);
@@ -633,6 +638,27 @@ pub fn run_v154_database_migrations(connection: &Connection) -> rusqlite::Result
 
     tx.commit()?;
     log::info!("[database] Completed Theorem v1.5.4 relational migrations successfully");
+    Ok(())
+}
+
+/// Vocabulary columns added in 1.6.6. Rows saved before hold NULL there.
+pub(super) fn add_vocabulary_columns(connection: &Connection) -> rusqlite::Result<()> {
+    for (column, kind) in [
+        ("lookup_count", "INTEGER"),
+        ("tags_json", "TEXT"),
+        ("contexts_json", "TEXT"),
+    ] {
+        let exists: bool = connection.query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('vocabulary') WHERE name = ?1",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            connection.execute_batch(&format!(
+                "ALTER TABLE vocabulary ADD COLUMN {column} {kind};"
+            ))?;
+        }
+    }
     Ok(())
 }
 

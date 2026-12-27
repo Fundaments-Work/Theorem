@@ -94,7 +94,7 @@ impl std::fmt::Display for OpdsError {
 /// The app's shared client (`http::client`: Theorem's user agent, 10 s to
 /// connect, every request sets its own deadline). A client that cannot be
 /// built is reported as a network error instead of panicking.
-fn client() -> Result<&'static Client, OpdsError> {
+fn client() -> Result<std::sync::Arc<Client>, OpdsError> {
     crate::http::client().map_err(|message| OpdsError::Network { message })
 }
 

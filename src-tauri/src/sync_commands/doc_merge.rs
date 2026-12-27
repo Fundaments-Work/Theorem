@@ -533,10 +533,11 @@ pub(super) fn keys_of_deleted(entities: &[DeletedEntity], keys: &[String]) -> Ve
             }
             if let Some(rest) = key.strip_prefix("anno:") {
                 // anno:{bookId}:{annotationId}
-                return match rest.split_once(':') {
-                    Some((book, ann)) => books.contains(book) || is("annotation", ann),
-                    None => false,
-                };
+                return rest
+                    .split_once(':')
+                    .is_some_and(|(book, _)| books.contains(book))
+                    || theorem_sync_core::sync_engine::annotation_id_of(key)
+                        .is_some_and(|id| is("annotation", id));
             }
             if let Some(id) = key.strip_prefix("annotation:") {
                 return is("annotation", id);
@@ -612,7 +613,9 @@ pub(super) async fn purge_entities_in_doc(
     own: Option<&crate::sync_deletions::OwnDeletions>,
 ) -> usize {
     let own_keys = own_entry_keys(doc, author).await;
-    let removed = purge_single_entries(doc, author, entities, &own_keys, own).await;
+    let articles = articles_of_deleted_feeds(doc, blobs, author, entities, &own_keys).await;
+    let removed = purge_single_entries(doc, author, entities, &own_keys, own).await
+        + purge_single_entries(doc, author, &articles, &own_keys, own).await;
     let of_kind = |kind: &str| -> std::collections::HashSet<&str> {
         entities
             .iter()
@@ -632,6 +635,49 @@ pub(super) async fn purge_entities_in_doc(
             now,
         )
         .await
+}
+
+/// The articles in this device's entries that belong to a deleted feed. Left
+/// in the doc, they would bring articles without a feed back once the feed's
+/// deletion record expired.
+async fn articles_of_deleted_feeds(
+    doc: &iroh_docs::api::Doc,
+    blobs: &iroh_blobs::api::Store,
+    author: iroh_docs::AuthorId,
+    entities: &[DeletedEntity],
+    own_keys: &[String],
+) -> Vec<DeletedEntity> {
+    let feeds: std::collections::HashSet<&str> = entities
+        .iter()
+        .filter(|e| matches!(e.entity_type.as_str(), "feed" | "rss_feed"))
+        .map(|e| e.entity_id.as_str())
+        .collect();
+    let mut articles = Vec::new();
+    if feeds.is_empty() {
+        return articles;
+    }
+    for key in own_keys {
+        let Some(id) = key.strip_prefix("rss_article:") else {
+            continue;
+        };
+        let Ok(Some(entry)) = doc.get_exact(author, key.as_bytes(), false).await else {
+            continue;
+        };
+        let Ok(content) = blobs.get_bytes(entry.content_hash()).await else {
+            continue;
+        };
+        let of_deleted_feed = serde_json::from_slice::<serde_json::Value>(&content)
+            .ok()
+            .and_then(|article| Some(feeds.contains(article.get("feedId")?.as_str()?)))
+            .unwrap_or(false);
+        if of_deleted_feed {
+            articles.push(DeletedEntity {
+                entity_type: "rss_article".to_string(),
+                entity_id: id.to_string(),
+            });
+        }
+    }
+    articles
 }
 
 /// This device's keys in `doc` (deletions left out).

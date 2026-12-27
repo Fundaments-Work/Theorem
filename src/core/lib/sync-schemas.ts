@@ -5,7 +5,18 @@ import type { DeletionTombstone } from "../types";
 
 const highlightColor = z.enum(["yellow", "green", "blue", "red", "orange", "purple"]);
 
-const dateLike = z.union([z.string(), z.date()]).optional();
+/** Dates travel as ISO text from the app and as epoch milliseconds from the native sync. */
+const dateLike = z.union([
+    z.string(),
+    z.date(),
+    z.number().refine((ms) => !Number.isNaN(new Date(ms).getTime())).transform((ms) => new Date(ms).toISOString()),
+]).optional();
+
+/** The native sync writes fields without a value as `null`, the app leaves them out. */
+function withoutNulls(value: unknown): unknown {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null));
+}
 
 export const BookSchema = z.object({
     id: z.string().min(1),
@@ -170,7 +181,7 @@ export const VocabularyMeaningSchema = z.object({
     provider: z.enum(["stardict", "free-dictionary-api"]),
 });
 
-export const VocabularyTermSchema = z.object({
+export const VocabularyTermSchema = z.preprocess(withoutNulls, z.object({
     id: z.string().min(1),
     term: z.string(),
     normalizedTerm: z.string(),
@@ -184,11 +195,11 @@ export const VocabularyTermSchema = z.object({
     lookupCount: z.number().int().nonnegative().optional(),
     tags: z.array(z.string()).optional(),
     contexts: z.array(z.string()).optional(),
-}).passthrough();
+}).passthrough());
 
 export const VocabularyTermsArraySchema = z.array(VocabularyTermSchema);
 
-export const RssFeedSchema = z.object({
+export const RssFeedSchema = z.preprocess(withoutNulls, z.object({
     id: z.string().min(1),
     title: z.string(),
     url: z.string(),
@@ -198,18 +209,18 @@ export const RssFeedSchema = z.object({
     lastFetched: dateLike,
     addedAt: dateLike,
     errorMessage: z.string().optional(),
-    unreadCount: z.number().int().nonnegative(),
-}).passthrough();
+    unreadCount: z.number().int().nonnegative().default(0),
+}).passthrough());
 
 export const RssFeedsArraySchema = z.array(RssFeedSchema);
 
-export const RssArticleSchema = z.object({
+export const RssArticleSchema = z.preprocess(withoutNulls, z.object({
     id: z.string().min(1),
     feedId: z.string().min(1),
     title: z.string(),
     author: z.string().optional(),
     url: z.string(),
-    content: z.string(),
+    content: z.string().default(""),
     summary: z.string().optional(),
     imageUrl: z.string().optional(),
     publishedAt: dateLike,
@@ -217,7 +228,7 @@ export const RssArticleSchema = z.object({
     isRead: z.boolean(),
     isFavorite: z.boolean(),
     isSaved: z.boolean().optional().default(false),
-}).passthrough();
+}).passthrough());
 
 export const RssArticlesArraySchema = z.array(RssArticleSchema);
 

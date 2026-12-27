@@ -128,7 +128,10 @@ pub(super) fn setup_db() -> Connection {
             source_book_id TEXT,
             context_sentence TEXT,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER
+            updated_at INTEGER,
+            lookup_count INTEGER,
+            tags_json TEXT,
+            contexts_json TEXT
         );
         "#,
     )

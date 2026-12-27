@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqliteVocabularyTerm {
     pub id: Box<str>,
@@ -17,6 +17,12 @@ pub struct SqliteVocabularyTerm {
     pub context_sentence: Option<Box<str>>,
     pub created_at: i64,
     pub updated_at: Option<i64>,
+    #[serde(default)]
+    pub lookup_count: Option<i64>,
+    #[serde(default)]
+    pub tags_json: Option<Box<str>>,
+    #[serde(default)]
+    pub contexts_json: Option<Box<str>>,
 }
 
 fn map_vocabulary_row(row: &rusqlite::Row) -> rusqlite::Result<SqliteVocabularyTerm> {
@@ -33,21 +39,44 @@ fn map_vocabulary_row(row: &rusqlite::Row) -> rusqlite::Result<SqliteVocabularyT
         context_sentence: row.get::<_, Option<String>>(9)?.map(|s| s.into_boxed_str()),
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
+        lookup_count: row.get(12)?,
+        tags_json: row
+            .get::<_, Option<String>>(13)?
+            .map(|s| s.into_boxed_str()),
+        contexts_json: row
+            .get::<_, Option<String>>(14)?
+            .map(|s| s.into_boxed_str()),
     })
+}
+
+const VOCABULARY_COLUMNS: &str = "id, term, normalized_term, language, phonetic, audio_url,
+     meanings_json, provider_history_json, source_book_id, context_sentence,
+     created_at, updated_at, lookup_count, tags_json, contexts_json";
+
+/// The stored term with this id, or else the one for the same word and
+/// language: two devices that look a word up offline give it different ids.
+pub(super) fn find_vocabulary_term(
+    connection: &Connection,
+    id: &str,
+    normalized_term: &str,
+    language: &str,
+) -> rusqlite::Result<Option<SqliteVocabularyTerm>> {
+    connection
+        .prepare_cached(&format!(
+            "SELECT {VOCABULARY_COLUMNS} FROM vocabulary
+             WHERE id = ?1 OR (normalized_term = ?2 AND language = ?3)
+             ORDER BY id = ?1 DESC, created_at LIMIT 1"
+        ))?
+        .query_row(params![id, normalized_term, language], map_vocabulary_row)
+        .optional()
 }
 
 pub fn sqlite_get_vocabulary_terms_inner(
     connection: &Connection,
 ) -> rusqlite::Result<Vec<SqliteVocabularyTerm>> {
-    let mut stmt = connection.prepare(
-        r#"
-        SELECT id, term, normalized_term, language, phonetic, audio_url,
-               meanings_json, provider_history_json, source_book_id,
-               context_sentence, created_at, updated_at
-        FROM vocabulary
-        ORDER BY created_at DESC
-        "#,
-    )?;
+    let mut stmt = connection.prepare(&format!(
+        "SELECT {VOCABULARY_COLUMNS} FROM vocabulary ORDER BY created_at DESC"
+    ))?;
 
     let rows = stmt.query_map([], map_vocabulary_row)?;
     let mut terms = Vec::new();
@@ -66,8 +95,9 @@ pub fn sqlite_save_vocabulary_term_inner(
         INSERT INTO vocabulary (
             id, term, normalized_term, language, phonetic, audio_url,
             meanings_json, provider_history_json, source_book_id,
-            context_sentence, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            context_sentence, created_at, updated_at,
+            lookup_count, tags_json, contexts_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
         ON CONFLICT(id) DO UPDATE SET
             term = excluded.term,
             normalized_term = excluded.normalized_term,
@@ -79,7 +109,10 @@ pub fn sqlite_save_vocabulary_term_inner(
             source_book_id = excluded.source_book_id,
             context_sentence = excluded.context_sentence,
             created_at = excluded.created_at,
-            updated_at = excluded.updated_at
+            updated_at = excluded.updated_at,
+            lookup_count = excluded.lookup_count,
+            tags_json = excluded.tags_json,
+            contexts_json = excluded.contexts_json
         "#,
         params![
             &term.id[..],
@@ -93,7 +126,10 @@ pub fn sqlite_save_vocabulary_term_inner(
             term.source_book_id.as_deref(),
             term.context_sentence.as_deref(),
             term.created_at,
-            term.updated_at
+            term.updated_at,
+            term.lookup_count,
+            term.tags_json.as_deref(),
+            term.contexts_json.as_deref(),
         ],
     )?;
     Ok(())

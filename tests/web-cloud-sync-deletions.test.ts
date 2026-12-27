@@ -56,8 +56,11 @@ it("a second deletion made in one browser reaches another browser", async () => 
     await webCloudSyncNow();
     expect(h.deltas).toHaveLength(2);
     const second = JSON.parse(new TextDecoder().decode(h.deltas[1]));
-    expect(second.deletedKeys).toEqual(["book:old", "book:gone"]);
+    expect(second.deletedKeys).toEqual(["book:gone"]); // "old" is in the cloud already
     expect(Object.keys(second.entries)).toEqual(["tomb:book:gone"]);
+
+    // Versions up to 1.6.5 repeated every earlier deletion here, without its record.
+    h.deltas[1] = new TextEncoder().encode(JSON.stringify({ ...second, deletedKeys: ["book:old", "book:gone"] }));
 
     // Browser B already has delta 1, and still has "gone".
     h.idb.set(STATE, { keyEpoch: 1, lastCloudSeq: 1, lastCloudSyncAt: null, markers: {} });

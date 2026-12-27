@@ -158,6 +158,11 @@ interface LibraryStore {
 
 }
 
+/** Changes to these alone say nothing to other devices. */
+const DEVICE_LOCAL_BOOK_FIELDS: ReadonlySet<string> = new Set<keyof Book>([
+    "filePath", "storagePath", "locations", "syncedWithoutFile", "sourceFolders", "coverExtractionDone",
+]);
+
 export const useLibraryStore = create<LibraryStore>()(
     persist(
         (set, get) => ({
@@ -174,6 +179,7 @@ export const useLibraryStore = create<LibraryStore>()(
 
                 if (duplicateIndex === -1) {
                     set({ books: [...state.books, book] });
+                    scheduleMutationSync();
                     persistBookToSqlite(book);
                     if (isTauri()) {
                         sqliteIndexBookFts(book.id, book.title, book.author).catch(e => console.error("[catch]", e));
@@ -343,8 +349,8 @@ export const useLibraryStore = create<LibraryStore>()(
                         if (book.contentHash) hashById.set(book.id, book.contentHash);
                         deleteGeneratedAudiobookFile(book.audioTrack?.filePath);
                     }
-                    if (!idSet.has(book.id) || book.syncedWithoutFile) continue;
-                    if (isTauri()) {
+                    // A book without its file here still has rows and a cover.
+                    if (idSet.has(book.id) && isTauri()) {
                         deleteBookStorage(book.id).catch(e => console.error("[catch]", e));
                     }
                 }
@@ -393,7 +399,7 @@ export const useLibraryStore = create<LibraryStore>()(
                 scheduleMutationSync();
             },
 
-            updateBook: (bookId, updates) =>
+            updateBook: (bookId, updates) => {
                 set((state) => {
                     const { books, updatedBook } = updateBookById(state.books, bookId, (book) => ({
                         ...book,
@@ -411,7 +417,11 @@ export const useLibraryStore = create<LibraryStore>()(
                     return recentBooksCache === state.recentBooksCache
                         ? { books }
                         : { books, recentBooksCache };
-                }),
+                });
+                if (Object.keys(updates).some((field) => !DEVICE_LOCAL_BOOK_FIELDS.has(field))) {
+                    scheduleMutationSync();
+                }
+            },
 
             updateBooks: (updates) => {
                 if (updates.length === 0) return;
@@ -490,15 +500,17 @@ export const useLibraryStore = create<LibraryStore>()(
 
                     if (updatedBook) {
                         if (isTauri()) {
-                            sqliteUpdateBookProgress(bookId, {
-                                progress,
-                                currentLocation: location,
-                                lastReadAt: updatedBook.lastReadAt ? updatedBook.lastReadAt.toISOString() : now.toISOString(),
-                                lastClickFraction,
-                                pageProgressJson: pageProgress ? JSON.stringify(pageProgress) : undefined,
-                            }).catch((e) => console.error("[catch]", e));
                             if (becameCompleted) {
+                                // The whole book, progress included: two writes could land in either order.
                                 persistBookToSqlite(updatedBook);
+                            } else {
+                                sqliteUpdateBookProgress(bookId, {
+                                    progress,
+                                    currentLocation: location,
+                                    lastReadAt: updatedBook.lastReadAt ? updatedBook.lastReadAt.toISOString() : now.toISOString(),
+                                    lastClickFraction,
+                                    pageProgressJson: pageProgress ? JSON.stringify(pageProgress) : undefined,
+                                }).catch((e) => console.error("[catch]", e));
                             }
                         }
                         if (becameCompleted) {
@@ -585,15 +597,17 @@ export const useLibraryStore = create<LibraryStore>()(
 
                     if (updatedBook) {
                         if (isTauri()) {
-                            sqliteUpdateBookProgress(bookId, {
-                                progress: updatedBook.progress ?? 0,
-                                currentLocation: updatedBook.currentLocation,
-                                lastReadAt: updatedBook.lastReadAt ? updatedBook.lastReadAt.toISOString() : now.toISOString(),
-                                pageProgressJson: updatedBook.pageProgress ? JSON.stringify(updatedBook.pageProgress) : undefined,
-                                pdfViewStateJson: updatedBook.pdfViewState ? JSON.stringify(updatedBook.pdfViewState) : undefined,
-                            }).catch((e) => console.error("[catch]", e));
                             if (becameCompleted) {
+                                // The whole book, progress included: two writes could land in either order.
                                 persistBookToSqlite(updatedBook);
+                            } else {
+                                sqliteUpdateBookProgress(bookId, {
+                                    progress: updatedBook.progress ?? 0,
+                                    currentLocation: updatedBook.currentLocation,
+                                    lastReadAt: updatedBook.lastReadAt ? updatedBook.lastReadAt.toISOString() : now.toISOString(),
+                                    pageProgressJson: updatedBook.pageProgress ? JSON.stringify(updatedBook.pageProgress) : undefined,
+                                    pdfViewStateJson: updatedBook.pdfViewState ? JSON.stringify(updatedBook.pdfViewState) : undefined,
+                                }).catch((e) => console.error("[catch]", e));
                             }
                         }
                         if (becameCompleted) {

@@ -2,14 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { Cloud, KeyRound, Lock, X } from "lucide-react";
 import { isTauri } from "../../../core/lib/env";
 import { CLOUD_PORTAL_ACCOUNT_URL } from "../../../core/lib/distribution";
-import {
-    webCloudKeyUnlock,
-    webCloudSyncNow,
-    webFetchAccountStatus,
-    type WebAccountStatus,
-} from "../../../core/lib/web-cloud-sync";
+import type { WebAccountStatus } from "../../../core/lib/web-cloud-sync";
 import { useUIStore } from "../../../core/store";
 import { toast } from "sonner";
+
+/** Loaded when the browser build needs it: the banner itself is part of the startup code. */
+const webCloudSync = () => import("../../../core/lib/web-cloud-sync");
 
 const DISMISSED_KEY = "theorem_web_cloud_banner_dismissed";
 export const WEB_CLOUD_UPDATED_EVENT = "theorem:web-cloud-updated";
@@ -45,7 +43,7 @@ export function WebCloudSyncBanner() {
     const refresh = useCallback(async () => {
         if (isTauri()) return;
         try {
-            const next = await webFetchAccountStatus();
+            const next = await (await webCloudSync()).webFetchAccountStatus();
             setStatus(next);
             if (next.signedIn && next.keyUnlocked && next.lastCloudSyncAt) {
                 setDeviceSyncStatus("synced", undefined, next.lastCloudSyncAt);
@@ -151,12 +149,12 @@ export function WebCloudSyncBanner() {
         setDeviceSyncStatus("syncing", "Unlocking Cloud Sync...");
         try {
             if (unlockMode === "passphrase") {
-                await webCloudKeyUnlock(secret, undefined);
+                await (await webCloudSync()).webCloudKeyUnlock(secret, undefined);
             } else {
-                await webCloudKeyUnlock(undefined, secret);
+                await (await webCloudSync()).webCloudKeyUnlock(undefined, secret);
             }
             setSecret("");
-            const report = await webCloudSyncNow();
+            const report = await (await webCloudSync()).webCloudSyncNow();
             setDeviceSyncStatus("synced", undefined, new Date().toISOString());
             notifyWebCloudUpdated();
             toast.success(

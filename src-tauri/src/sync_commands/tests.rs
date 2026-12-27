@@ -688,6 +688,27 @@ mod with_a_doc {
     }
 
     #[tokio::test]
+    async fn deleting_a_feed_takes_its_articles_out_of_the_doc() {
+        let f = fixture().await;
+        let entries = [
+            entry("rss_feed:f1", r#"{"id":"f1"}"#),
+            entry("rss_article:a1", r#"{"id":"a1","feedId":"f1"}"#),
+            entry("rss_article:a2", r#"{"id":"a2","feedId":"f2"}"#),
+        ];
+        written(&f, f.here, 3, &entries).await;
+        let feed = DeletedEntity {
+            entity_type: "feed".into(),
+            entity_id: "f1".into(),
+        };
+        assert_eq!(
+            purge_entities_in_doc(&f.doc, &f.blobs, f.here, &[feed], None).await,
+            2
+        );
+        let left = read(&f).await.entries;
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["rss_article:a2"]);
+    }
+
+    #[tokio::test]
     async fn old_deletions_are_copied_into_the_group_as_markers() {
         let f = fixture().await;
         // Before protocol 3: x and y written one entry each, x deleted.

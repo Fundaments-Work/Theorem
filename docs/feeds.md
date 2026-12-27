@@ -75,6 +75,10 @@ Opened articles are converted to a synthetic EPUB (`convertArticleToEpubBlob`) a
 - **Signal ranking**: Sparse hashed bag-of-words Passive-Aggressive online learner persisted in SQLite `kv_store` (`rss-signal-model:v1`). Reading an article, favoriting it, or saving it offline records positive feedback; deleting an unread article records negative feedback. Top-scoring unread items receive a **High Signal** pill badge.
 - **Cross-feed deduplication**: 64-bit token SimHash over title and lead text indexed with 4-band LSH (`Hamming <= 3`) collapses syndicated duplicates across feeds into expandable `+{n} similar` groups.
 
+## Loading at Startup
+
+SQLite holds the feeds and articles; the persisted store only fills the screen until they are read. At startup old articles are cleaned up first, then SQLite is read, and persisted articles it no longer has are dropped. A persisted feed missing from SQLite and not deleted (received by a version before 1.6.6) is stored.
+
 ## Store Constraints
 
 The `rssStore` (Zustand, version 1, persisted) indexes feeds/articles by ID for $\mathcal{O}(1)$ lookups and enforces:

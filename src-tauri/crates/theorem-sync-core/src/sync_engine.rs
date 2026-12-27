@@ -20,8 +20,13 @@ pub const INLINE_COVER_MAX_CHARS: usize = 16_384;
 pub const MAX_COVER_DATA_URL_CHARS: usize = 8_000_000;
 
 /// Device-local fields stripped from synced `book:{id}` payloads.
-const DEVICE_LOCAL_BOOK_FIELDS: &[&str] =
-    &["filePath", "storagePath", "locations", "syncedWithoutFile"];
+const DEVICE_LOCAL_BOOK_FIELDS: &[&str] = &[
+    "filePath",
+    "storagePath",
+    "locations",
+    "syncedWithoutFile",
+    "sourceFolders",
+];
 
 /// Keys of items deleted across devices when another device deletes them.
 pub fn is_deletable_key(key: &str) -> bool {
@@ -119,6 +124,17 @@ pub fn build_cover_entry_json(
     serde_json::to_string(&Value::Object(map)).ok()
 }
 
+/// The annotation id of an `anno:{bookId}:{annotationId}` key. The book id of an
+/// article's annotation is `rss:{articleId}`.
+pub fn annotation_id_of(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix(ANNO_KEY_PREFIX)?;
+    let id = match rest.strip_prefix("rss:") {
+        Some(article) => article.rsplit_once(':')?.1,
+        None => rest.split_once(':')?.1,
+    };
+    (!id.is_empty()).then_some(id)
+}
+
 /// Extracts the `bookId` from an `anno:{bookId}:{annotationId}` key.
 pub fn annotation_book_of(key: &str) -> Option<&str> {
     let rest = key.strip_prefix(ANNO_KEY_PREFIX)?;
@@ -190,9 +206,12 @@ pub fn filter_changed_entries(
 ) -> Vec<(String, String, String)> {
     candidates
         .into_iter()
-        .filter(|(key, _, marker)| {
-            let fp = content_fingerprint(marker);
-            known_hashes.get(key.as_str()) != Some(&fp)
+        .filter(|(key, value, marker)| {
+            // An entry that came from another device is known by its value: a
+            // cover's marker holds this device's own path to the picture.
+            known_hashes.get(key.as_str()).is_none_or(|known| {
+                *known != content_fingerprint(marker) && *known != content_fingerprint(value)
+            })
         })
         .collect()
 }
@@ -201,6 +220,20 @@ pub fn filter_changed_entries(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn annotation_ids_are_read_from_book_and_article_keys() {
+        assert_eq!(annotation_id_of("anno:b1:a1"), Some("a1"));
+        assert_eq!(annotation_id_of("anno:rss:article-9:a1"), Some("a1"));
+        assert_eq!(annotation_id_of("anno:b1:"), None);
+        assert_eq!(annotation_id_of("book:b1"), None);
+    }
+
+    #[test]
+    fn local_source_folders_are_not_synced() {
+        let book = json!({"id": "b1", "sourceFolders": ["/home/me/Books"]});
+        assert!(!serialize_book_for_sync(&book).unwrap().contains("/home/me"));
+    }
 
     #[test]
     fn strip_device_local_book_fields_preserves_hashes_and_drops_paths() {

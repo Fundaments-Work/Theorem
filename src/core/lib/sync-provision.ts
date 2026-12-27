@@ -82,7 +82,7 @@ async function settleDeletedElsewhere(
 
 /** Serializes a book for sync entries with all device-local paths stripped. */
 export function serializeBookForSync(book: Book): string {
-    const { filePath: _f, storagePath: _s, coverPath, locations: _l, audioTrack, ...stripped } = book;
+    const { filePath: _f, storagePath: _s, coverPath, locations: _l, sourceFolders: _folders, audioTrack, ...stripped } = book;
     let safeAudioTrack: Omit<NonNullable<Book["audioTrack"]>, "filePath"> | undefined;
     if (audioTrack) {
         const { filePath: _af, ...rest } = audioTrack;
@@ -221,7 +221,8 @@ export async function provisionToIrohDocs(): Promise<boolean> {
         for (const a of rss.articles) queue(RSS_ARTICLE_KEY_PREFIX + a.id, JSON.stringify(a));
         queue("settings", JSON.stringify({
             ...settings.settings,
-            _settingsUpdatedAt: settings.settingsLastModifiedAt || new Date().toISOString(),
+            // Never changed here: older than any device's own choice.
+            _settingsUpdatedAt: settings.settingsLastModifiedAt || new Date(0).toISOString(),
         }));
         queue("reading_stats", JSON.stringify(settings.stats));
         // Devices on older versions read only the whole lists.
@@ -584,7 +585,7 @@ export function subscribeZustandToIrohDocs(): () => void {
             if (!fromPeer) {
                 scheduleDocsWrite("settings", () => void writeOwnEntry("settings", JSON.stringify({
                     ...state.settings,
-                    _settingsUpdatedAt: useSettingsStore.getState().settingsLastModifiedAt || new Date().toISOString(),
+                    _settingsUpdatedAt: useSettingsStore.getState().settingsLastModifiedAt || new Date(0).toISOString(),
                 })));
             }
         }

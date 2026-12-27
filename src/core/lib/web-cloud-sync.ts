@@ -9,16 +9,23 @@
  */
 import { decompress as decompressZstd } from "fzstd";
 import { get as idbGet, set as idbSet } from "idb-keyval";
-import { useLibraryStore } from "../store";
+import { useLibraryStore, useRssStore, useSettingsStore, useVocabularyStore } from "../store";
+import type { RssArticle } from "../types";
 import { getBookData, saveBookData } from "./storage";
 import { CLOUD_SYNC_API_ORIGIN } from "./distribution";
 import { initTheoremCoreWasm } from "./theorem-core";
 import { buildCoverEntry, coverEntryKey, needsCoverEntry } from "./sync-covers";
+import { mergeTombstones } from "./sync-import";
 import { mergeIncomingData } from "./sync-merge-engine";
 import { serializeBookForSync } from "./sync-provision";
 import {
     annotationEntryKey,
+    epochOf,
+    fingerprint,
+    RSS_ARTICLE_KEY_PREFIX,
+    RSS_FEED_KEY_PREFIX,
     tombstoneEntryKey,
+    VOCAB_KEY_PREFIX,
 } from "./sync-runtime-state";
 import {
     wasm_cloud_blinded_blob_hmac,
@@ -34,11 +41,20 @@ import {
     wasm_cloud_unlock_key,
     wasm_cloud_zstd_raw_frame,
 } from "../wasm/theorem_core.js";
-import type { CloudSyncOutcome } from "./cloud-sync";
+import { CloudSyncError, type CloudSyncOutcome } from "./cloud-sync";
 
 const SYNC_PROTOCOL = 6;
 const WEB_DEVICE_ID = "web";
 const EXTERNAL_OBJECT_THRESHOLD_BYTES = 16 * 1024;
+/** What the server accepts in one push. */
+const MAX_PUSH_OBJECTS = 1_000;
+const MAX_PUSH_OBJECT_BYTES = 64 * 1024 * 1024;
+const MAX_PUSH_DELETIONS = 5_000;
+/** Entry bytes inside one delta, as in the native client: escaping can double them. */
+const MAX_DELTA_INLINE_BYTES = 12 * 1024 * 1024;
+/** Room for what encryption adds to an object. */
+const OBJECT_OVERHEAD_BYTES = 64;
+const OBJECT_UPLOADS_AT_ONCE = 6;
 const SESSION_DEK_PREFIX = "theorem_web_cloud_dek:";
 const WEB_SYNC_STATE_PREFIX = "theorem-web-cloud-state:";
 
@@ -64,6 +80,12 @@ interface PersistedWebSyncState {
     lastCloudSeq: number;
     lastCloudSyncAt: string | null;
     markers: Record<string, string>;
+    /**
+     * The markers of large entries can be trusted. Versions before this field
+     * recorded those as sent without uploading them, so a position without it
+     * offers them again.
+     */
+    objectsUploaded?: boolean;
 }
 
 interface DeltaEnvelopePayload {
@@ -89,6 +111,8 @@ interface PullResponse {
     keyEpoch: number;
     latestSeq: number;
     deltas: PullDeltaDescriptor[];
+    /** Set when older deltas were replaced by a snapshot, which this client cannot read. */
+    checkpointDownloadUrl?: string | null;
     serverTimeMs: number;
 }
 
@@ -110,13 +134,56 @@ interface PushCommitResponse {
     serverTimeMs: number;
 }
 
-async function parseApiError(res: Response, fallback: string): Promise<string> {
+async function parseProblem(res: Response, fallback: string): Promise<{ code?: string; title: string }> {
     try {
-        const body = (await res.json()) as { title?: string };
-        return body.title || fallback;
+        const body = (await res.json()) as { code?: string; title?: string };
+        return { code: body.code, title: body.title || fallback };
     } catch {
-        return fallback;
+        return { title: fallback };
     }
+}
+
+async function parseApiError(res: Response, fallback: string): Promise<string> {
+    return (await parseProblem(res, fallback)).title;
+}
+
+/** Drops the outdated key, so the account shows as locked until it is unlocked again. */
+function keyChanged(uid: string): CloudSyncError {
+    clearUnlockedWebDek(uid);
+    return new CloudSyncError({
+        kind: "conflict",
+        message: "Your sync key changed on another device. Unlock it again to keep syncing.",
+    });
+}
+
+/** Why a push request was refused. After a `retry` one, pulling and pushing again can succeed. */
+async function pushFailure(res: Response, uid: string, fallback: string): Promise<{ error: Error; retry: boolean }> {
+    const { code, title } = await parseProblem(res, fallback);
+    if (code === "key_epoch_mismatch") return { error: keyChanged(uid), retry: false };
+    const message = code === "seq_conflict"
+        ? "Another device was syncing at the same time. Try again in a moment."
+        : title;
+    return { error: new Error(message), retry: res.status === 409 };
+}
+
+/**
+ * Downloads one external object. Null when it is gone for good, so one lost
+ * cover cannot stop sync; any other failure can pass and ends the round,
+ * because entries before the saved position are never pulled again.
+ */
+async function downloadObject(objHmac: string): Promise<Uint8Array | null> {
+    const isGone = (res: Response) => res.status === 404 || res.status === 410;
+    const metaRes = await fetch(
+        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/objects/${encodeURIComponent(objHmac)}`,
+        { credentials: "include" },
+    );
+    if (isGone(metaRes)) return null;
+    if (!metaRes.ok) throw new Error(await parseApiError(metaRes, "Failed to read a synced item"));
+    const { downloadUrl } = (await metaRes.json()) as { downloadUrl: string };
+    const res = await fetch(downloadUrl);
+    if (isGone(res)) return null;
+    if (!res.ok) throw new Error(`Download of a synced item failed (HTTP ${res.status})`);
+    return new Uint8Array(await res.arrayBuffer());
 }
 
 function getUnlockedDek(uid: string): UnlockedDekSession | null {
@@ -171,6 +238,7 @@ async function loadSyncState(uid: string): Promise<PersistedWebSyncState> {
                 lastCloudSeq: saved.lastCloudSeq || 0,
                 lastCloudSyncAt: saved.lastCloudSyncAt ?? null,
                 markers: saved.markers ?? {},
+                objectsUploaded: saved.objectsUploaded,
             };
         }
     } catch {
@@ -304,6 +372,7 @@ export async function webCloudKeySetup(
         lastCloudSeq: resetExisting ? 0 : prev.lastCloudSeq,
         lastCloudSyncAt: prev.lastCloudSyncAt,
         markers: resetExisting ? {} : prev.markers,
+        objectsUploaded: prev.objectsUploaded,
     });
     return { keyEpoch: stored.keyEpoch, recoveryWords: parsed.recoveryWords };
 }
@@ -349,14 +418,103 @@ function toMarkerString(val: string | Date | undefined | null, fallback = ""): s
     return val instanceof Date ? val.toISOString() : String(val);
 }
 
+const byteLength = (text: string) => new TextEncoder().encode(text).byteLength;
+
+/** Whether an entry is stored as an object of its own instead of inside the delta. */
+function isExternal(value: string): boolean {
+    return byteLength(value) > EXTERNAL_OBJECT_THRESHOLD_BYTES;
+}
+
+/** One entry this browser can push. `marker` is what the sync state remembers of it. */
+interface PushCandidate {
+    key: string;
+    value: string;
+    marker: string;
+    /** For a deletion record: what was deleted, and when. */
+    deletion?: { entityKey: string; deletedAtMs: number };
+}
+
+/** JSON with sorted keys: equal contents give equal text, whoever wrote them. */
+function canonicalJson(value: unknown): string {
+    return JSON.stringify(value, (_key, v: unknown) => (
+        v && typeof v === "object" && !Array.isArray(v)
+            ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+            : v
+    ));
+}
+
+/**
+ * An entry's contents without the parts that differ between devices holding
+ * the same thing: a change in those alone is nothing to push.
+ */
+function sharedContents(key: string, value: string): string {
+    const contents = JSON.parse(value) as Record<string, unknown>;
+    if (key === "settings") {
+        for (const own of ["_settingsUpdatedAt", "deviceSync", "vault", "cli"]) delete contents[own];
+    } else if (key.startsWith(RSS_FEED_KEY_PREFIX)) {
+        delete contents.unreadCount; // counted again on every device
+    } else if (key.startsWith(RSS_ARTICLE_KEY_PREFIX)) {
+        delete contents.content; // cut short in browser storage
+        delete contents.fullContent;
+    }
+    return canonicalJson(contents);
+}
+
+/** Whether the cloud's version of an entry, as just pulled, is the one held here. */
+function heldAsPulled(candidate: PushCandidate, pulled: string | undefined): boolean {
+    if (pulled === undefined) return false;
+    if (pulled === candidate.value) return true;
+    try {
+        if (candidate.key === "settings") {
+            // Merging newer settings keeps the local date: pushing them would
+            // put an older date on them, and other devices would ignore them.
+            const dateOf = (value: string) => epochOf((JSON.parse(value) as { _settingsUpdatedAt?: string })._settingsUpdatedAt);
+            if (dateOf(pulled) > dateOf(candidate.value)) return true;
+        }
+        return sharedContents(candidate.key, pulled) === sharedContents(candidate.key, candidate.value);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Browser storage keeps only the start of an article's text and drops its full
+ * text (`partialize` in the RSS store). Another device replaces its own text
+ * with what it receives, so such an article must not be pushed.
+ */
+function isCutShort(article: RssArticle): boolean {
+    if (article.fullContent) return false;
+    return article.contentSource === "extracted"
+        || ((article.content.length === 503 || article.content.length === 1003) && article.content.endsWith("..."));
+}
+
+/**
+ * The settings as other devices read them. Their schema requires `deviceSync`
+ * and `vault`, which every device keeps to itself: those go out as defaults.
+ * Null when nothing was ever changed in this browser.
+ */
+function settingsForSync(): string | null {
+    const { settings, settingsLastModifiedAt } = useSettingsStore.getState();
+    if (epochOf(settingsLastModifiedAt) <= 0) return null;
+    const { cli: _cli, ...shared } = settings;
+    const { deviceSync, vault } = useSettingsStore.getInitialState().settings;
+    return JSON.stringify({ ...shared, deviceSync, vault, _settingsUpdatedAt: settingsLastModifiedAt });
+}
+
+/**
+ * What the cloud does not have yet. Entries held just as they were `pulled`
+ * are in the cloud, so their markers are recorded in `markers` instead. Unless
+ * `objectsUploaded`, the markers of large entries are dropped: nothing proves
+ * those were uploaded.
+ */
 async function collectChangedEntries(
-    existingMarkers: Record<string, string>,
-): Promise<{
-    changed: Array<{ key: string; value: string; marker: string }>;
-    deletedKeys: string[];
-}> {
+    markers: Record<string, string>,
+    pulled: Record<string, string>,
+    objectsUploaded: boolean,
+): Promise<PushCandidate[]> {
     const lib = useLibraryStore.getState();
-    const candidates: Array<{ key: string; value: string; marker: string }> = [];
+    const rss = useRssStore.getState();
+    const candidates: PushCandidate[] = [];
 
     for (const book of lib.books) {
         if (book.syncedWithoutFile) continue;
@@ -386,16 +544,44 @@ async function collectChangedEntries(
         candidates.push({ key, value, marker: toMarkerString(col.updatedAt) || toMarkerString(col.createdAt) });
     }
 
-    const deletedKeys: string[] = [];
-    for (const tomb of lib.deletionTombstones) {
+    // The same record can be in both stores, with different dates.
+    for (const tomb of mergeTombstones(lib.deletionTombstones, rss.deletionTombstones ?? [])) {
         const key = tombstoneEntryKey(tomb);
         const value = JSON.stringify(tomb);
-        candidates.push({ key, value, marker: toMarkerString(tomb.deletedAt) });
-        deletedKeys.push(`${tomb.entityType}:${tomb.entityId}`);
+        candidates.push({
+            key,
+            value,
+            marker: toMarkerString(tomb.deletedAt),
+            deletion: {
+                entityKey: `${tomb.entityType}:${tomb.entityId}`,
+                deletedAtMs: epochOf(tomb.deletedAt) || Date.now(),
+            },
+        });
     }
 
-    const changed = candidates.filter((c) => existingMarkers[c.key] !== c.marker);
-    return { changed, deletedKeys };
+    const add = (key: string, value: string) => {
+        candidates.push({ key, value, marker: fingerprint(sharedContents(key, value)) });
+    };
+    for (const term of useVocabularyStore.getState().vocabularyTerms) add(VOCAB_KEY_PREFIX + term.id, JSON.stringify(term));
+    for (const feed of rss.feeds) add(RSS_FEED_KEY_PREFIX + feed.id, JSON.stringify(feed));
+    for (const article of rss.articles) {
+        if (!isCutShort(article)) add(RSS_ARTICLE_KEY_PREFIX + article.id, JSON.stringify(article));
+    }
+    const settings = settingsForSync();
+    if (settings) add("settings", settings);
+    const stats = JSON.stringify(useSettingsStore.getState().stats);
+    if (stats !== JSON.stringify(useSettingsStore.getInitialState().stats)) add("reading_stats", stats);
+
+    return candidates.filter((c) => {
+        // An entry without a date is told apart by its contents.
+        c.marker ||= fingerprint(c.value);
+        if (heldAsPulled(c, pulled[c.key])) {
+            markers[c.key] = c.marker;
+            return false;
+        }
+        if (!objectsUploaded && isExternal(c.value)) delete markers[c.key];
+        return markers[c.key] !== c.marker;
+    });
 }
 
 interface BlobPrepareResponse {
@@ -482,6 +668,156 @@ async function uploadMissingWebBookBlobs(
     }
 }
 
+/** Splits entries into deltas that each stay within what one push may hold. */
+function splitIntoDeltas(entries: PushCandidate[]): PushCandidate[][] {
+    const deltas: PushCandidate[][] = [];
+    let current: PushCandidate[] = [];
+    let used = { inline: 0, objects: 0, objectBytes: 0, deletions: 0 };
+    for (const entry of entries) {
+        const size = byteLength(entry.value);
+        const external = size > EXTERNAL_OBJECT_THRESHOLD_BYTES;
+        const next = {
+            inline: used.inline + byteLength(entry.key) + (external ? OBJECT_OVERHEAD_BYTES : size),
+            objects: used.objects + (external ? 1 : 0),
+            objectBytes: used.objectBytes + (external ? size + OBJECT_OVERHEAD_BYTES : 0),
+            deletions: used.deletions + (entry.deletion ? 1 : 0),
+        };
+        const fits = next.inline <= MAX_DELTA_INLINE_BYTES
+            && next.objects <= MAX_PUSH_OBJECTS
+            && next.objectBytes <= MAX_PUSH_OBJECT_BYTES
+            && next.deletions <= MAX_PUSH_DELETIONS;
+        if (fits || current.length === 0) {
+            used = next;
+        } else {
+            deltas.push(current);
+            current = [];
+            used = {
+                inline: next.inline - used.inline,
+                objects: next.objects - used.objects,
+                objectBytes: next.objectBytes - used.objectBytes,
+                deletions: next.deletions - used.deletions,
+            };
+        }
+        current.push(entry);
+    }
+    if (current.length > 0) deltas.push(current);
+    return deltas;
+}
+
+/** Uploads entries as one delta. A `conflict` means another device pushed first: pull, then push again. */
+async function pushDelta(
+    uid: string,
+    keyEpoch: number,
+    dekB64: string,
+    baseSeq: number,
+    entries: PushCandidate[],
+): Promise<{ seq: number } | { conflict: Error }> {
+    const inlineEntries: Record<string, string> = {};
+    const externalObjects: Record<string, string> = {};
+    const objectSpecs: Array<{ objHmac: string; sizeBytes: number }> = [];
+    const extPayloads = new Map<string, Uint8Array>();
+    const encoder = new TextEncoder();
+
+    for (const item of entries) {
+        const itemBytes = encoder.encode(item.value);
+        if (itemBytes.byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES) {
+            const objHmac = wasm_cloud_blinded_object_hmac(dekB64, itemBytes);
+            const objCt = wasm_cloud_encrypt_object(
+                dekB64,
+                uid,
+                keyEpoch,
+                objHmac,
+                itemBytes,
+            );
+            externalObjects[item.key] = objHmac;
+            objectSpecs.push({ objHmac, sizeBytes: objCt.byteLength });
+            extPayloads.set(objHmac, objCt);
+        } else {
+            inlineEntries[item.key] = item.value;
+        }
+    }
+
+    const deletions = entries.flatMap((item) => item.deletion ?? []);
+    const deletedMarkers = deletions.map((d) => ({
+        entityHmac: wasm_cloud_blinded_entity_hmac(dekB64, d.entityKey),
+        deletedAtMs: d.deletedAtMs,
+    }));
+
+    const envPayload: DeltaEnvelopePayload = {
+        formatVersion: 1,
+        protocol: SYNC_PROTOCOL,
+        uid,
+        deviceId: WEB_DEVICE_ID,
+        keyEpoch,
+        sentAtMs: Date.now(),
+        entries: inlineEntries,
+        externalObjects,
+        deletedKeys: deletions.map((d) => d.entityKey),
+    };
+    const zstdFrame = wasm_cloud_zstd_raw_frame(encoder.encode(JSON.stringify(envPayload)));
+    const deltaCt = wasm_cloud_encrypt_delta(
+        dekB64,
+        uid,
+        keyEpoch,
+        WEB_DEVICE_ID,
+        zstdFrame,
+    );
+
+    const prepRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/prepare`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            keyEpoch,
+            deltaSizeBytes: deltaCt.byteLength,
+            objects: objectSpecs,
+        }),
+    });
+    if (!prepRes.ok) {
+        throw (await pushFailure(prepRes, uid, "Failed to prepare sync upload")).error;
+    }
+    const prep = (await prepRes.json()) as PushPrepareResponse;
+
+    const uploads = prep.objectTargets.map((target) => {
+        // The key names the object by its HMAC ("…/{objHmac}.enc").
+        const ct = [...extPayloads].find(([objHmac]) => target.key.includes(objHmac))?.[1];
+        // Committing would record an object nobody uploaded.
+        if (!ct) throw new Error("Cloud Sync asked for an object that is not part of this upload");
+        return { url: target.uploadUrl, ct };
+    });
+    for (let i = 0; i < uploads.length; i += OBJECT_UPLOADS_AT_ONCE) {
+        await Promise.all(uploads.slice(i, i + OBJECT_UPLOADS_AT_ONCE).map(async ({ url, ct }) => {
+            const putObj = await fetch(url, { method: "PUT", body: new Uint8Array(ct) });
+            if (!putObj.ok) throw new Error(`Object upload failed (HTTP ${putObj.status})`);
+        }));
+    }
+
+    const putDelta = await fetch(prep.deltaTarget.uploadUrl, {
+        method: "PUT",
+        body: new Uint8Array(deltaCt),
+    });
+    if (!putDelta.ok) throw new Error(`Delta upload failed (HTTP ${putDelta.status})`);
+
+    const commitRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/commit`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            reservationId: prep.reservationId,
+            keyEpoch,
+            baseSeq,
+            deletedMarkers,
+        }),
+    });
+    if (!commitRes.ok) {
+        const { error, retry } = await pushFailure(commitRes, uid, "Failed to commit sync delta");
+        if (retry) return { conflict: error };
+        throw error;
+    }
+    const commit = (await commitRes.json()) as PushCommitResponse;
+    return { seq: commit.seq };
+}
+
 let inFlightWebSync: Promise<CloudSyncOutcome> | null = null;
 
 export function webCloudSyncNow(): Promise<CloudSyncOutcome> {
@@ -512,8 +848,17 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
     let mergedEntries = 0;
     let pushedSeq: number | null = null;
     const nextMarkers = { ...syncState.markers };
+    let objectsUploaded = syncState.objectsUploaded ?? false;
+    const saveProgress = (lastCloudSyncAt: string | null) => saveSyncState(uid, {
+        keyEpoch: currentEpoch,
+        lastCloudSeq,
+        lastCloudSyncAt,
+        markers: nextMarkers,
+        objectsUploaded,
+    });
+    const pulledEntries: Record<string, string> = {};
 
-    for (let attempt = 0; attempt <= 2; attempt++) {
+    attempts: for (let attempt = 0; attempt <= 2; attempt++) {
         // 1. Paginate unseen encrypted deltas and external objects.
         let pullSince = lastCloudSeq;
         let latestServerSeq = lastCloudSeq;
@@ -530,8 +875,13 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             }
             const pull = (await pullRes.json()) as PullResponse;
             if (pull.keyEpoch && pull.keyEpoch !== currentEpoch) {
-                clearUnlockedWebDek(uid);
-                throw new Error("Cloud encryption key changed on another device. Unlock your sync key again.");
+                throw keyChanged(uid);
+            }
+            if (pull.checkpointDownloadUrl) {
+                throw new CloudSyncError({
+                    kind: "network",
+                    message: "Cloud history was compacted into a checkpoint; reset and re-sync from your primary device to pull the full snapshot",
+                });
             }
             currentEpoch = pull.keyEpoch || currentEpoch;
             latestServerSeq = pull.latestSeq;
@@ -584,23 +934,20 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
                     }
                 }
                 for (const [entryKey, objHmac] of Object.entries(envelope.externalObjects ?? {})) {
-                    const objMetaRes = await fetch(
-                        `${CLOUD_SYNC_API_ORIGIN}/v1/sync/objects/${encodeURIComponent(objHmac)}`,
-                        { credentials: "include" },
-                    );
-                    if (!objMetaRes.ok) continue;
-                    const objMeta = (await objMetaRes.json()) as { downloadUrl: string };
-                    const objRes = await fetch(objMeta.downloadUrl);
-                    if (!objRes.ok) continue;
-                    const objCt = new Uint8Array(await objRes.arrayBuffer());
-                    const objPlain = wasm_cloud_decrypt_object(
-                        dekSession.dekB64,
-                        uid,
-                        currentEpoch,
-                        objHmac,
-                        objCt,
-                    );
-                    mergedBatch[entryKey] = decoder.decode(objPlain);
+                    const objCt = await downloadObject(objHmac);
+                    if (!objCt) continue;
+                    try {
+                        mergedBatch[entryKey] = decoder.decode(wasm_cloud_decrypt_object(
+                            dekSession.dekB64,
+                            uid,
+                            currentEpoch,
+                            objHmac,
+                            objCt,
+                        ));
+                    } catch {
+                        // Damaged where it is stored: another try reads the same bytes.
+                        console.warn(`[cloud-sync] ${entryKey} cannot be decrypted`);
+                    }
                 }
                 pulledDeltas += 1;
             }
@@ -616,141 +963,37 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         if (batchCount > 0) {
             mergedEntries += batchCount;
             await mergeIncomingData(mergedBatch);
+            Object.assign(pulledEntries, mergedBatch);
         }
         lastCloudSeq = latestServerSeq;
-        await saveSyncState(uid, {
-            keyEpoch: currentEpoch,
-            lastCloudSeq,
-            lastCloudSyncAt: syncState.lastCloudSyncAt,
-            markers: nextMarkers,
-        });
+        await saveProgress(syncState.lastCloudSyncAt);
 
         // 2. Upload any local web book files missing from R2, then push changed metadata/annotations.
         if (attempt === 0) {
             await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64, nextMarkers);
         }
 
-        const { changed, deletedKeys } = await collectChangedEntries(nextMarkers);
-        if (changed.length === 0 && deletedKeys.length === 0) {
-            break;
-        }
-        const inlineEntries: Record<string, string> = {};
-        const externalObjects: Record<string, string> = {};
-        const objectSpecs: Array<{ objHmac: string; sizeBytes: number }> = [];
-        const extPayloads = new Map<string, Uint8Array>();
-        const pushedMarkers: Record<string, string> = {};
-        const encoder = new TextEncoder();
-
-        for (const item of changed) {
-            if (item.marker) pushedMarkers[item.key] = item.marker;
-            const itemBytes = encoder.encode(item.value);
-            if (itemBytes.byteLength > EXTERNAL_OBJECT_THRESHOLD_BYTES) {
-                const objHmac = wasm_cloud_blinded_object_hmac(dekSession.dekB64, itemBytes);
-                const objCt = wasm_cloud_encrypt_object(
-                    dekSession.dekB64,
-                    uid,
-                    currentEpoch,
-                    objHmac,
-                    itemBytes,
-                );
-                externalObjects[item.key] = objHmac;
-                objectSpecs.push({ objHmac, sizeBytes: objCt.byteLength });
-                extPayloads.set(objHmac, objCt);
-            } else {
-                inlineEntries[item.key] = item.value;
+        const changed = await collectChangedEntries(nextMarkers, pulledEntries, objectsUploaded);
+        // The markers of entries that were never uploaded are gone now.
+        objectsUploaded = true;
+        await saveProgress(syncState.lastCloudSyncAt);
+        for (const delta of splitIntoDeltas(changed)) {
+            const push = await pushDelta(uid, currentEpoch, dekSession.dekB64, lastCloudSeq, delta);
+            if ("conflict" in push) {
+                if (attempt < 2) continue attempts;
+                throw push.conflict;
             }
+            lastCloudSeq = push.seq;
+            pushedSeq = push.seq;
+            // Only a committed push proves these entries reached the cloud; a
+            // failed or retried commit must find them still changed.
+            for (const item of delta) nextMarkers[item.key] = item.marker;
+            await saveProgress(syncState.lastCloudSyncAt);
         }
-
-        const deletedMarkers = deletedKeys.map((ek) => ({
-            entityHmac: wasm_cloud_blinded_entity_hmac(dekSession.dekB64, ek),
-            deletedAtMs: Date.now(),
-        }));
-
-        const envPayload: DeltaEnvelopePayload = {
-            formatVersion: 1,
-            protocol: SYNC_PROTOCOL,
-            uid,
-            deviceId: WEB_DEVICE_ID,
-            keyEpoch: currentEpoch,
-            sentAtMs: Date.now(),
-            entries: inlineEntries,
-            externalObjects,
-            deletedKeys,
-        };
-        const zstdFrame = wasm_cloud_zstd_raw_frame(encoder.encode(JSON.stringify(envPayload)));
-        const deltaCt = wasm_cloud_encrypt_delta(
-            dekSession.dekB64,
-            uid,
-            currentEpoch,
-            WEB_DEVICE_ID,
-            zstdFrame,
-        );
-
-        const prepRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/prepare`, {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                keyEpoch: currentEpoch,
-                deltaSizeBytes: deltaCt.byteLength,
-                objects: objectSpecs,
-            }),
-        });
-        if (!prepRes.ok) {
-            throw new Error(await parseApiError(prepRes, "Failed to prepare sync upload"));
-        }
-        const prep = (await prepRes.json()) as PushPrepareResponse;
-
-        for (const target of prep.objectTargets) {
-            const objHmac = target.key.split("/").pop() ?? "";
-            const ct = extPayloads.get(objHmac);
-            if (!ct) continue;
-            const putObj = await fetch(target.uploadUrl, {
-                method: "PUT",
-                body: new Uint8Array(ct),
-            });
-            if (!putObj.ok) throw new Error(`Object upload failed (HTTP ${putObj.status})`);
-        }
-
-        const putDelta = await fetch(prep.deltaTarget.uploadUrl, {
-            method: "PUT",
-            body: new Uint8Array(deltaCt),
-        });
-        if (!putDelta.ok) throw new Error(`Delta upload failed (HTTP ${putDelta.status})`);
-
-        const commitRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/push/commit`, {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                reservationId: prep.reservationId,
-                keyEpoch: currentEpoch,
-                baseSeq: lastCloudSeq,
-                deletedMarkers,
-            }),
-        });
-        if (!commitRes.ok) {
-            if (commitRes.status === 409 && attempt < 2) {
-                continue;
-            }
-            throw new Error(await parseApiError(commitRes, "Failed to commit sync delta"));
-        }
-        const commit = (await commitRes.json()) as PushCommitResponse;
-        lastCloudSeq = commit.seq;
-        pushedSeq = commit.seq;
-        // Only a committed push proves these entries reached the cloud; a
-        // failed or retried commit must find them still changed.
-        Object.assign(nextMarkers, pushedMarkers);
         break;
     }
 
-    const nowIso = new Date().toISOString();
-    await saveSyncState(uid, {
-        keyEpoch: currentEpoch,
-        lastCloudSeq,
-        lastCloudSyncAt: nowIso,
-        markers: nextMarkers,
-    });
+    await saveProgress(new Date().toISOString());
 
     return {
         pulledDeltas,

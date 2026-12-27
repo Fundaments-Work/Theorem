@@ -53,6 +53,8 @@ interface VocabularyTerm {
 }
 ```
 
+`lookupCount`, `tags` and `contexts` have columns of their own in SQLite since 1.6.6 (`lookup_count`, `tags_json`, `contexts_json`; empty for words saved before).
+
 ## Vocabulary Store
 
 The `vocabularyStore` (Zustand, version 6, persisted) holds:
