@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Feeds views for in-progress and read articles** — The Feeds sidebar now has **Currently Reading** (articles started but not completed), and the **Unread** view has an **Unread / Read** header toggle for unread and finished/marked-read articles, with live counts.
+
 ### Fixed
 
 - **Feeds list scroll position** — Selecting a feed, selecting the same feed again, or changing the sort order now opens its article list at the top instead of keeping the previous feed's scroll offset.

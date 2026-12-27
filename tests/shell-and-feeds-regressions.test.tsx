@@ -366,6 +366,53 @@ describe("Shell, theme tokens, feeds, and selection regressions", () => {
         expect(articleList.scrollTop).toBe(0);
     });
 
+    it("FeedsPage has Currently Reading and a shared Unread/Read view with a header toggle", () => {
+        const feed = makeFeed("feed-v");
+        const fresh = { ...makeArticle("fresh", feed.id), title: "Fresh Article" };
+        const reading = { ...makeArticle("reading", feed.id), title: "Reading Article", progress: 0.4 };
+        const finished = { ...makeArticle("finished", feed.id), title: "Finished Article", isRead: true, progress: 1 };
+        useRssStore.setState({
+            feeds: [feed],
+            articles: [fresh, reading, finished],
+            isLoading: false,
+        });
+        mount(<FeedsPage />);
+
+        const buttons = () => Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
+        // One sidebar entry for both statuses; no separate Read sidebar row.
+        expect(buttons().some((b) => b.textContent?.replace(/\s/g, "") === "Read1")).toBe(false);
+        const readingButton = buttons().find((b) => b.textContent?.includes("Currently Reading"));
+        expect(readingButton?.textContent?.replace(/\s/g, "")).toBe("CurrentlyReading1");
+        const unreadButton = buttons().find((b) => b.textContent?.replace(/\s/g, "") === "Unread2");
+        expect(unreadButton).toBeDefined();
+
+        act(() => { readingButton!.click(); });
+        expect(host.querySelector("h1")?.textContent).toBe("Currently Reading");
+        expect(host.textContent).toContain("Reading Article");
+        expect(host.textContent).not.toContain("Finished Article");
+        expect(host.textContent).not.toContain("Fresh Article");
+
+        act(() => { unreadButton!.click(); });
+        expect(host.querySelector("h1")?.textContent).toBe("Unread Articles");
+        expect(host.textContent).toContain("Fresh Article");
+        expect(host.textContent).toContain("Reading Article");
+        expect(host.textContent).not.toContain("Finished Article");
+
+        const toggle = (name: "Unread" | "Read") =>
+            buttons().find((b) => b.getAttribute("aria-pressed") !== null && b.textContent?.startsWith(name))!;
+        expect(toggle("Unread").getAttribute("aria-pressed")).toBe("true");
+        act(() => { toggle("Read").click(); });
+        expect(toggle("Read").getAttribute("aria-pressed")).toBe("true");
+        expect(host.querySelector("h1")?.textContent).toBe("Read Articles");
+        expect(host.textContent).toContain("Finished Article");
+        expect(host.textContent).not.toContain("Reading Article");
+        expect(host.textContent).not.toContain("Fresh Article");
+
+        act(() => { toggle("Unread").click(); });
+        expect(host.querySelector("h1")?.textContent).toBe("Unread Articles");
+        expect(host.textContent).toContain("Fresh Article");
+    });
+
     it("formatUpdatedDomainsMessage formats snake_case domains for UI display without internal keys", () => {
         expect(formatUpdatedDomainsMessage(["books", "rss_articles", "reading_rhythm", "deletion_tombstones"])).toBe(
             "Updated: Books, Articles, Reading rhythm",

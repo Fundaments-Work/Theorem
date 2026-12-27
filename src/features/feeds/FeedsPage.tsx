@@ -42,6 +42,12 @@ export function deduplicateFeedTitle(title: string): string {
 const FEEDS_SELECTED_FEED_STORAGE_KEY = "theorem-feeds:selected-feed-id";
 const FEEDS_MOBILE_LIST_STORAGE_KEY = "theorem-feeds:show-mobile-list";
 
+/** Started but not completed (completed at 95% or marked read). */
+export function isArticleInProgress(article: RssArticle): boolean {
+    const progress = article.progress ?? 0;
+    return !article.isRead && progress > 0 && progress < 0.95;
+}
+
 function formatArticleDate(date: Date | string | undefined): string {
     if (!date) return "";
     const d = date instanceof Date ? date : new Date(date);
@@ -516,17 +522,29 @@ function EmptyFeeds({ onAddFeed }: { onAddFeed: () => void }) {
     );
 }
 
-function EmptyArticles({ feedTitle }: { feedTitle?: string }) {
+const EMPTY_VIEW_COPY: Record<string, { title: string; description: string }> = {
+    __unread__: { title: "All Caught Up", description: "No unread articles." },
+    __reading__: { title: "Nothing in Progress", description: "Articles you open and have not finished appear here." },
+    __read__: { title: "No Read Articles Yet", description: "Articles you finish or mark read appear here." },
+    __favorites__: { title: "No Favorites Yet", description: "Star an article to keep it here." },
+    __saved__: { title: "Nothing Saved Offline", description: "Save an article to keep its text on this device." },
+};
+
+function EmptyArticles({ feedTitle, view }: { feedTitle?: string; view?: string }) {
+    const viewCopy = view ? EMPTY_VIEW_COPY[view] : undefined;
+    const title = viewCopy?.title ?? "No Articles Yet";
+    const description = viewCopy?.description
+        ?? (feedTitle ? `We couldn't find any new articles for "${feedTitle}".` : "Select a feed from the sidebar to start reading.");
     return (
         <div className="mx-auto w-full max-w-[26rem] min-w-0 px-4 sm:px-6 flex flex-col items-center justify-center py-24 text-center animate-fade-in">
             <div className="mb-5 inline-flex h-16 w-16 items-center justify-center border border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] text-[color:var(--color-text-secondary)]">
                 <LayoutTemplate className="w-6 h-6" />
             </div>
             <h3 className="w-full break-words text-balance text-lg text-[color:var(--color-text-primary)] mb-2">
-                No Articles Yet
+                {title}
             </h3>
             <p className="mx-auto w-full max-w-[24rem] break-words text-[color:var(--color-text-muted)] text-sm leading-relaxed">
-                {feedTitle ? `We couldn't find any new articles for "${feedTitle}".` : "Select a feed from the sidebar to start reading."}
+                {description}
             </p>
         </div>
     );
@@ -574,6 +592,7 @@ export function FeedsPage() {
     const articleListScrollRef = useRef<HTMLDivElement | null>(null);
 
     const [sortMode, setSortMode] = useState<"recent" | "signal">("recent");
+    const [readViewMode, setReadViewMode] = useState<"unread" | "read">("unread");
     const [signalMap, setSignalMap] = useState<Map<string, RssArticleSignalInfo>>(() => new Map());
     const [duplicatesByPrimary, setDuplicatesByPrimary] = useState<Map<string, RssArticle[]>>(() => new Map());
     const [hiddenDuplicateIds, setHiddenDuplicateIds] = useState<Set<string>>(() => new Set());
@@ -634,6 +653,8 @@ export function FeedsPage() {
     const savedCount = useMemo(() => articles.filter(a => a.isSaved).length, [articles]);
     const favoriteCount = useMemo(() => articles.filter(a => a.isFavorite).length, [articles]);
     const unreadCount = useMemo(() => articles.filter(a => !a.isRead).length, [articles]);
+    const readingCount = useMemo(() => articles.filter(isArticleInProgress).length, [articles]);
+    const readCount = useMemo(() => articles.filter(a => a.isRead).length, [articles]);
 
     const baseArticles = useMemo(() => {
         if (!selectedFeedId) {
@@ -646,10 +667,13 @@ export function FeedsPage() {
             return getAllArticles().filter(a => a.isFavorite);
         }
         if (selectedFeedId === "__unread__") {
-            return getAllArticles().filter(a => !a.isRead);
+            return getAllArticles().filter(a => (readViewMode === "read" ? a.isRead : !a.isRead));
+        }
+        if (selectedFeedId === "__reading__") {
+            return getAllArticles().filter(isArticleInProgress);
         }
         return getArticlesForFeed(selectedFeedId);
-    }, [selectedFeedId, articles, getArticlesForFeed, getAllArticles]);
+    }, [selectedFeedId, readViewMode, articles, getArticlesForFeed, getAllArticles]);
 
     const isMultiFeedView = !selectedFeedId || selectedFeedId.startsWith("__");
 
@@ -707,21 +731,23 @@ export function FeedsPage() {
         if (!selectedFeedId) return "All Articles";
         if (selectedFeedId === "__saved__") return "Saved Offline";
         if (selectedFeedId === "__favorites__") return "Favorites";
-        if (selectedFeedId === "__unread__") return "Unread Articles";
+        if (selectedFeedId === "__unread__") return readViewMode === "read" ? "Read Articles" : "Unread Articles";
+        if (selectedFeedId === "__reading__") return "Currently Reading";
         return selectedFeed ? deduplicateFeedTitle(selectedFeed.title) : "All Articles";
-    }, [selectedFeedId, selectedFeed]);
+    }, [selectedFeedId, readViewMode, selectedFeed]);
 
     const feedListRows = useMemo(
         () => [
             { kind: "views-header" as const },
             { kind: "all" as const },
             { kind: "unread" as const, count: unreadCount },
+            { kind: "reading" as const, count: readingCount },
             { kind: "favorites" as const, count: favoriteCount },
             { kind: "saved" as const, count: savedCount },
             { kind: "subscriptions-header" as const },
             ...feeds.map((feed) => ({ kind: "feed" as const, feed })),
         ],
-        [feeds, savedCount, favoriteCount, unreadCount],
+        [feeds, savedCount, favoriteCount, unreadCount, readingCount],
     );
 
     const feedVirtualizer = useVirtualizer({
@@ -773,7 +799,7 @@ export function FeedsPage() {
     useEffect(() => {
         if (articleListScrollRef.current) articleListScrollRef.current.scrollTop = 0;
         articleVirtualizer.scrollToOffset(0);
-    }, [articleVirtualizer, selectedFeedId, sortMode]);
+    }, [articleVirtualizer, selectedFeedId, sortMode, readViewMode]);
 
     const feedTitleById = useMemo(() => {
         const map = new Map<string, string>();
@@ -798,6 +824,7 @@ export function FeedsPage() {
 
     const handleSelectFeed = useCallback((id: string | null) => {
         setSelectedFeedId(id);
+        if (id === "__unread__") setReadViewMode("unread");
         setShowMobileList(false);
         if (articleListScrollRef.current) articleListScrollRef.current.scrollTop = 0;
     }, []);
@@ -947,6 +974,27 @@ export function FeedsPage() {
                                                     </span>
                                                 )}
                                             </button>
+                                        ) : row.kind === "reading" ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => handleSelectFeed("__reading__")}
+                                                className={cn(
+                                                    "w-full flex items-center justify-between px-3 py-2 cursor-pointer transition-colors text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)] hover:bg-[var(--color-surface-muted)]",
+                                                    selectedFeedId === "__reading__" && "bg-[var(--color-accent)]/10 text-[color:var(--color-accent)]",
+                                                )}
+                                            >
+                                                <div className="flex items-center gap-3">
+                                                    <div className="w-5 h-5 flex items-center justify-center">
+                                                        <BookOpen className={cn("w-4 h-4 text-[color:var(--color-text-muted)]", selectedFeedId === "__reading__" && "text-[color:var(--color-accent)]")} />
+                                                    </div>
+                                                    <span className="text-sm">Currently Reading</span>
+                                                </div>
+                                                {row.count > 0 && (
+                                                    <span className="text-[10px] font-mono px-1.5 py-0.5 bg-[var(--color-accent)]/15 text-[color:var(--color-accent)]">
+                                                        {row.count}
+                                                    </span>
+                                                )}
+                                            </button>
                                         ) : row.kind === "favorites" ? (
                                             <button
                                                 type="button"
@@ -1055,6 +1103,29 @@ export function FeedsPage() {
                     </div>
 
                     <div className="flex items-center gap-1.5">
+                        {selectedFeedId === "__unread__" && (
+                            <div className="flex items-center border border-[var(--color-border)]" role="group" aria-label="Read status">
+                                {(["unread", "read"] as const).map((mode) => (
+                                    <button
+                                        key={mode}
+                                        type="button"
+                                        aria-pressed={readViewMode === mode}
+                                        onClick={() => setReadViewMode(mode)}
+                                        className={cn(
+                                            "h-8 px-2.5 text-xs cursor-pointer transition-colors",
+                                            readViewMode === mode
+                                                ? "bg-[var(--color-accent)]/10 text-[color:var(--color-accent)]"
+                                                : "text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-text-primary)]",
+                                        )}
+                                    >
+                                        {mode === "unread" ? "Unread" : "Read"}
+                                        <span className="ml-1.5 font-mono text-[10px] opacity-70">
+                                            {mode === "unread" ? unreadCount : readCount}
+                                        </span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                         <Button
                             variant="ghost"
                             onClick={() => setSortMode((m) => (m === "recent" ? "signal" : "recent"))}
@@ -1124,7 +1195,12 @@ export function FeedsPage() {
                             <Loader2 className="w-6 h-6 motion-safe:animate-spin text-[color:var(--color-text-muted)]" />
                         </div>
                     ) : displayedArticles.length === 0 ? (
-                        <EmptyArticles feedTitle={selectedFeed?.title} />
+                        <EmptyArticles
+                            feedTitle={selectedFeed?.title}
+                            view={selectedFeedId === "__unread__"
+                                ? (readViewMode === "read" ? "__read__" : "__unread__")
+                                : (selectedFeedId?.startsWith("__") ? selectedFeedId : undefined)}
+                        />
                     ) : (
                         <div className="p-4 sm:p-6">
                             <div className="mx-auto max-w-[var(--container-width-xl)]">

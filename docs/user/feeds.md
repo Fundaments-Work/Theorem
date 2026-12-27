@@ -21,9 +21,10 @@ Theorem accepts RSS, Atom and JSON Feed addresses. If you enter the address of a
 The list on the left has four views:
 
 - **All Articles** shows everything.
-- **Saved Offline** shows articles you saved.
+- **Unread** shows articles you have not read; use the **Unread / Read** toggle in the header to switch the same list to articles you finished or marked as read.
+- **Currently Reading** shows articles you opened and have not finished yet (started but below the 95% completed mark).
 - **Favorites** shows articles you starred.
-- **Unread** shows articles you have not read.
+- **Saved Offline** shows articles you saved.
 
 Below them is each feed, with a count of its unread articles. Click a feed to show only its articles; switching to a feed or changing the sort order starts its article list at the top. The search box at the top searches your articles.
 
