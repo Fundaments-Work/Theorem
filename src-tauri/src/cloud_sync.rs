@@ -544,9 +544,19 @@ async fn poll_device_login_with_client(
         return Ok(None);
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        let _ = DEVICE_POLL_EXTRA_SECS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| {
-            Some((s + 5).min(MAX_DEVICE_POLL_EXTRA_SECS))
-        });
+        let mut current = DEVICE_POLL_EXTRA_SECS.load(Ordering::Relaxed);
+        loop {
+            let next = (current + 5).min(MAX_DEVICE_POLL_EXTRA_SECS);
+            match DEVICE_POLL_EXTRA_SECS.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
+        }
         return Ok(None);
     }
     if !status.is_success() {
