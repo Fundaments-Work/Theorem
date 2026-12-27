@@ -335,6 +335,37 @@ describe("Shell, theme tokens, feeds, and selection regressions", () => {
         expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     });
 
+    it("FeedsPage starts a selected feed at the top instead of keeping the previous scroll offset", () => {
+        const alpha = { ...makeFeed("feed-a"), title: "Alpha Feed" };
+        const beta = { ...makeFeed("feed-b"), title: "Beta Feed" };
+        const alphaArticle = makeArticle("art-a", alpha.id);
+        const betaArticle = makeArticle("art-b", beta.id);
+        useRssStore.setState({
+            feeds: [alpha, beta],
+            articles: [alphaArticle, betaArticle],
+            isLoading: false,
+        });
+        mount(<FeedsPage />);
+
+        const feedButton = (title: string) =>
+            Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
+                .find((b) => b.textContent?.includes(title))!;
+        act(() => { feedButton("Alpha Feed").click(); });
+        const articleList = Array.from(host.querySelectorAll<HTMLElement>(".overflow-y-auto"))
+            .find((el) => el.textContent?.includes("Article art-a"))!;
+        expect(articleList).toBeDefined();
+        articleList.scrollTop = 640;
+
+        act(() => { feedButton("Beta Feed").click(); });
+        expect(articleList.scrollTop).toBe(0);
+        expect(articleList.textContent).toContain("Article art-b");
+
+        // Selecting the same feed again also returns to its beginning.
+        articleList.scrollTop = 320;
+        act(() => { feedButton("Beta Feed").click(); });
+        expect(articleList.scrollTop).toBe(0);
+    });
+
     it("formatUpdatedDomainsMessage formats snake_case domains for UI display without internal keys", () => {
         expect(formatUpdatedDomainsMessage(["books", "rss_articles", "reading_rhythm", "deletion_tombstones"])).toBe(
             "Updated: Books, Articles, Reading rhythm",

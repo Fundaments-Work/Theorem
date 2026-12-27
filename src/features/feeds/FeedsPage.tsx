@@ -768,6 +768,13 @@ export function FeedsPage() {
         articleVirtualizer.measure();
     }, [articleVirtualizer, displayedArticles.length, selectedFeedId, showMobileList]);
 
+    // A different feed (or ordering) starts at its beginning, not where the
+    // previous feed happened to be scrolled to.
+    useEffect(() => {
+        if (articleListScrollRef.current) articleListScrollRef.current.scrollTop = 0;
+        articleVirtualizer.scrollToOffset(0);
+    }, [articleVirtualizer, selectedFeedId, sortMode]);
+
     const feedTitleById = useMemo(() => {
         const map = new Map<string, string>();
         for (const feed of feeds) {
@@ -791,7 +798,8 @@ export function FeedsPage() {
 
     const handleSelectFeed = useCallback((id: string | null) => {
         setSelectedFeedId(id);
-        setShowMobileList(false); 
+        setShowMobileList(false);
+        if (articleListScrollRef.current) articleListScrollRef.current.scrollTop = 0;
     }, []);
 
     const handleRefreshFeed = useCallback(async (feedId: string) => {
