@@ -517,8 +517,6 @@ pub fn run() {
             rss_parser::fetch_and_parse_rss_feed,
             rss_parser::render_markdown_to_html,
             rss_parser::render_markdown_batch,
-            offload_commands::evaluate_rss_feed_intelligence,
-            offload_commands::record_rss_signal_feedback,
             image_ops::downsample_cover,
             image_ops::extract_cover_palette,
             stemmer::lemmatize_word,

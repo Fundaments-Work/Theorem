@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Feeds views for in-progress and read articles** — The Feeds sidebar now has **Currently Reading** (articles started but not completed) and **Unread / Read** (unread and finished/marked-read articles with an **Unread / Read** header toggle, combined `unread/read` badge, and matching header control sizes), with live counts.
 
+### Removed
+
+- **On-device RSS signal ranking and story deduplication** — Removed the **High Signal** card badge, the **Recent / Signal** sort control, local signal feedback recording, the Rust/JS ranking model and duplicates grouping (`rss-intelligence.ts`, `rss_signal.rs`, native commands, and tests). Feeds now always list articles in feed order without duplicate collapsing.
+
 ### Fixed
 
 - **Feeds list scroll position** — Selecting a feed, selecting the same feed again, or changing the sort order now opens its article list at the top instead of keeping the previous feed's scroll offset.
