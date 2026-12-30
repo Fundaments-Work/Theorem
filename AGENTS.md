@@ -113,7 +113,7 @@ The standard every change is held to, whether a person or an agent writes it.
 
 **Branches**
 - `main` is the release/integration branch and must stay releasable. Dependabot targets `main`; remove bot branches once their updates are resolved.
-- All feature, fix and issue work goes on the active release branch `feature/<version>` (currently `feature/1.6.6`), branched from `main` and pushed to `origin`. Do not commit or push feature/fix work directly to `main`, even with merge approval — push it to the active `feature/<version>` branch and open PRs against that branch. Merge `feature/<version>` into `main` only when the maintainer approves the release/integration; if a PR (e.g. Dependabot or maintainer-approved) lands on `main`, bring it into the feature branch before continuing.
+- All feature, fix and issue work goes on the active release branch `feature/<version>` (currently `feature/1.6.7`), branched from `main` and pushed to `origin`. Do not commit or push feature/fix work directly to `main`, even with merge approval — push it to the active `feature/<version>` branch and open PRs against that branch. Merge `feature/<version>` into `main` only when the maintainer approves the release/integration; if a PR (e.g. Dependabot or maintainer-approved) lands on `main`, bring it into the feature branch before continuing.
 - The `1.6.1` branch was retired after the maintainer-approved rebuild; retain its release tag. Do not create an issue-specific branch unless requested.
 
 **Commits**
