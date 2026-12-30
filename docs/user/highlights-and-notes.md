@@ -81,4 +81,4 @@ EPUB and other reflowable books support highlights and notes but not drawing.
 1. Open the menu of a highlight in the Annotations panel or in the Workbench and choose **Share**.
 2. In **Share Highlight**, choose **Portrait (4:5)** or **Story (9:16)**.
 3. Optionally click words in the quote (or type under **Underline phrase**) to accent-underline a key phrase, set your **Footer label** and **Handle** (saved automatically for future highlights), and toggle **Include my note** if the highlight has an attached note.
-4. Click **Download** to save a PNG. On Android the image is saved to your gallery. Where it is offered, click **Share...** to use your device's share sheet.
+4. Click **Download** to save a PNG to Downloads/Theorem on a computer. On Android the image is saved to your gallery. Where it is offered, click **Share...** to use your device's share sheet.

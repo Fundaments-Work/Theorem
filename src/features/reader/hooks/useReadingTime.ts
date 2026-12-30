@@ -266,9 +266,13 @@ export function useReadingTime({
         let idlePaused = false;
         const markActivity = () => {
             lastActivityMonotonicRef.current = performance.now();
-            if (idlePaused) {
+            if (document.hidden) return;
+            // Any real input reaching us (including inside the reader iframe)
+            // means the reader is active again, even after a blur pause.
+            if (idlePaused || startedAtRef.current === null) {
                 idlePaused = false;
-                if (!document.hidden && focused) resumeReadingTime();
+                focused = true;
+                resumeReadingTime();
             }
         };
         markActivityRef.current = markActivity;
@@ -300,8 +304,13 @@ export function useReadingTime({
         };
 
         document.addEventListener('visibilitychange', handleVisibilityChange);
-        window.addEventListener('blur', handleBlur);
-        window.addEventListener('focus', handleFocus);
+        // In Tauri, OS window focus is tracked below: DOM blur also fires
+        // when focus moves into the reader's own iframe, which must not pause
+        // reading time. The browser reader keeps the DOM events.
+        if (!isTauri()) {
+            window.addEventListener('blur', handleBlur);
+            window.addEventListener('focus', handleFocus);
+        }
         const unregisterPreFlush = registerPrePersistFlush(() => flushReadingTime(true));
 
         let cancelled = false;
@@ -309,6 +318,7 @@ export function useReadingTime({
         if (isTauri()) {
             (async () => {
                 const { listen } = await import('@tauri-apps/api/event');
+                const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
                 const unlistenPause = await listen('tauri://on-pause', () => {
                     if (!cancelled) pauseReadingTime(true);
                 });
@@ -318,12 +328,25 @@ export function useReadingTime({
                         resumeReadingTime();
                     }
                 });
+                // OS window focus, not DOM focus: moving focus into the reader
+                // iframe must keep counting reading time.
+                const unlistenFocus = await getCurrentWebviewWindow().onFocusChanged(({ payload: nowFocused }) => {
+                    if (cancelled) return;
+                    focused = nowFocused;
+                    if (!nowFocused) {
+                        pauseReadingTime(true);
+                    } else if (!document.hidden) {
+                        idlePaused = false;
+                        resumeReadingTime();
+                    }
+                });
                 if (cancelled) {
                     unlistenPause();
                     unlistenResume();
+                    unlistenFocus();
                     return;
                 }
-                tauriUnlisten = [unlistenPause, unlistenResume];
+                tauriUnlisten = [unlistenPause, unlistenResume, unlistenFocus];
             })();
         }
 

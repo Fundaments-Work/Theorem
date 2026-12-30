@@ -18,11 +18,11 @@ Reading statistics are stored in `settingsStore.stats` (persisted alongside sett
 
 The reader tracks active reading time (not wall-clock time). The timer runs while the document is visible and the window is focused; it pauses when:
 - The document becomes hidden (backgrounded)
-- The window loses focus (`blur`)
+- The OS window loses focus (Tauri window focus events; the browser reader uses DOM `blur`)
 - The OS pauses the app (Tauri `tauri://on-pause`)
 - There has been no pointer, key, wheel, touch or scroll activity for 3 minutes
 
-It resumes on `visibilitychange` / `focus` / `tauri://on-resume`, or on the next input event after an idle pause. Time stops accumulating at the 3-minute idle cutoff, so a reader left open overnight does not receive the overnight minutes. A day counts toward streak only once it reaches `MIN_STREAK_MINUTES` (1 minute); shorter accidental opens still record reading time but do not extend the streak.
+DOM blur caused by focusing the reader's own iframe does not pause the timer. It resumes on `visibilitychange` / OS window focus / `tauri://on-resume`, or on the next input event after an idle or focus pause. Time stops accumulating at the 3-minute idle cutoff, so a reader left open overnight does not receive the overnight minutes. A day counts toward streak only once it reaches `MIN_STREAK_MINUTES` (1 minute); shorter accidental opens still record reading time but do not extend the streak.
 
 Time is reported as `readingTime: number` (minutes) on the `Book` object for library books and aggregated into `stats.totalReadingTime`, `dailyActivity`, streaks, goals, and SQLite `reading_sessions` (including RSS article reading under `rss:<articleId>`). Page turns inside foliate iframes also refresh idle-activity timers, and pointer, wheel, touch, key and scroll events inside those iframes are forwarded to the same timer so continuous scrolling keeps counting past the three-minute idle cutoff.
 

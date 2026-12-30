@@ -335,6 +335,84 @@ describe("Shell, theme tokens, feeds, and selection regressions", () => {
         expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     });
 
+    it("FeedsPage starts a selected feed at the top instead of keeping the previous scroll offset", () => {
+        const alpha = { ...makeFeed("feed-a"), title: "Alpha Feed" };
+        const beta = { ...makeFeed("feed-b"), title: "Beta Feed" };
+        const alphaArticle = makeArticle("art-a", alpha.id);
+        const betaArticle = makeArticle("art-b", beta.id);
+        useRssStore.setState({
+            feeds: [alpha, beta],
+            articles: [alphaArticle, betaArticle],
+            isLoading: false,
+        });
+        mount(<FeedsPage />);
+
+        const feedButton = (title: string) =>
+            Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
+                .find((b) => b.textContent?.includes(title))!;
+        act(() => { feedButton("Alpha Feed").click(); });
+        const articleList = Array.from(host.querySelectorAll<HTMLElement>(".overflow-y-auto"))
+            .find((el) => el.textContent?.includes("Article art-a"))!;
+        expect(articleList).toBeDefined();
+        articleList.scrollTop = 640;
+
+        act(() => { feedButton("Beta Feed").click(); });
+        expect(articleList.scrollTop).toBe(0);
+        expect(articleList.textContent).toContain("Article art-b");
+
+        // Selecting the same feed again also returns to its beginning.
+        articleList.scrollTop = 320;
+        act(() => { feedButton("Beta Feed").click(); });
+        expect(articleList.scrollTop).toBe(0);
+    });
+
+    it("FeedsPage has Currently Reading and a shared Unread/Read view with a header toggle", () => {
+        const feed = makeFeed("feed-v");
+        const fresh = { ...makeArticle("fresh", feed.id), title: "Fresh Article" };
+        const reading = { ...makeArticle("reading", feed.id), title: "Reading Article", progress: 0.4 };
+        const finished = { ...makeArticle("finished", feed.id), title: "Finished Article", isRead: true, progress: 1 };
+        useRssStore.setState({
+            feeds: [feed],
+            articles: [fresh, reading, finished],
+            isLoading: false,
+        });
+        mount(<FeedsPage />);
+
+        const buttons = () => Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
+        // One sidebar entry for both statuses; no separate Read sidebar row.
+        expect(buttons().some((b) => b.textContent?.replace(/\s/g, "") === "Read1")).toBe(false);
+        const readingButton = buttons().find((b) => b.textContent?.includes("Currently Reading"));
+        expect(readingButton?.textContent?.replace(/\s/g, "")).toBe("CurrentlyReading1");
+        const unreadButton = buttons().find((b) => b.textContent?.replace(/\s/g, "") === "Unread/Read2/1");
+        expect(unreadButton).toBeDefined();
+
+        act(() => { readingButton!.click(); });
+        expect(host.querySelector("h1")?.textContent).toBe("Currently Reading");
+        expect(host.textContent).toContain("Reading Article");
+        expect(host.textContent).not.toContain("Finished Article");
+        expect(host.textContent).not.toContain("Fresh Article");
+
+        act(() => { unreadButton!.click(); });
+        expect(host.querySelector("h1")?.textContent).toBe("Unread Articles");
+        expect(host.textContent).toContain("Fresh Article");
+        expect(host.textContent).toContain("Reading Article");
+        expect(host.textContent).not.toContain("Finished Article");
+
+        const toggle = (name: "Unread" | "Read") =>
+            buttons().find((b) => b.getAttribute("aria-pressed") !== null && b.textContent?.startsWith(name))!;
+        expect(toggle("Unread").getAttribute("aria-pressed")).toBe("true");
+        act(() => { toggle("Read").click(); });
+        expect(toggle("Read").getAttribute("aria-pressed")).toBe("true");
+        expect(host.querySelector("h1")?.textContent).toBe("Read Articles");
+        expect(host.textContent).toContain("Finished Article");
+        expect(host.textContent).not.toContain("Reading Article");
+        expect(host.textContent).not.toContain("Fresh Article");
+
+        act(() => { toggle("Unread").click(); });
+        expect(host.querySelector("h1")?.textContent).toBe("Unread Articles");
+        expect(host.textContent).toContain("Fresh Article");
+    });
+
     it("formatUpdatedDomainsMessage formats snake_case domains for UI display without internal keys", () => {
         expect(formatUpdatedDomainsMessage(["books", "rss_articles", "reading_rhythm", "deletion_tombstones"])).toBe(
             "Updated: Books, Articles, Reading rhythm",

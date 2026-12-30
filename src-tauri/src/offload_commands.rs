@@ -774,50 +774,6 @@ pub async fn prepare_audiobook_source(app: AppHandle, path: String) -> Result<St
     .await
 }
 
-const RSS_SIGNAL_MODEL_KV_KEY: &str = "rss-signal-model:v1";
-
-#[tauri::command]
-pub async fn evaluate_rss_feed_intelligence(
-    app: AppHandle,
-    articles: Vec<theorem_core::rss_signal::RssSignalInput>,
-) -> Result<theorem_core::rss_signal::RssSignalEvaluation, AppError> {
-    offload(move || {
-        let model = crate::database::with_connection(&app, |conn| {
-            crate::database::sqlite_get_kv_inner(conn, RSS_SIGNAL_MODEL_KV_KEY)
-        })
-        .ok()
-        .flatten();
-        let state =
-            theorem_core::rss_signal::SignalModelState::from_json_or_default(model.as_deref());
-        Ok::<_, AppError>(theorem_core::rss_signal::evaluate_articles(
-            &state, &articles,
-        ))
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn record_rss_signal_feedback(
-    app: AppHandle,
-    article: theorem_core::rss_signal::RssSignalInput,
-    positive: bool,
-) -> Result<u32, AppError> {
-    offload_kv(move || {
-        crate::database::with_connection(&app, |conn| {
-            let existing = crate::database::sqlite_get_kv_inner(conn, RSS_SIGNAL_MODEL_KV_KEY)?;
-            let mut state = theorem_core::rss_signal::SignalModelState::from_json_or_default(
-                existing.as_deref(),
-            );
-            state.update_feedback(&article, positive);
-            if let Ok(serialized) = serde_json::to_string(&state) {
-                crate::database::sqlite_set_kv_inner(conn, RSS_SIGNAL_MODEL_KV_KEY, &serialized)?;
-            }
-            Ok(state.trained_updates)
-        })
-    })
-    .await
-}
-
 #[tauri::command]
 pub async fn rewrite_epub_metadata(
     app: AppHandle,

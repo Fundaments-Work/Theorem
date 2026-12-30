@@ -72,24 +72,6 @@ Theorem currently calculates "minutes left in chapter" and "total book reading t
 
 ---
 
-### 2.3 On-Device RSS Signal Scorer & Cross-Feed Story Deduplication
-* **Target Size:** ~40 KB – 80 KB
-* **Inference Latency:** < 0.1 ms per article
-* **Target Area:** `src-tauri/src/rss/` and `src/features/feeds/Feeds.tsx`
-
-#### The Problem
-Subscribers to multiple RSS feeds (e.g. Hacker News, Ars Technica, tech blogs) experience feed fatigue from duplicated news stories and variable article signal-to-noise ratios. Cloud-based ranking algorithms compromise reading privacy.
-
-#### Model Architecture
-* **Part A: Near-Duplicate Detection (MinHash LSH / SimHash)**
-  - 64-bit SimHash of article title + lead paragraph computed on feed fetch.
-  - Hamming distance $\le 3$ flags duplicates/syndicated crossposts across different feeds.
-  - Groups duplicates into a single expandable headline card.
-* **Part B: On-Device Signal Scoring (Online Passive-Aggressive / Perceptron)**
-  - Fully local weights updated whenever the user reads, stars, or swipes away an article without reading.
-  - Features: Bag of title bigrams, feed source, author, time since publication.
-  - Highlights high-probability interest items with a subtle "High Signal" badge.
-
 ---
 
 ## 3. Technology Stack & Inference Runtimes
@@ -98,7 +80,6 @@ Subscribers to multiple RSS feeds (e.g. Hacker News, Ars Technica, tech blogs) e
 |---------------------|-----------------|---------------|-----------|---------------------|
 | **Pure Safe Rust (Hand-rolled SIMD / Matrix math)** | ~0 KB extra | +15 KB | None | Genre Classifier, Reading Pace Regression |
 | **`smartcore` / `treelite`** | < 100 KB heap | ~80 KB | None | Decision Trees & Ensembles |
-| **MinHash / SimHash bitwise** | Zero allocation | +5 KB | None | RSS Deduplication |
 
 ---
 
@@ -106,4 +87,3 @@ Subscribers to multiple RSS feeds (e.g. Hacker News, Ars Technica, tech blogs) e
 
 1. **[Issue #201](https://github.com/Fundaments-Work/Theorem/issues/201)**: Zero-Cloud Genre Classification (`library`, `enhancement`, `help wanted`).
 2. **[Issue #202](https://github.com/Fundaments-Work/Theorem/issues/202)**: Adaptive Complexity-Aware Reading Pace Predictor (`reader`, `performance`, `enhancement`, `help wanted`).
-3. **[Issue #204](https://github.com/Fundaments-Work/Theorem/issues/204)**: RSS MinHash Deduplication & Local Signal Ranking (`rss`, `enhancement`, `help wanted`).
