@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-30 (Pre-release)
+
 ### Added
 
 - **Feeds views for in-progress and read articles** — The Feeds sidebar now has **Currently Reading** (articles started but not completed) and **Unread / Read** (unread and finished/marked-read articles with an **Unread / Read** header toggle, combined `unread/read` badge, and matching header control sizes), with live counts.
