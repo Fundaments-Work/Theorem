@@ -90,7 +90,7 @@ rand = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-walkdir = "2"
+walkdir = "3"
 tempfile = "3"
 
 # Crypto provider for rustls (reqwest 0.13 is built with rustls-no-provider
