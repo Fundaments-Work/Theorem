@@ -578,7 +578,7 @@ export async function createBookEntryFromFile(file: File): Promise<Book | null> 
         nativeResult = result;
         storagePath = result.storagePath;
         contentHash = result.contentHash;
-        blobHash = result.blobHash ?? result.contentHash;
+        blobHash = result.blobHash ?? undefined;
         finalFormat = result.format;
     } else {
         const buffer = await file.arrayBuffer();
@@ -738,7 +738,7 @@ async function createBookEntryAt(
             id, title: metadata.title, author: metadata.author || '',
             filePath: normalizedFilePath, storagePath: result.storagePath,
             format: result.format, contentHash: result.contentHash,
-            blobHash: result.blobHash ?? result.contentHash, fileSize,
+            ...(result.blobHash ? { blobHash: result.blobHash } : {}), fileSize,
             addedAt: new Date(), progress: 0, isFavorite: false, tags: [],
             readingTime: 0, coverExtractionDone: !INSTANT_IMPORT_MODE,
             ...(await nativeComicMetadata(result, metadata.title, metadata.author || "", id)),

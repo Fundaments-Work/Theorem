@@ -102,6 +102,9 @@ fn apply_startup_migrations(conn: &Connection) -> Result<(), String> {
     add_rss_article_guid_column(conn)
         .map_err(|e| format!("Failed to add rss_articles.guid column: {e}"))?;
 
+    ensure_cloud_blob_state_columns(conn)
+        .map_err(|e| format!("Failed to add cloud_blob_state columns: {e}"))?;
+
     add_vocabulary_columns(conn).map_err(|e| format!("Failed to add vocabulary columns: {e}"))?;
 
     match normalize_rss_timestamp_units(conn) {
@@ -320,7 +323,9 @@ pub(super) const CLOUD_SYNC_SCHEMA: &str = r#"
         blob_hmac TEXT NOT NULL,
         remote_status TEXT NOT NULL,
         size_bytes INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        metadata_committed_seq INTEGER NOT NULL DEFAULT 0,
+        key_epoch INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS cloud_provision_state (
@@ -716,6 +721,31 @@ fn add_rss_article_guid_column(connection: &Connection) -> rusqlite::Result<()> 
     Ok(())
 }
 
+fn ensure_cloud_blob_state_columns(connection: &Connection) -> rusqlite::Result<()> {
+    for (column, ddl) in [
+        (
+            "metadata_committed_seq",
+            "ALTER TABLE cloud_blob_state ADD COLUMN metadata_committed_seq INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            "key_epoch",
+            "ALTER TABLE cloud_blob_state ADD COLUMN key_epoch INTEGER NOT NULL DEFAULT 0;",
+        ),
+    ] {
+        let exists: bool = connection
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('cloud_blob_state') WHERE name = ?1",
+                params![column],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if !exists {
+            connection.execute_batch(ddl)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -830,5 +860,36 @@ mod tests {
 
         // Verify idempotency: running a 2nd time does nothing and does not fail
         run_v153_database_migrations(&conn).unwrap();
+    }
+
+    #[test]
+    fn ensure_cloud_blob_state_columns_upgrades_legacy_table_idempotently() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cloud_blob_state (
+                book_id TEXT PRIMARY KEY,
+                blob_hash TEXT NOT NULL,
+                blob_hmac TEXT NOT NULL,
+                remote_status TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+            );
+            INSERT INTO cloud_blob_state (book_id, blob_hash, blob_hmac, remote_status, size_bytes)
+            VALUES ('b1', 'bh1', 'hm1', 'ready', 42);",
+        )
+        .unwrap();
+
+        ensure_cloud_blob_state_columns(&conn).unwrap();
+        ensure_cloud_blob_state_columns(&conn).unwrap();
+
+        let (seq, epoch): (i64, u32) = conn
+            .query_row(
+                "SELECT metadata_committed_seq, key_epoch FROM cloud_blob_state WHERE book_id = 'b1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(seq, 0);
+        assert_eq!(epoch, 0);
     }
 }

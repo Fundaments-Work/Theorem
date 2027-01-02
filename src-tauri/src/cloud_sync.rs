@@ -200,6 +200,8 @@ struct AccountProfile {
 #[serde(rename_all = "camelCase")]
 struct Entitlement {
     auto_sync: Option<bool>,
+    #[serde(default)]
+    blob_quota_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -764,11 +766,25 @@ async fn record_account(data_dir: &Path, profile: &AccountProfile) -> Result<(),
     }
     let account = CloudAccount {
         auto_sync: profile.entitlement.as_ref().and_then(|e| e.auto_sync),
+        blob_quota_bytes: profile
+            .entitlement
+            .as_ref()
+            .and_then(|e| e.blob_quota_bytes),
     };
     if cloud_keystore::load_account(data_dir) == account {
         return Ok(());
     }
     cloud_keystore::save_account(data_dir, &account)
+}
+
+fn emit_key_epoch_changed(app: Option<&tauri::AppHandle>, key_epoch: u32) {
+    if let Some(app) = app {
+        use tauri::Emitter;
+        let _ = app.emit(
+            "cloud-key-epoch-changed",
+            serde_json::json!({ "keyEpoch": key_epoch }),
+        );
+    }
 }
 
 /// Brings the recorded key epoch in line with the server's, so an account set
@@ -779,25 +795,26 @@ fn apply_server_key_epoch(
     api_origin: &str,
     uid: &str,
     server_epoch: u32,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let local_epoch = store.with_connection(load_cloud_state)?.map_or(0, |s| s.3);
     if server_epoch == local_epoch {
-        return Ok(());
+        return Ok(false);
     }
     // Never lower the recorded epoch: a lower server value is stale, whether
     // or not the local key is still present.
     if server_epoch < local_epoch {
-        return Ok(());
+        return Ok(false);
     }
     if cloud_keystore::load_dek(data_dir)?.is_some() {
         // Epoch 0 next to a key was left by sign-ins before 1.6.5; the next
         // round checks the key against the server's envelope and records it.
         if local_epoch == 0 {
-            return Ok(());
+            return Ok(false);
         }
         cloud_keystore::clear_dek(data_dir);
     }
-    store.with_connection(|conn| adopt_key_epoch(conn, uid, api_origin, server_epoch))
+    store.with_connection(|conn| adopt_key_epoch(conn, uid, api_origin, server_epoch))?;
+    Ok(true)
 }
 
 /// [`cloud_status_in`] after asking the server for the key epoch and
@@ -807,6 +824,15 @@ pub async fn refreshed_cloud_status_in(
     data_dir: &Path,
     store: &DataStore,
     api_origin: &str,
+) -> Result<CloudStatus, AppError> {
+    refreshed_cloud_status_in_with_app(data_dir, store, api_origin, None).await
+}
+
+async fn refreshed_cloud_status_in_with_app(
+    data_dir: &Path,
+    store: &DataStore,
+    api_origin: &str,
+    app: Option<&tauri::AppHandle>,
 ) -> Result<CloudStatus, AppError> {
     let local = cloud_status_in(data_dir, store)?;
     if !local.signed_in {
@@ -824,7 +850,9 @@ pub async fn refreshed_cloud_status_in(
             record_account(data_dir, &profile).await?;
             if let Ok(_guard) = CLOUD_SYNC_LOCK.try_lock() {
                 let server_epoch = profile.key_epoch.unwrap_or(0);
-                apply_server_key_epoch(data_dir, store, api_origin, &uid, server_epoch)?;
+                if apply_server_key_epoch(data_dir, store, api_origin, &uid, server_epoch)? {
+                    emit_key_epoch_changed(app, server_epoch);
+                }
             }
         }
         Err(e) => log::debug!("[cloud-sync] account status is local only: {e}"),
@@ -1016,7 +1044,9 @@ async fn setup_sync_key_with_client(
     if !reset_existing && status == reqwest::StatusCode::CONFLICT {
         // Set up on another device since this one last looked.
         match fetch_server_key_epoch(&session).await {
-            Ok(epoch) => apply_server_key_epoch(data_dir, store, api_origin, &session.uid, epoch)?,
+            Ok(epoch) => {
+                let _ = apply_server_key_epoch(data_dir, store, api_origin, &session.uid, epoch)?;
+            }
             Err(e) => log::warn!("[cloud-sync] could not read the existing key epoch: {e}"),
         }
         return Err(AppError::new(
@@ -1548,6 +1578,7 @@ async fn run_cloud_sync_round_with_clients(
         r2_client,
         &|_| {},
         &mut report,
+        None,
     )
     .await?;
     Ok(report)
@@ -1602,12 +1633,29 @@ async fn run_cancellable_round(
     progress: ProgressSink<'_>,
     cancel: RoundCancel<'_>,
 ) -> Result<CloudSyncOutcome, AppError> {
+    run_cancellable_round_with_app(
+        data_dir, store, api_origin, api_client, r2_client, progress, cancel, None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_cancellable_round_with_app(
+    data_dir: &Path,
+    store: &DataStore,
+    api_origin: &str,
+    api_client: &reqwest::Client,
+    r2_client: &reqwest::Client,
+    progress: ProgressSink<'_>,
+    cancel: RoundCancel<'_>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<CloudSyncOutcome, AppError> {
     let mut report = CloudSyncReport::default();
     let ended = tokio::select! {
         biased;
         () = wait_for_cancel(cancel.notify, cancel.round_id) => None,
         res = cloud_sync_round(
-            data_dir, store, api_origin, api_client, r2_client, progress, &mut report,
+            data_dir, store, api_origin, api_client, r2_client, progress, &mut report, app,
         ) => Some(res),
     };
     let cancelled = ended.is_none();
@@ -1625,6 +1673,7 @@ async fn run_cancellable_round(
 
 /// One round: pull and merge, upload missing book files, push local changes.
 /// `report` is filled in as it goes, so it is right wherever the round stops.
+#[allow(clippy::too_many_arguments)]
 async fn cloud_sync_round(
     data_dir: &Path,
     store: &DataStore,
@@ -1633,6 +1682,7 @@ async fn cloud_sync_round(
     r2_client: &reqwest::Client,
     progress: ProgressSink<'_>,
     report: &mut CloudSyncReport,
+    app: Option<&tauri::AppHandle>,
 ) -> Result<(), AppError> {
     report_phase(progress, CloudSyncPhase::Connecting);
     let _sync_guard = CLOUD_SYNC_LOCK.lock().await;
@@ -1701,6 +1751,7 @@ async fn cloud_sync_round(
                 let _ = store.with_connection(|conn| {
                     adopt_key_epoch(conn, &session.uid, api_origin, pull.key_epoch)
                 });
+                emit_key_epoch_changed(app, pull.key_epoch);
                 return Err(AppError::new(
                     ErrorKind::Conflict,
                     "Sync key was reset on another device; unlock with your new passphrase or backup words",
@@ -2423,21 +2474,36 @@ async fn upload_missing_book_blobs(
     report: &mut CloudSyncReport,
     progress: ProgressSink<'_>,
 ) {
-    let pending: Vec<(String, String)> = match store.with_connection(|conn| {
+    delete_pending_book_blobs(store, session).await;
+
+    let mut blob_quota = cloud_keystore::load_account(data_dir).blob_quota_bytes;
+    if blob_quota == Some(0) {
+        log::debug!("[cloud-sync] free tier (0 B blob quota): skipping book blob scan");
+        return;
+    }
+
+    type CandidateBlobRow = (String, String, Option<String>, Option<String>, i64, u32);
+    let pending: Vec<CandidateBlobRow> = match store.with_connection(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT bm.book_id, bm.metadata_json
+            "SELECT bm.book_id, bm.metadata_json, cbs.blob_hash, cbs.remote_status, COALESCE(cbs.metadata_committed_seq, 0), COALESCE(cbs.key_epoch, 0)
              FROM book_metadata bm
              LEFT JOIN cloud_blob_state cbs ON cbs.book_id = bm.book_id
-             WHERE cbs.book_id IS NULL OR cbs.remote_status != 'ready'",
+             WHERE cbs.book_id IS NULL
+                OR cbs.remote_status != 'ready'
+                OR (cbs.key_epoch != 0 AND cbs.key_epoch != ?1)
+                OR cbs.metadata_committed_seq = 0",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        let rows = stmt.query_map(params![key_epoch], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, u32>(5)?,
+            ))
         })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
     }) {
         Ok(v) => v,
         Err(e) => {
@@ -2446,12 +2512,25 @@ async fn upload_missing_book_blobs(
         }
     };
 
+    let mut unpromoted_ready: Vec<(String, Option<String>)> = Vec::new();
     let mut uploads = Vec::new();
-    for (book_id, meta_json) in pending {
+    for (book_id, meta_json, cbs_hash, cbs_status, cbs_committed_seq, cbs_epoch) in pending {
         let meta: serde_json::Value = match serde_json::from_str(&meta_json) {
             Ok(v) => v,
             Err(_) => continue,
         };
+        let meta_blob_hash = meta.get("blobHash").and_then(|v| v.as_str());
+        let is_ready_same_epoch = cbs_status.as_deref() == Some("ready")
+            && (cbs_epoch == 0 || cbs_epoch == key_epoch)
+            && match (meta_blob_hash, cbs_hash.as_deref()) {
+                (None, Some(_)) => true,
+                (Some(m), Some(c)) => m == c,
+                _ => false,
+            };
+        if is_ready_same_epoch && cbs_committed_seq == 0 {
+            unpromoted_ready.push((book_id, content_hash(&meta)));
+            continue;
+        }
         if meta.get("syncedWithoutFile").and_then(|v| v.as_bool()) == Some(true) {
             continue;
         }
@@ -2478,6 +2557,32 @@ async fn upload_missing_book_blobs(
             }
         }
         uploads.push((book_id, content_hash(&meta), file_path));
+    }
+
+    let mut pending_commit_ids: Vec<String> = Vec::new();
+    for (book_id, ch) in unpromoted_ready {
+        if let Ok(updated) = store.with_connection(|conn| {
+            record_uploaded_blob_hash(conn, &book_id, ch.as_deref())
+        }) {
+            if let Some(hash) = updated {
+                report.uploaded_blob_hashes.insert(book_id.clone(), hash);
+            }
+            pending_commit_ids.push(book_id);
+        }
+    }
+
+    if !uploads.is_empty() && blob_quota.is_none() {
+        if let Ok(profile) = fetch_account(session).await {
+            let _ = record_account(data_dir, &profile).await;
+            blob_quota = profile
+                .entitlement
+                .as_ref()
+                .and_then(|e| e.blob_quota_bytes);
+        }
+    }
+    if blob_quota == Some(0) {
+        log::debug!("[cloud-sync] free tier (0 B blob quota): skipping {} book blob uploads", uploads.len());
+        uploads.clear();
     }
 
     let total = uploads.len();
@@ -2508,16 +2613,17 @@ async fn upload_missing_book_blobs(
                     record_uploaded_blob_hash(conn, &book_id, content_hash.as_deref())
                 }) {
                     Ok(Some(hash)) => {
-                        report.uploaded_blob_hashes.insert(book_id, hash);
+                        report.uploaded_blob_hashes.insert(book_id.clone(), hash);
                     }
                     Ok(None) => {}
                     Err(e) => {
                         log::warn!("[cloud-sync] could not record the upload of {book_id}: {e}");
                     }
                 }
+                pending_commit_ids.push(book_id);
                 if uploaded_since_flush >= BLOB_METADATA_FLUSH_INTERVAL {
                     uploaded_since_flush = 0;
-                    let _ = push_local_delta(
+                    if let Ok(PushOutcome::Done) = push_local_delta(
                         store,
                         session,
                         r2_client,
@@ -2528,7 +2634,13 @@ async fn upload_missing_book_blobs(
                         progress,
                         false,
                     )
-                    .await;
+                    .await
+                    {
+                        let _ = store.with_connection(|conn| {
+                            promote_committed_blob_metadata(conn, &pending_commit_ids, *last_cloud_seq)
+                        });
+                        pending_commit_ids.clear();
+                    }
                 }
             }
             Err(e) if e.kind() == ErrorKind::QuotaExceeded => {
@@ -2553,8 +2665,8 @@ async fn upload_missing_book_blobs(
             }
         }
     }
-    if uploaded_since_flush > 0 {
-        let _ = push_local_delta(
+    if uploaded_since_flush > 0 || !pending_commit_ids.is_empty() {
+        if let Ok(PushOutcome::Done) = push_local_delta(
             store,
             session,
             r2_client,
@@ -2565,8 +2677,135 @@ async fn upload_missing_book_blobs(
             progress,
             false,
         )
-        .await;
+        .await
+        {
+            let _ = store.with_connection(|conn| {
+                promote_committed_blob_metadata(conn, &pending_commit_ids, *last_cloud_seq)
+            });
+        }
     }
+}
+
+async fn delete_pending_book_blobs(store: &DataStore, session: &Session<'_>) {
+    let pending: Vec<(String, String, String)> = match store.with_connection(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT book_id, blob_hash, blob_hmac
+             FROM cloud_blob_state
+             WHERE remote_status = 'delete_pending'",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    }) {
+        Ok(rows) => rows,
+        Err(e) => {
+            log::warn!("[cloud-sync] failed to scan deleted book blobs: {e}");
+            return;
+        }
+    };
+    for (book_id, blob_hash, blob_hmac) in pending {
+        let still_shared = store
+            .with_connection(|conn| {
+                let other_blob: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM cloud_blob_state
+                            WHERE book_id != ?1 AND remote_status != 'delete_pending' AND blob_hmac = ?2
+                        )",
+                        params![book_id, blob_hmac],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(false);
+                if other_blob {
+                    return Ok(true);
+                }
+                let other_meta: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM book_metadata
+                            WHERE book_id != ?1 AND json_extract(metadata_json, '$.blobHash') = ?2
+                        )",
+                        params![book_id, blob_hash],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(false);
+                Ok(other_meta)
+            })
+            .unwrap_or(true);
+        if still_shared {
+            let _ = store.with_connection(|conn| {
+                conn.execute(
+                    "DELETE FROM cloud_blob_state WHERE book_id = ?1 AND remote_status = 'delete_pending'",
+                    params![book_id],
+                )
+            });
+            continue;
+        }
+        let url = format!("{}/v1/sync/blobs/{blob_hmac}", session.api_origin);
+        match session
+            .send("blob delete", |c| {
+                c.delete(&url).timeout(CLOUD_REQUEST_TIMEOUT)
+            })
+            .await
+        {
+            Ok(resp)
+                if resp.status().is_success() || resp.status() == reqwest::StatusCode::NOT_FOUND =>
+            {
+                let _ = store.with_connection(|conn| {
+                    conn.execute(
+                        "DELETE FROM cloud_blob_state WHERE book_id = ?1 AND remote_status = 'delete_pending'",
+                        params![book_id],
+                    )
+                });
+            }
+            Ok(resp) => {
+                log::warn!(
+                    "[cloud-sync] failed to delete cloud blob {blob_hmac} (HTTP {})",
+                    resp.status().as_u16()
+                );
+            }
+            Err(e) => {
+                log::warn!("[cloud-sync] failed to delete cloud blob {blob_hmac}: {e}");
+            }
+        }
+    }
+}
+
+fn promote_committed_blob_metadata(
+    conn: &Connection,
+    book_ids: &[String],
+    committed_seq: u64,
+) -> rusqlite::Result<()> {
+    if book_ids.is_empty() {
+        return Ok(());
+    }
+    let seq = i64::try_from(committed_seq.max(1)).unwrap_or(i64::MAX);
+    let known = load_cloud_provision_hashes_inner(conn)?;
+    for book_id in book_ids {
+        let entry_key = format!("book:{book_id}");
+        if !known.contains_key(&entry_key) {
+            continue;
+        }
+        conn.execute(
+            "UPDATE cloud_blob_state
+             SET metadata_committed_seq = ?1, updated_at = unixepoch()
+             WHERE book_id = ?2
+               AND remote_status = 'ready'
+               AND metadata_committed_seq = 0
+               AND EXISTS (
+                   SELECT 1 FROM book_metadata bm
+                   WHERE bm.book_id = cloud_blob_state.book_id
+                     AND json_extract(bm.metadata_json, '$.blobHash') = cloud_blob_state.blob_hash
+               )",
+            params![seq, book_id],
+        )?;
+    }
+    Ok(())
 }
 
 fn content_hash(meta: &serde_json::Value) -> Option<String> {
@@ -2623,17 +2862,33 @@ fn mark_blob_ready(
     blob_hash: &str,
     blob_hmac: &str,
     size: u64,
+    key_epoch: u32,
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO cloud_blob_state (book_id, blob_hash, blob_hmac, remote_status, size_bytes, updated_at)
-         VALUES (?1, ?2, ?3, 'ready', ?4, unixepoch())
+        "INSERT INTO cloud_blob_state (
+             book_id, blob_hash, blob_hmac, remote_status, size_bytes, updated_at, metadata_committed_seq, key_epoch
+         )
+         VALUES (?1, ?2, ?3, 'ready', ?4, unixepoch(), 0, ?5)
          ON CONFLICT(book_id) DO UPDATE SET
              blob_hash = excluded.blob_hash,
              blob_hmac = excluded.blob_hmac,
              remote_status = 'ready',
              size_bytes = excluded.size_bytes,
-             updated_at = unixepoch()",
-        params![book_id, blob_hash, blob_hmac, i64::try_from(size).unwrap_or(0)],
+             updated_at = unixepoch(),
+             metadata_committed_seq = CASE
+                 WHEN cloud_blob_state.blob_hash = excluded.blob_hash
+                  AND cloud_blob_state.key_epoch = excluded.key_epoch
+                 THEN cloud_blob_state.metadata_committed_seq
+                 ELSE 0
+             END,
+             key_epoch = excluded.key_epoch",
+        params![
+            book_id,
+            blob_hash,
+            blob_hmac,
+            i64::try_from(size).unwrap_or(0),
+            key_epoch
+        ],
     )?;
     Ok(())
 }
@@ -2856,7 +3111,14 @@ async fn upload_book_blob_with_clients(
 
     let blob_hash_hex = hex::encode(sha);
     store.with_connection(|conn| {
-        mark_blob_ready(conn, book_id, &blob_hash_hex, &blob_hmac, file_len)
+        mark_blob_ready(
+            conn,
+            book_id,
+            &blob_hash_hex,
+            &blob_hmac,
+            file_len,
+            key_epoch,
+        )
     })
 }
 
@@ -3022,7 +3284,10 @@ pub async fn cloud_auth_status(
 ) -> Result<CloudStatus, StructuredAppError> {
     let (dir, store) = app_store(&app)?;
     if refresh.unwrap_or(false) {
-        return Ok(refreshed_cloud_status_in(&dir, &store, &resolve_api_origin()).await?);
+        return Ok(
+            refreshed_cloud_status_in_with_app(&dir, &store, &resolve_api_origin(), Some(&app))
+                .await?,
+        );
     }
     Ok(cloud_status_in(&dir, &store)?)
 }
@@ -3124,7 +3389,7 @@ pub async fn cloud_sync_now(
     let progress = |update: CloudSyncProgress| {
         let _ = app.emit("cloud-sync-progress", update);
     };
-    let outcome = run_cancellable_round(
+    let outcome = run_cancellable_round_with_app(
         &dir,
         &store,
         &resolve_api_origin(),
@@ -3135,6 +3400,7 @@ pub async fn cloud_sync_now(
             notify: &CLOUD_SYNC_CANCEL,
             round_id: round_id.as_deref(),
         },
+        Some(&app),
     )
     .await?;
     Ok(outcome)
@@ -3386,27 +3652,27 @@ async fn download_book_with_clients(
     let subkeys = cloud_crypto::derive_subkeys(&dek)
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
 
-    let blob = store.with_connection(|conn| {
+    let (blob, key_epoch): (Option<(String, String)>, u32) = store.with_connection(|conn| {
+        let epoch = load_cloud_state(conn)?.map(|s| s.3).unwrap_or(1).max(1);
         let from_metadata = sqlite_get_book_metadata_inner(conn, book_id)?
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
             .and_then(|meta| {
-                let hash = meta
-                    .get("blobHash")
-                    .or_else(|| meta.get("contentHash"))?
-                    .as_str()?;
+                let hash = meta.get("blobHash")?.as_str()?.trim();
                 let sha: [u8; 32] = hex::decode(hash).ok()?.try_into().ok()?;
                 let hmac = cloud_crypto::blinded_blob_hmac(&subkeys.index_key, &sha).ok()?;
                 Some((hex::encode(sha), hmac))
             });
         if from_metadata.is_some() {
-            return Ok(from_metadata);
+            return Ok((from_metadata, epoch));
         }
-        conn.query_row(
-            "SELECT blob_hash, blob_hmac FROM cloud_blob_state WHERE book_id = ?1",
-            params![book_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
+        let from_state = conn
+            .query_row(
+                "SELECT blob_hash, blob_hmac FROM cloud_blob_state WHERE book_id = ?1 AND remote_status = 'ready'",
+                params![book_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok((from_state, epoch))
     })?;
     let (blob_hash, blob_hmac): (String, String) = blob.ok_or_else(|| {
         AppError::new(
@@ -3423,7 +3689,7 @@ async fn download_book_with_clients(
     let size = std::fs::metadata(&dest).map_or(0, |m| m.len());
     store.with_connection(|conn| {
         sqlite_register_materialized_book_inner(conn, book_id)?;
-        mark_blob_ready(conn, book_id, &blob_hash, &blob_hmac, size)
+        mark_blob_ready(conn, book_id, &blob_hash, &blob_hmac, size, key_epoch)
     })?;
     Ok(dest)
 }
@@ -3919,6 +4185,19 @@ mod tests {
                                     "expiresAtMs": 9_999_999_999_999_i64,
                                 });
                                 (200, "application/json", serde_json::to_vec(&resp).unwrap())
+                            } else {
+                                (
+                                    404,
+                                    "application/problem+json",
+                                    br#"{"code":"not_found","title":"missing"}"#.to_vec(),
+                                )
+                            }
+                        }
+                        ("DELETE", p) if p.starts_with("/v1/sync/blobs/") => {
+                            let hmac = p.trim_start_matches("/v1/sync/blobs/");
+                            let mut guard = state.lock().unwrap();
+                            if guard.blobs.remove(hmac).is_some() {
+                                (204, "text/plain", Vec::new())
                             } else {
                                 (
                                     404,
@@ -5241,7 +5520,7 @@ mod tests {
             device
                 .store
                 .with_connection(|conn| {
-                    mark_blob_ready(conn, id, "f00d", "hmac", 1)?;
+                    mark_blob_ready(conn, id, "f00d", "hmac", 1, 1)?;
                     record_uploaded_blob_hash(conn, id, uploaded)
                 })
                 .unwrap()
@@ -5517,6 +5796,7 @@ mod tests {
             device.path(),
             &CloudAccount {
                 auto_sync: Some(true),
+                blob_quota_bytes: None,
             },
         )
         .unwrap();
@@ -5753,6 +6033,125 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::Crypto);
         assert_eq!(second.state(), (1, 0));
         assert!(!second.has_book("book-1"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn free_tier_preflight_skips_blob_prepare_and_download_requires_blob_hash() {
+        let (state, origin, server) = mock_server(MockServerState {
+            entitlement: Some(serde_json::json!({
+                "autoSync": false,
+                "blobQuotaBytes": 0
+            })),
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        device
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        let file = materialized_book_path_in_dir(device.path(), "book-free");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"book payload").unwrap();
+        save_book(
+            &device,
+            "book-free",
+            &serde_json::json!({
+                "id": "book-free",
+                "title": "Free Book",
+                "contentHash": "abababababababababababababababababababababababababababababababab",
+                "syncedWithoutFile": false
+            }),
+        );
+
+        let report = device.sync(&origin).await.unwrap();
+        assert!(report.uploaded_blob_hashes.is_empty());
+        assert!(
+            !state
+                .lock()
+                .unwrap()
+                .requests
+                .iter()
+                .any(|r| r.contains("/v1/sync/blobs/")),
+            "free account with 0 blobQuotaBytes must skip blob prepare calls"
+        );
+
+        // download_book_with_clients must never fall back to hashing contentHash as blobHash.
+        let client = test_client();
+        let err = download_book_with_clients(
+            device.path(),
+            &device.store,
+            &origin,
+            "book-free",
+            &client,
+            &client,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn blob_upload_tracks_committed_seq_and_deleting_book_deletes_unshared_blob() {
+        let (state, origin, server) = mock_server(MockServerState {
+            blob_quota_bytes: 16 * 1024 * 1024,
+            entitlement: Some(serde_json::json!({
+                "autoSync": true,
+                "blobQuotaBytes": 16 * 1024 * 1024
+            })),
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        device
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+        for id in ["b1", "b2"] {
+            let file = materialized_book_path_in_dir(device.path(), id);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("payload-{id}").as_bytes()).unwrap();
+            save_book(
+                &device,
+                id,
+                &serde_json::json!({
+                    "id": id,
+                    "title": id,
+                    "syncedWithoutFile": false
+                }),
+            );
+        }
+
+        device.sync(&origin).await.unwrap();
+        assert_eq!(state.lock().unwrap().blobs.len(), 2);
+        let committed_seq: i64 = device
+            .store
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT metadata_committed_seq FROM cloud_blob_state WHERE book_id = 'b1'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert!(committed_seq > 0);
+
+        // Deleting b1 removes its server blob once synced, while keeping b2's blob intact.
+        device
+            .store
+            .with_connection(|conn| crate::database::sqlite_delete_book_inner(conn, "b1"))
+            .unwrap();
+        device.sync(&origin).await.unwrap();
+        assert_eq!(state.lock().unwrap().blobs.len(), 1);
+        let remaining_cbs: i64 = device
+            .store
+            .with_connection(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM cloud_blob_state", [], |r| r.get(0))
+            })
+            .unwrap();
+        assert_eq!(remaining_cbs, 1);
         server.abort();
     }
 }

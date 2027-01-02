@@ -264,6 +264,21 @@ pub fn sqlite_delete_book_inner(connection: &Connection, id: &str) -> rusqlite::
 /// metadata and annotations satisfy the foreign keys. Any new table keyed by
 /// book id must be added here.
 pub(crate) fn delete_book_rows(connection: &Connection, id: &str) -> rusqlite::Result<()> {
+    let has_cbs: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_blob_state')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if has_cbs {
+        connection.execute(
+            "UPDATE cloud_blob_state
+             SET remote_status = 'delete_pending', updated_at = unixepoch()
+             WHERE book_id = ?1",
+            params![id],
+        )?;
+    }
     for sql in [
         "DELETE FROM covers WHERE book_id = ?1",
         "DELETE FROM materialized_books WHERE book_id = ?1",
@@ -447,11 +462,93 @@ pub fn sqlite_search_books(
     })
 }
 
+fn non_empty_str<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+}
+
+/// Preserve existing `blobHash` when an incoming save omits it for an unchanged file,
+/// and detect when a new `blobHash` or changed file invalidates `cloud_blob_state`.
+fn normalize_book_metadata_for_save(
+    connection: &Connection,
+    book_id: &str,
+    metadata_json: &str,
+) -> rusqlite::Result<(String, bool, Option<String>)> {
+    let Ok(mut incoming) = serde_json::from_str::<serde_json::Value>(metadata_json) else {
+        return Ok((metadata_json.to_string(), false, None));
+    };
+    let Some(incoming_obj) = incoming.as_object_mut() else {
+        return Ok((metadata_json.to_string(), false, None));
+    };
+
+    let existing_json: Option<String> = connection
+        .query_row(
+            "SELECT metadata_json FROM book_metadata WHERE book_id = ?1",
+            params![book_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let existing = existing_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+
+    let incoming_blob = incoming_obj
+        .get("blobHash")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut injected_prev_blob = false;
+    let mut file_changed = false;
+    if let Some(ex) = existing.as_ref() {
+        let content_changed = matches!(
+            (
+                non_empty_str(ex, "contentHash"),
+                incoming_obj.get("contentHash").and_then(|v| v.as_str())
+            ),
+            (Some(old), Some(new)) if !new.is_empty() && old != new
+        );
+        let size_changed = matches!(
+            (
+                ex.get("fileSize").and_then(|v| v.as_u64()),
+                incoming_obj.get("fileSize").and_then(|v| v.as_u64())
+            ),
+            (Some(old), Some(new)) if old > 0 && new > 0 && old != new
+        );
+        file_changed = content_changed || size_changed;
+        if incoming_blob.is_none() && !file_changed {
+            if let Some(prev_blob) = non_empty_str(ex, "blobHash") {
+                incoming_obj.insert(
+                    "blobHash".to_string(),
+                    serde_json::Value::String(prev_blob.to_string()),
+                );
+                injected_prev_blob = true;
+            }
+        }
+    }
+
+    let final_blob = incoming_obj
+        .get("blobHash")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let normalized = if injected_prev_blob {
+        serde_json::to_string(&incoming).unwrap_or_else(|_| metadata_json.to_string())
+    } else {
+        metadata_json.to_string()
+    };
+    Ok((normalized, file_changed, final_blob))
+}
+
 pub fn sqlite_save_book_metadata_inner(
     connection: &Connection,
     book_id: &str,
     metadata_json: &str,
 ) -> rusqlite::Result<()> {
+    let (normalized_json, file_changed, final_blob) =
+        normalize_book_metadata_for_save(connection, book_id, metadata_json)?;
     with_atomic_write(connection, || {
         connection.execute(
             "INSERT OR IGNORE INTO books(id, data, updated_at) VALUES(?1, X'', unixepoch())",
@@ -460,9 +557,33 @@ pub fn sqlite_save_book_metadata_inner(
         connection.execute(
             "INSERT INTO book_metadata(book_id, metadata_json, updated_at) VALUES(?1, ?2, unixepoch())
              ON CONFLICT(book_id) DO UPDATE SET metadata_json = ?2, updated_at = unixepoch()",
-            params![book_id, metadata_json],
+            params![book_id, normalized_json],
         )?;
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(metadata_json) {
+        let has_cbs: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_blob_state')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if has_cbs {
+            if let Some(hash) = final_blob.as_deref() {
+                connection.execute(
+                    "UPDATE cloud_blob_state
+                     SET remote_status = 'pending', metadata_committed_seq = 0, updated_at = unixepoch()
+                     WHERE book_id = ?1 AND blob_hash != ?2",
+                    params![book_id, hash],
+                )?;
+            } else if file_changed {
+                connection.execute(
+                    "UPDATE cloud_blob_state
+                     SET remote_status = 'pending', metadata_committed_seq = 0, updated_at = unixepoch()
+                     WHERE book_id = ?1",
+                    params![book_id],
+                )?;
+            }
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&normalized_json) {
             let has_fts: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'books_fts')",
                 [],
@@ -1244,5 +1365,70 @@ mod tests {
         assert!(validate_single_id_segment("foo\\bar", "book ID").is_err());
         assert!(validate_single_id_segment("C:secret", "book ID").is_err());
         assert!(validate_single_id_segment("bad\0id", "book ID").is_err());
+    }
+
+    #[test]
+    fn save_metadata_preserves_blob_hash_unless_file_changes_and_delete_marks_pending() {
+        let conn = setup_db();
+        sqlite_save_book_metadata_inner(
+            &conn,
+            "b1",
+            r#"{"id":"b1","title":"Dune","contentHash":"ch1","blobHash":"bh1","fileSize":100}"#,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cloud_blob_state (book_id, blob_hash, blob_hmac, remote_status, size_bytes, metadata_committed_seq, key_epoch)
+             VALUES ('b1', 'bh1', 'hmac1', 'ready', 100, 5, 1)",
+            [],
+        )
+        .unwrap();
+
+        // Saving metadata without blobHash for unchanged file preserves bh1 and ready status.
+        sqlite_save_book_metadata_inner(
+            &conn,
+            "b1",
+            r#"{"id":"b1","title":"Dune Edited","contentHash":"ch1","fileSize":100}"#,
+        )
+        .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&sqlite_get_book_metadata_inner(&conn, "b1").unwrap().unwrap())
+                .unwrap();
+        assert_eq!(saved["blobHash"], "bh1");
+        let status: String = conn
+            .query_row(
+                "SELECT remote_status FROM cloud_blob_state WHERE book_id = 'b1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "ready");
+
+        // Saving with a new blobHash/fileSize marks cloud_blob_state pending for re-upload.
+        sqlite_save_book_metadata_inner(
+            &conn,
+            "b1",
+            r#"{"id":"b1","title":"Dune Edited","contentHash":"ch1","blobHash":"bh2","fileSize":120}"#,
+        )
+        .unwrap();
+        let (status, committed): (String, i64) = conn
+            .query_row(
+                "SELECT remote_status, metadata_committed_seq FROM cloud_blob_state WHERE book_id = 'b1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "pending");
+        assert_eq!(committed, 0);
+
+        // Deleting the book preserves the cloud_blob_state row as delete_pending.
+        sqlite_delete_book_inner(&conn, "b1").unwrap();
+        let del_status: String = conn
+            .query_row(
+                "SELECT remote_status FROM cloud_blob_state WHERE book_id = 'b1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(del_status, "delete_pending");
     }
 }

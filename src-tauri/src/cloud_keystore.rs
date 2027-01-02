@@ -23,6 +23,9 @@ pub struct CloudAccount {
     /// Whether the plan includes automatic sync; `None` when not known.
     #[serde(default)]
     pub auto_sync: Option<bool>,
+    /// Cloud blob storage quota in bytes; `Some(0)` on Free accounts.
+    #[serde(default)]
+    pub blob_quota_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
