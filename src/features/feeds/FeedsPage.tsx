@@ -683,6 +683,10 @@ export function FeedsPage() {
         articleVirtualizer.scrollToOffset(0);
     }, [articleVirtualizer, selectedFeedId, readViewMode]);
 
+    useEffect(() => {
+        setConfirmClearArticles(false);
+    }, [selectedFeedId]);
+
     const feedTitleById = useMemo(() => {
         const map = new Map<string, string>();
         for (const feed of feeds) {
@@ -765,7 +769,7 @@ export function FeedsPage() {
         ? refreshingFeedIds.has(selectedFeedId)
         : isRefreshingAll;
 
-    const showEmptyFeeds = feeds.length === 0 && !isLoading;
+    const showEmptyFeeds = feeds.length === 0 && articles.length === 0 && !isLoading;
 
     return (
         <>
@@ -966,8 +970,8 @@ export function FeedsPage() {
                 "md:flex"
             )}>
                 
-                <header className="shrink-0 px-4 sm:px-6 pt-8 pb-4 flex items-center justify-between gap-4">
-                    <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                <header className="shrink-0 px-4 sm:px-6 pt-8 pb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
+                    <div className="order-1 flex flex-1 items-center gap-2 sm:gap-3 min-w-0">
                         
                         <IconButton
                             onClick={handleBackToFeeds}
@@ -987,9 +991,9 @@ export function FeedsPage() {
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                        {selectedFeedId === "__unread__" && (
-                            <div className="flex h-8 items-center border border-[var(--color-border)]" role="group" aria-label="Read status">
+                    {selectedFeedId === "__unread__" && (
+                        <div className="order-3 basis-full sm:order-2 sm:basis-auto">
+                            <div className="inline-flex h-8 items-center border border-[var(--color-border)]" role="group" aria-label="Read status">
                                 {(["unread", "read"] as const).map((mode) => (
                                     <button
                                         key={mode}
@@ -1010,8 +1014,11 @@ export function FeedsPage() {
                                     </button>
                                 ))}
                             </div>
-                        )}
-                        {displayedArticles.length > 0 && (
+                        </div>
+                    )}
+
+                    <div className="order-2 sm:order-3 flex items-center gap-1.5 shrink-0">
+                        {Boolean(selectedFeed) && displayedArticles.length > 0 && (
                             confirmClearArticles ? (
                                 <div className="flex items-center gap-1">
                                     <Button
@@ -1044,7 +1051,7 @@ export function FeedsPage() {
                                 <IconButton
                                     onClick={() => setConfirmClearArticles(true)}
                                     className="h-9 w-9 min-h-0 min-w-0 shrink-0 text-[color:var(--color-text-secondary)] hover:text-[color:var(--color-error)] transition-colors touch-manipulation cursor-pointer"
-                                    title={selectedFeed ? `Clear cached articles in ${selectedFeed.title}` : "Clear cached articles (keeps saved & favorites)"}
+                                    title={`Clear cached articles in ${selectedFeed!.title}`}
                                     label="Clear cached articles"
                                     icon={<Trash2 className="w-4 h-4" />}
                                 />

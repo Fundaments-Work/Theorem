@@ -413,6 +413,94 @@ describe("Shell, theme tokens, feeds, and selection regressions", () => {
         expect(host.textContent).toContain("Fresh Article");
     });
 
+    it("FeedsPage shows Clear cached articles only for individual sources, wraps Unread/Read cleanly on mobile, and resets clear confirmation on feed switch", () => {
+        const feedA = { ...makeFeed("feed-clear-a"), title: "Source Alpha" };
+        const feedB = { ...makeFeed("feed-clear-b"), title: "Source Beta" };
+        const unreadSaved = {
+            ...makeArticle("art-saved", feedA.id),
+            title: "Saved Unread",
+            isSaved: true,
+            isFavorite: true,
+            progress: 0.35,
+        };
+        const readArticle = {
+            ...makeArticle("art-read", feedB.id),
+            title: "Finished Beta",
+            isRead: true,
+            progress: 1,
+        };
+        useRssStore.setState({
+            feeds: [feedA, feedB],
+            articles: [unreadSaved, readArticle],
+            isLoading: false,
+        });
+
+        mount(<FeedsPage />);
+
+        const clearButton = () =>
+            host.querySelector<HTMLButtonElement>('button[aria-label="Clear cached articles"]');
+        const sidebarButtons = () =>
+            Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
+
+        // Default All Articles view must never show the delete/clear button.
+        expect(host.querySelector("h1")?.textContent).toBe("All Articles");
+        expect(clearButton()).toBeNull();
+
+        // Virtual views must not show the delete/clear button either.
+        for (const label of ["Currently Reading", "Favorites", "Saved Offline"]) {
+            const btn = sidebarButtons().find((b) => b.textContent?.includes(label));
+            expect(btn).toBeDefined();
+            act(() => { btn!.click(); });
+            expect(clearButton()).toBeNull();
+        }
+
+        // Unread / Read virtual view: no clear button in either mode, and Read status switch
+        // is placed on its own full-basis wrapped row on mobile so it cannot hide the h1 heading.
+        const unreadViewBtn = sidebarButtons().find((b) => b.textContent?.includes("Unread / Read"));
+        expect(unreadViewBtn).toBeDefined();
+        act(() => { unreadViewBtn!.click(); });
+        expect(clearButton()).toBeNull();
+
+        const header = host.querySelector("header");
+        const heading = header?.querySelector("h1");
+        const statusGroup = header?.querySelector<HTMLElement>('[role="group"][aria-label="Read status"]');
+        const statusRow = statusGroup?.parentElement;
+        expect(header?.className).toContain("flex-wrap");
+        expect(heading?.textContent).toBe("Unread Articles");
+        expect(statusGroup).not.toBeNull();
+        expect(statusRow?.className).toContain("basis-full");
+        expect(statusRow?.className).toContain("order-3");
+        expect(heading?.closest("header > div")?.className).toContain("flex-1");
+
+        const readSwitchBtn = Array.from(statusGroup!.querySelectorAll("button")).find((b) =>
+            b.textContent?.startsWith("Read"),
+        );
+        act(() => { readSwitchBtn!.click(); });
+        expect(clearButton()).toBeNull();
+
+        // Individual feed views show the clear button, and switching sources resets pending confirmation.
+        const sourceABtn = sidebarButtons().find((b) => b.textContent?.includes("Source Alpha"));
+        const sourceBBtn = sidebarButtons().find((b) => b.textContent?.includes("Source Beta"));
+        expect(sourceABtn).toBeDefined();
+        expect(sourceBBtn).toBeDefined();
+
+        act(() => { sourceABtn!.click(); });
+        expect(host.querySelector("h1")?.textContent).toBe("Source Alpha");
+        expect(clearButton()).not.toBeNull();
+
+        act(() => { clearButton()!.click(); });
+        const confirmBtn = () =>
+            Array.from(host.querySelectorAll<HTMLButtonElement>("header button")).find(
+                (b) => b.textContent?.trim() === "Clear",
+            );
+        expect(confirmBtn()).toBeDefined();
+
+        act(() => { sourceBBtn!.click(); });
+        expect(host.querySelector("h1")?.textContent).toBe("Source Beta");
+        expect(confirmBtn()).toBeUndefined();
+        expect(clearButton()).not.toBeNull();
+    });
+
     it("formatUpdatedDomainsMessage formats snake_case domains for UI display without internal keys", () => {
         expect(formatUpdatedDomainsMessage(["books", "rss_articles", "reading_rhythm", "deletion_tombstones"])).toBe(
             "Updated: Books, Articles, Reading rhythm",
