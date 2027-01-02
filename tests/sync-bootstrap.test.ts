@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootstrapAutoSync, type AutoSyncModule } from "../src/core/lib/sync-bootstrap";
+import {
+    bootstrapAutoSync,
+    bootstrapTransportHost,
+    type AutoSyncModule,
+    type TransportHostModule,
+} from "../src/core/lib/sync-bootstrap";
 import { subscribeUntilCleanup } from "../src/core/lib/async-subscription";
 
 function deferred<T = void>() {
@@ -119,6 +124,53 @@ describe("bootstrapAutoSync", () => {
         bootstrapAutoSync(() => Promise.reject(new Error("chunk load")), true, 0);
         await vi.advanceTimersByTimeAsync(0);
         expect(errorSpy).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("bootstrapTransportHost", () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it("starts responder when paired devices exist and registers store bridge + listeners regardless of autoSyncEnabled", async () => {
+        const log: string[] = [];
+        const mod: TransportHostModule = {
+            hasConfiguredTransports: async () => ({ p2p: true, cloudAuto: false }),
+            ensureResponderSyncReady: async () => { log.push("responder"); },
+            subscribeZustandToIrohDocs: () => {
+                log.push("subscribe");
+                return () => log.push("unsubscribe");
+            },
+            startAutoSync: async () => { log.push("start"); },
+            stopAutoSync: () => { log.push("stop"); },
+        };
+        const cleanup = bootstrapTransportHost(async () => mod, 500);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(log).toEqual(["responder", "subscribe", "start"]);
+        cleanup();
+        expect(log).toEqual(["responder", "subscribe", "start", "unsubscribe", "stop"]);
+    });
+
+    it("skips responder startup when no P2P devices are paired but still mounts listeners for Cloud", async () => {
+        const log: string[] = [];
+        const mod: TransportHostModule = {
+            hasConfiguredTransports: async () => ({ p2p: false, cloudAuto: true }),
+            ensureResponderSyncReady: async () => { log.push("responder"); },
+            subscribeZustandToIrohDocs: () => {
+                log.push("subscribe");
+                return () => log.push("unsubscribe");
+            },
+            startAutoSync: async () => { log.push("start"); },
+            stopAutoSync: () => { log.push("stop"); },
+        };
+        const cleanup = bootstrapTransportHost(async () => mod, 0);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(log).toEqual(["subscribe", "start"]);
+        cleanup();
     });
 });
 

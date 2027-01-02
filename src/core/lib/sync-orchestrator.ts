@@ -53,6 +53,18 @@ export {
 
 // Re-exported from sync-runtime-state above.
 
+export async function hasConfiguredTransports(): Promise<{ p2p: boolean; cloudAuto: boolean }> {
+    if (!isTauri()) return { p2p: false, cloudAuto: false };
+    const [devices, cloud] = await Promise.all([
+        getPairedDevices().catch(() => []),
+        cloudSyncReadiness(),
+    ]);
+    return {
+        p2p: devices.length > 0,
+        cloudAuto: cloud.automatic,
+    };
+}
+
 export async function ensureResponderSyncReady(options?: { forceIroh?: boolean }): Promise<void> {
     if (!isTauri()) {
         return;
@@ -782,13 +794,22 @@ let _resumeAfterRound = false;
 
 async function autoSyncRound(force = false): Promise<void> {
     if (!isTauri() || _isAutoSyncing) return;
-    if (!force && !syncRuntime.dataDirty) return;
 
     const { settings } = useSettingsStore.getState();
+    const p2pAutoEnabled = Boolean(settings.deviceSync?.autoSyncEnabled);
     const devices = await getPairedDevices().catch(() => []);
     const cloudReady = await isCloudAutoSyncReady();
-    if (!settings.deviceSync?.autoSyncEnabled && !cloudReady) return;
-    if (devices.length === 0 && !cloudReady) return;
+    if (!p2pAutoEnabled && !cloudReady) return;
+
+    const p2pDue = p2pAutoEnabled && devices.length > 0 && (force || syncRuntime.p2pDirty);
+    const skipCloudForReading =
+        !force &&
+        _lastMutationKind === "reading" &&
+        Date.now() - _lastCloudSyncAt < CLOUD_READING_MIN_INTERVAL_MS;
+    const skipCloudForRateLimit = !force && Date.now() < _cloudRateLimitedUntil;
+    const cloudDue = cloudReady && !skipCloudForReading && !skipCloudForRateLimit && (force || syncRuntime.cloudDirty);
+
+    if (!p2pDue && !cloudDue) return;
 
     _isAutoSyncing = true;
     _autoSyncStartedAt = Date.now();
@@ -796,36 +817,39 @@ async function autoSyncRound(force = false): Promise<void> {
     const cancelToken = syncRuntime.cancelGeneration;
     const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
     try {
-        let anySynced = false;
-        const p2pAutoEnabled = Boolean(settings.deviceSync?.autoSyncEnabled);
+        let p2pSynced = false;
+        let cloudSynced = false;
         const p2pTask = (async () => {
-            if (!p2pAutoEnabled) return;
+            if (!p2pDue) return;
             for (const device of devices) {
                 if (cancelled()) break;
                 const result = await runDeviceSync(device.deviceId);
                 if (result.success) {
-                    anySynced = true;
+                    p2pSynced = true;
                 }
             }
         })();
 
-        const skipCloudForReading =
-            !force &&
-            _lastMutationKind === "reading" &&
-            Date.now() - _lastCloudSyncAt < CLOUD_READING_MIN_INTERVAL_MS;
-        const skipCloudForRateLimit = !force && Date.now() < _cloudRateLimitedUntil;
         const cloudTask = (async () => {
-            if (!cloudReady || skipCloudForReading || skipCloudForRateLimit || cancelled()) return;
+            if (!cloudDue || cancelled()) return;
             const cloudResult = await runCloudSync();
             if (cloudResult.success) {
                 _lastCloudSyncAt = Date.now();
-                anySynced = true;
+                cloudSynced = true;
             }
         })();
 
         await Promise.all([p2pTask, cloudTask]);
-        if ((p2pAutoEnabled && devices.length > 0) || (cloudReady && !skipCloudForReading)) {
-            syncRuntime.dataDirty = !anySynced || _localChanges !== changesBefore;
+        const mutatedDuringRound = _localChanges !== changesBefore;
+        if (p2pDue) {
+            syncRuntime.p2pDirty = !p2pSynced || mutatedDuringRound;
+        } else if (devices.length === 0) {
+            syncRuntime.p2pDirty = false;
+        }
+        if (cloudDue) {
+            syncRuntime.cloudDirty = !cloudSynced || mutatedDuringRound;
+        } else if (!cloudReady) {
+            syncRuntime.cloudDirty = false;
         }
     } catch {
 
@@ -1084,8 +1108,14 @@ export async function startAutoSync(): Promise<() => void> {
                     .then((devices) => {
                         noteSyncProtocols(devices);
                         if (devices.length > 0) {
-                            void ensureResponderSyncReady();
+                            syncRuntime.p2pDirty = true;
+                            void ensureResponderSyncReady().then(() => {
+                                if (!syncRuntime.docsLiveUnlisten) {
+                                    // ensureResponderSyncReady already initializes docsLiveUnlisten + bridge
+                                }
+                            });
                         } else {
+                            syncRuntime.p2pDirty = false;
                             void irohStop().catch(() => undefined);
                         }
                     })

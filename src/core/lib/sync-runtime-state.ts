@@ -57,7 +57,15 @@ export const syncRuntime = {
     cancelGeneration: 0,
     roundCancelToken: -1,
     bridgePaused: true,
-    dataDirty: false,
+    p2pDirty: false,
+    cloudDirty: false,
+    get dataDirty(): boolean {
+        return this.p2pDirty || this.cloudDirty;
+    },
+    set dataDirty(value: boolean) {
+        this.p2pDirty = value;
+        this.cloudDirty = value;
+    },
     purgedTombstonesKey: "",
     lastFullHydrateAt: 0,
     pendingDocsEntries: new Map<string, string>(),

@@ -203,4 +203,23 @@ describe("unified P2P + Cloud sync engine", () => {
             runtime.fingerprint(coverMarker(updatedBook)),
         );
     });
+
+    it("keeps p2pDirty set when Cloud succeeds while paired P2P peer is offline", async () => {
+        vi.useFakeTimers();
+        cloudAutoSync = true;
+        pairedDevices = [{ deviceId: "offline-peer", irohNodeId: "node-offline" }];
+
+        const cur = stores.useSettingsStore.getState().settings;
+        stores.useSettingsStore.setState({
+            settings: { ...cur, deviceSync: { ...cur.deviceSync, autoSyncEnabled: true } },
+        });
+        await orch.startAutoSync();
+
+        // Advance past startup delay (5s) and offline peer timeout (65s).
+        await vi.advanceTimersByTimeAsync(75_000);
+        expect(cloudCalls).toEqual(["cloud_sync_now"]);
+        expect(p2pCalls).toEqual(["offline-peer"]);
+        expect(runtime.syncRuntime.cloudDirty).toBe(false);
+        expect(runtime.syncRuntime.p2pDirty).toBe(true);
+    });
 });

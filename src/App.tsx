@@ -19,7 +19,7 @@ import { flushAllPersistence, onCrossTabPersistUpdate, onPersistWriteFailure } f
 import { storageErrorHint } from "./core/lib/error-kind";
 import { pruneExpiredTombstones } from "./core/lib/tombstone-pruner";
 import { subscribeUntilCleanup } from "./core/lib/async-subscription";
-import { bootstrapAutoSync } from "./core/lib/sync-bootstrap";
+import { bootstrapTransportHost } from "./core/lib/sync-bootstrap";
 import { restoreReaderSession, startReaderSessionTracking } from "./core/lib/reader-session";
 import { useDailyGoalReminder } from "./features/reader/hooks/useDailyGoalReminder";
 import { Toaster, toast } from "sonner";
@@ -127,7 +127,6 @@ function App() {
             main.scrollLeft = 0;
         }
     }, [currentRoute]);
-    const autoSyncEnabled = useSettingsStore((state) => state.settings.deviceSync?.autoSyncEnabled ?? true);
     const updateSettings = useSettingsStore((state) => state.updateSettings);
     const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
     // Keep the dialog mounted once opened so its close transition still plays.
@@ -697,9 +696,8 @@ function App() {
             };
         }
 
-        const stopSync = bootstrapAutoSync(
+        const stopSync = bootstrapTransportHost(
             () => import("./core/lib/sync-orchestrator"),
-            autoSyncEnabled,
             2000,
         );
 
@@ -709,7 +707,7 @@ function App() {
                 console.error("[App] Stopping sync transport failed:", error);
             });
         };
-    }, [hasCompletedOnboarding, autoSyncEnabled]);
+    }, [hasCompletedOnboarding]);
 
     useEffect(() => {
         if (!isTauriDesktop()) {
