@@ -771,12 +771,14 @@ async function createBookEntryAt(
 
     let storagePath = await saveBookData(id, buffer);
     let finalFormat = format;
+    let blobHash: string | undefined = contentHash;
 
     if (format === 'cbr' && isTauri()) {
         try {
             const cbzData = await readCbrAsCbz(storagePath);
             storagePath = await saveBookData(id, cbzData);
             finalFormat = 'cbz';
+            blobHash = await computeContentHash(cbzData);
         } catch (err) {
             throw new Error(`CBR conversion failed: ${err}`);
         }
@@ -793,6 +795,7 @@ async function createBookEntryAt(
         storagePath,
         format: finalFormat,
         contentHash,
+        ...(blobHash ? { blobHash } : {}),
         fileSize,
         addedAt: new Date(),
         progress: 0,

@@ -17,7 +17,7 @@ use super::doc_ops::{docs_retain_own_entries, docs_set_entries, DocEntryInput};
 use crate::database::{
     collect_sqlite_sync_entries_inner, collect_sqlite_tombstones_inner,
     load_provision_hashes_inner, save_provision_hashes_inner, sqlite_merge_sync_entries_with_dir,
-    with_connection, SyncMergeResult,
+    DataStore, SyncMergeResult,
 };
 use crate::sync_state::{get_sync_state, reads_legacy_lists, DeletedDocKey};
 
@@ -92,13 +92,16 @@ pub(super) async fn sync_provision_from_sqlite(
         devices.values().any(|d| reads_legacy_lists(d.protocol))
     };
 
-    let (candidates, known_hashes, tombstones) = with_connection(&app, |conn| {
-        let candidates = collect_sqlite_sync_entries_inner(conn, include_legacy)?;
-        let hashes = load_provision_hashes_inner(conn)?;
-        let tombstones = collect_sqlite_tombstones_inner(conn)?;
-        Ok((candidates, hashes, tombstones))
-    })
-    .map_err(|e| e.to_string())?;
+    let store = DataStore::for_app(&app)?;
+    let (candidates, known_hashes, tombstones) = store
+        .with_connection_async(move |conn| {
+            let candidates = collect_sqlite_sync_entries_inner(conn, include_legacy)?;
+            let hashes = load_provision_hashes_inner(conn)?;
+            let tombstones = collect_sqlite_tombstones_inner(conn)?;
+            Ok((candidates, hashes, tombstones))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
 
     let candidate_count = candidates.len();
     let marker_by_key: HashMap<String, String> = candidates
@@ -169,17 +172,19 @@ pub(super) async fn sync_provision_from_sqlite(
         }
         if !tomb_entries.is_empty() {
             let app_data_dir = app.path().app_data_dir().ok();
-            let _ = with_connection(&app, |conn| {
-                sqlite_merge_sync_entries_with_dir(conn, tomb_entries, app_data_dir.as_deref())
-            });
+            let _ = store
+                .with_merge_async(move |conn| {
+                    sqlite_merge_sync_entries_with_dir(conn, tomb_entries, app_data_dir.as_deref())
+                })
+                .await;
         }
     }
 
     if !written_markers.is_empty() {
-        with_connection(&app, |conn| {
-            save_provision_hashes_inner(conn, &written_markers)
-        })
-        .map_err(|e| e.to_string())?;
+        store
+            .with_connection_async(move |conn| save_provision_hashes_inner(conn, &written_markers))
+            .await
+            .map_err(|e| e.to_string())?;
     }
 
     let purge_entities: Vec<DeletedEntity> = tombstones
@@ -239,10 +244,13 @@ pub(super) async fn sync_hydrate_from_docs(
     }
 
     let app_data_dir = app.path().app_data_dir().ok();
-    let merge = with_connection(&app, |conn| {
-        sqlite_merge_sync_entries_with_dir(conn, merge_entries, app_data_dir.as_deref())
-    })
-    .map_err(|e| e.to_string())?;
+    let store = DataStore::for_app(&app)?;
+    let merge = store
+        .with_merge_async(move |conn| {
+            sqlite_merge_sync_entries_with_dir(conn, merge_entries, app_data_dir.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
 
     docs_ack_entries(changed.token).await?;
 

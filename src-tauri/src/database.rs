@@ -53,6 +53,10 @@ pub use vocabulary::*;
 type DbPool = Pool<SqliteConnectionManager>;
 
 static DB_POOL: OnceLock<DbPool> = OnceLock::new();
+/// Process-wide lock serializing SQLite sync merge transactions across P2P and Cloud lanes.
+/// Always acquired BEFORE checking out a connection from `DB_POOL` so Android's
+/// `DB_POOL_MAX_SIZE = 2` never deadlocks on reversed lock order.
+static MERGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const DB_FILE_NAME: &str = "theorem.db";
 const MATERIALIZED_BOOK_CACHE_DIR: &str = "book-cache";
@@ -117,6 +121,35 @@ impl DataStore {
         F: FnOnce(&Connection) -> rusqlite::Result<T>,
     {
         run_on_pool(&self.pool, operation)
+    }
+
+    pub fn with_merge_connection<T, F>(&self, operation: F) -> Result<T, AppError>
+    where
+        F: FnOnce(&Connection) -> rusqlite::Result<T>,
+    {
+        run_merge_on_pool(&self.pool, operation)
+    }
+
+    pub async fn with_connection_async<T, F>(&self, operation: F) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let pool = self.pool.clone();
+        tokio::task::spawn_blocking(move || run_on_pool(&pool, operation))
+            .await
+            .map_err(|error| AppError::internal(format!("SQLite worker panicked: {error}")))?
+    }
+
+    pub async fn with_merge_async<T, F>(&self, operation: F) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let pool = self.pool.clone();
+        tokio::task::spawn_blocking(move || run_merge_on_pool(&pool, operation))
+            .await
+            .map_err(|error| AppError::internal(format!("SQLite merge worker panicked: {error}")))?
     }
 
     /// `book-cache/{id}.book`, creating the cache folder when needed.
@@ -231,6 +264,23 @@ where
 {
     let db_path = database_path(app)?;
     let pool = init_db_pool(&db_path)?;
+    run_on_pool(pool, operation)
+}
+
+pub fn with_merge_connection<T, F>(app: &AppHandle, operation: F) -> Result<T, AppError>
+where
+    F: FnOnce(&Connection) -> rusqlite::Result<T>,
+{
+    let db_path = database_path(app)?;
+    let pool = init_db_pool(&db_path)?;
+    run_merge_on_pool(pool, operation)
+}
+
+fn run_merge_on_pool<T, F>(pool: &DbPool, operation: F) -> Result<T, AppError>
+where
+    F: FnOnce(&Connection) -> rusqlite::Result<T>,
+{
+    let _merge_guard = MERGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     run_on_pool(pool, operation)
 }
 

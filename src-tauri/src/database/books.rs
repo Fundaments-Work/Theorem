@@ -520,11 +520,37 @@ fn normalize_book_metadata_for_save(
         file_changed = content_changed || size_changed;
         if incoming_blob.is_none() && !file_changed {
             if let Some(prev_blob) = non_empty_str(ex, "blobHash") {
-                incoming_obj.insert(
-                    "blobHash".to_string(),
-                    serde_json::Value::String(prev_blob.to_string()),
-                );
-                injected_prev_blob = true;
+                let has_cbs: bool = connection
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_blob_state')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(false);
+                let cbs_allows = if has_cbs {
+                    let row: Option<(String, String)> = connection
+                        .query_row(
+                            "SELECT remote_status, blob_hash FROM cloud_blob_state WHERE book_id = ?1",
+                            params![book_id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
+                    match row {
+                        None => true,
+                        Some((status, hash)) => {
+                            (status == "ready" || status == "uploaded") && hash == prev_blob
+                        }
+                    }
+                } else {
+                    true
+                };
+                if cbs_allows {
+                    incoming_obj.insert(
+                        "blobHash".to_string(),
+                        serde_json::Value::String(prev_blob.to_string()),
+                    );
+                    injected_prev_blob = true;
+                }
             }
         }
     }

@@ -181,6 +181,10 @@ export function cloudSyncCancel(roundId?: string): Promise<void> {
     return call<void>("cloud_sync_cancel", roundId ? { roundId } : undefined);
 }
 
+export function cloudBookBlobStatus(bookId: string): Promise<string | null> {
+    return call<string | null>("cloud_book_blob_status", { bookId });
+}
+
 export function cloudDownloadBook(bookId: string): Promise<string> {
     return call<string>("cloud_download_book", { bookId });
 }

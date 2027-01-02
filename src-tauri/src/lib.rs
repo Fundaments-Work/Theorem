@@ -484,6 +484,7 @@ pub fn run() {
             cloud_sync::cloud_sync_cancel,
             cloud_sync::cloud_upload_book_blob,
             cloud_sync::cloud_download_book_blob,
+            cloud_sync::cloud_book_blob_status,
             cloud_sync::cloud_download_book,
             cloud_sync::cloud_start_event_stream,
             cloud_sync::cloud_stop_event_stream,

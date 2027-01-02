@@ -444,6 +444,16 @@ fn adopt_key_epoch(
     key_epoch: u32,
 ) -> rusqlite::Result<()> {
     forget_cloud_contents(conn)?;
+    // Strip stale blobHash references pointing at blobs encrypted under the old epoch
+    // for books whose file never lived locally (`syncedWithoutFile = true`).
+    conn.execute(
+        "UPDATE book_metadata
+         SET metadata_json = json_remove(metadata_json, '$.blobHash'),
+             updated_at = unixepoch()
+         WHERE json_extract(metadata_json, '$.syncedWithoutFile') = 1
+           AND json_extract(metadata_json, '$.blobHash') IS NOT NULL",
+        [],
+    )?;
     store_cloud_state(conn, uid, None, api_origin, key_epoch, 0, None)
 }
 
@@ -1697,7 +1707,7 @@ async fn cloud_sync_round(
     let subkeys = cloud_crypto::derive_subkeys(&dek)
         .map_err(|e| AppError::new(ErrorKind::Crypto, e.to_string()))?;
 
-    let state = store.with_connection(load_cloud_state)?;
+    let state = store.with_connection_async(load_cloud_state).await?;
     let (mut last_cloud_seq, mut local_key_epoch) = match state {
         Some((uid, _, _, epoch, seq, _)) if uid == session.uid => (seq, epoch),
         _ => (0, 0),
@@ -1939,13 +1949,16 @@ async fn cloud_sync_round(
 
         if !merged_batch.is_empty() {
             let pulled = merged_batch.clone();
-            store.with_connection(|conn| {
-                for (key, value) in local_deletions(conn)? {
-                    merged_batch.entry(key).or_insert(value);
-                }
-                sqlite_merge_sync_entries_with_dir(conn, merged_batch, Some(data_dir))?;
-                Ok(())
-            })?;
+            let merge_dir = data_dir.to_path_buf();
+            store
+                .with_merge_async(move |conn| {
+                    for (key, value) in local_deletions(conn)? {
+                        merged_batch.entry(key).or_insert(value);
+                    }
+                    sqlite_merge_sync_entries_with_dir(conn, merged_batch, Some(&merge_dir))?;
+                    Ok(())
+                })
+                .await?;
             report.merged_entries += pulled.len();
             report.pulled_entries.extend(pulled);
         }
@@ -1968,6 +1981,7 @@ async fn cloud_sync_round(
         // highlights appear in Cloud immediately rather than waiting for all
         // book-file blob uploads to finish.
         match push_local_delta(
+            data_dir,
             store,
             &session,
             r2_client,
@@ -2064,18 +2078,20 @@ async fn maybe_compact_checkpoint(
     {
         return Ok(None);
     }
-    let snapshot = store.with_connection(|conn| {
-        let candidates = collect_sqlite_sync_entries_inner(conn, false)?;
-        let hashes = load_cloud_provision_hashes_inner(conn)?;
-        Ok(candidates
-            .into_iter()
-            .filter(|c| {
-                hashes
-                    .get(&c.key)
-                    .is_some_and(|h| *h == sync_engine::content_fingerprint(&c.marker))
-            })
-            .collect::<Vec<_>>())
-    })?;
+    let snapshot = store
+        .with_connection_async(|conn| {
+            let candidates = collect_sqlite_sync_entries_inner(conn, false)?;
+            let hashes = load_cloud_provision_hashes_inner(conn)?;
+            Ok(candidates
+                .into_iter()
+                .filter(|c| {
+                    hashes
+                        .get(&c.key)
+                        .is_some_and(|h| *h == sync_engine::content_fingerprint(&c.marker))
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?;
     if snapshot.is_empty() {
         return Ok(None);
     }
@@ -2186,8 +2202,43 @@ enum PushOutcome {
     SeqConflict,
 }
 
+fn strip_unbacked_blob_hash_for_cloud(
+    candidate: &mut ProvisionCandidate,
+    blocked_books: &HashSet<String>,
+    ready_books: &HashSet<String>,
+    free_blob_tier: bool,
+) {
+    let Some(book_id) = candidate.key.strip_prefix(sync_engine::BOOK_KEY_PREFIX) else {
+        return;
+    };
+    let must_strip = if blocked_books.contains(book_id) {
+        true
+    } else if free_blob_tier && !ready_books.contains(book_id) {
+        serde_json::from_str::<serde_json::Value>(&candidate.value)
+            .ok()
+            .is_some_and(|v| v.get("syncedWithoutFile").and_then(|s| s.as_bool()) != Some(true))
+    } else {
+        false
+    };
+    if !must_strip {
+        return;
+    }
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&candidate.value) else {
+        return;
+    };
+    if let Some(obj) = val.as_object_mut() {
+        if obj.remove("blobHash").is_some() {
+            if let Ok(stripped) = serde_json::to_string(&val) {
+                candidate.marker = stripped.clone();
+                candidate.value = stripped;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn push_local_delta(
+    data_dir: &Path,
     store: &DataStore,
     session: &Session<'_>,
     r2_client: &reqwest::Client,
@@ -2199,16 +2250,54 @@ async fn push_local_delta(
     retry_on_conflict: bool,
 ) -> Result<PushOutcome, AppError> {
     let api_origin = session.api_origin;
-    let (candidates, known_hashes, tombstones, existing_deleted_by_hmac) =
-        store.with_connection(|conn| {
+    let mut blob_quota = cloud_keystore::load_account(data_dir).blob_quota_bytes;
+    if blob_quota.is_none() {
+        if let Ok(profile) = fetch_account(session).await {
+            let _ = record_account(data_dir, &profile).await;
+            blob_quota = profile
+                .entitlement
+                .as_ref()
+                .and_then(|e| e.blob_quota_bytes);
+        }
+    }
+    let free_blob_tier = blob_quota == Some(0);
+    let pulled_entries_snapshot = report.pulled_entries.clone();
+    let (candidates, known_hashes, tombstones, existing_deleted_by_hmac) = store
+        .with_connection_async(move |conn| {
+            let mut blocked_books: HashSet<String> = HashSet::new();
+            let mut ready_books: HashSet<String> = HashSet::new();
+            {
+                let mut stmt =
+                    conn.prepare("SELECT book_id, remote_status FROM cloud_blob_state")?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (book_id, status) = row?;
+                    if status == "skipped_too_large" || status == "quota_blocked" {
+                        blocked_books.insert(book_id);
+                    } else if status == "ready" {
+                        ready_books.insert(book_id);
+                    }
+                }
+            }
+
             let mut c = collect_sqlite_sync_entries_inner(conn, false)?;
-            save_cloud_provision_hashes_inner(conn, &pulled_covers(&report.pulled_entries))?;
+            for entry in &mut c {
+                strip_unbacked_blob_hash_for_cloud(
+                    entry,
+                    &blocked_books,
+                    &ready_books,
+                    free_blob_tier,
+                );
+            }
+            save_cloud_provision_hashes_inner(conn, &pulled_covers(&pulled_entries_snapshot))?;
             // After the covers: a copy already stored here has its own marker.
-            let pulled = markers_of_pulled_entries(&c, &report.pulled_entries);
+            let pulled = markers_of_pulled_entries(&c, &pulled_entries_snapshot);
             save_cloud_provision_hashes_inner(conn, &pulled)?;
             let mut h = load_cloud_provision_hashes_inner(conn)?;
-            forget_missing_items(conn, &c, &report.pulled_entries, &mut h)?;
-            c.retain(|entry| !waits_for_app_merge(&entry.key, &report.pulled_entries));
+            forget_missing_items(conn, &c, &pulled_entries_snapshot, &mut h)?;
+            c.retain(|entry| !waits_for_app_merge(&entry.key, &pulled_entries_snapshot));
             let t = collect_sqlite_tombstones_inner(conn)?;
             let mut stmt =
                 conn.prepare("SELECT entity_hmac, deleted_at_ms FROM cloud_deleted_markers")?;
@@ -2224,7 +2313,8 @@ async fn push_local_delta(
                     .or_insert(ts);
             }
             Ok((c, h, t, existing))
-        })?;
+        })
+        .await?;
     let raw_pairs: Vec<(String, String, String)> = candidates
         .into_iter()
         .map(|c| (c.key, c.value, c.marker))
@@ -2478,34 +2568,33 @@ async fn upload_missing_book_blobs(
     delete_pending_book_blobs(store, session).await;
 
     let mut blob_quota = cloud_keystore::load_account(data_dir).blob_quota_bytes;
-    if blob_quota == Some(0) {
-        log::debug!("[cloud-sync] free tier (0 B blob quota): skipping book blob scan");
-        return;
-    }
 
     type CandidateBlobRow = (String, String, Option<String>, Option<String>, i64, u32);
-    let pending: Vec<CandidateBlobRow> = match store.with_connection(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT bm.book_id, bm.metadata_json, cbs.blob_hash, cbs.remote_status, COALESCE(cbs.metadata_committed_seq, 0), COALESCE(cbs.key_epoch, 0)
-             FROM book_metadata bm
-             LEFT JOIN cloud_blob_state cbs ON cbs.book_id = bm.book_id
-             WHERE cbs.book_id IS NULL
-                OR cbs.remote_status != 'ready'
-                OR (cbs.key_epoch != 0 AND cbs.key_epoch != ?1)
-                OR cbs.metadata_committed_seq = 0",
-        )?;
-        let rows = stmt.query_map(params![key_epoch], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, u32>(5)?,
-            ))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-    }) {
+    let pending: Vec<CandidateBlobRow> = match store
+        .with_connection_async(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT bm.book_id, bm.metadata_json, cbs.blob_hash, cbs.remote_status, COALESCE(cbs.metadata_committed_seq, 0), COALESCE(cbs.key_epoch, 0)
+                 FROM book_metadata bm
+                 LEFT JOIN cloud_blob_state cbs ON cbs.book_id = bm.book_id
+                 WHERE cbs.book_id IS NULL
+                    OR cbs.remote_status = 'pending'
+                    OR cbs.remote_status = 'quota_blocked'
+                    OR (cbs.remote_status = 'ready' AND ((cbs.key_epoch != 0 AND cbs.key_epoch != ?1) OR cbs.metadata_committed_seq = 0))",
+            )?;
+            let rows = stmt.query_map(params![key_epoch], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, u32>(5)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .await
+    {
         Ok(v) => v,
         Err(e) => {
             log::warn!("[cloud-sync] failed to scan books for blob upload: {e}");
@@ -2514,7 +2603,8 @@ async fn upload_missing_book_blobs(
     };
 
     let mut unpromoted_ready: Vec<(String, Option<String>)> = Vec::new();
-    let mut uploads = Vec::new();
+    let mut uploads: Vec<(String, Option<String>, PathBuf, u64)> = Vec::new();
+    let mut oversized: Vec<(String, u64)> = Vec::new();
     for (book_id, meta_json, cbs_hash, cbs_status, cbs_committed_seq, cbs_epoch) in pending {
         let meta: serde_json::Value = match serde_json::from_str(&meta_json) {
             Ok(v) => v,
@@ -2535,6 +2625,9 @@ async fn upload_missing_book_blobs(
         if meta.get("syncedWithoutFile").and_then(|v| v.as_bool()) == Some(true) {
             continue;
         }
+        if blob_quota == Some(0) && cbs_status.as_deref() == Some("quota_blocked") {
+            continue;
+        }
         let cached = materialized_book_path_in_dir(data_dir, &book_id);
         let candidate_path = if cached.is_file() {
             Some(cached)
@@ -2548,22 +2641,44 @@ async fn upload_missing_book_blobs(
         let Some(file_path) = candidate_path else {
             continue;
         };
-        if let Ok(meta_fs) = std::fs::metadata(&file_path) {
-            if meta_fs.len() > MAX_BLOB_FILE_BYTES {
-                log::info!(
-                    "[cloud-sync] skipping blob upload for {book_id} (size {} exceeds 60 MiB gateway limit)",
-                    meta_fs.len()
-                );
-                continue;
-            }
+        let size_bytes = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
+        if size_bytes > MAX_BLOB_FILE_BYTES {
+            log::info!(
+                "[cloud-sync] skipping blob upload for {book_id} (size {size_bytes} exceeds 60 MiB gateway limit)"
+            );
+            oversized.push((book_id, size_bytes));
+            continue;
         }
-        uploads.push((book_id, content_hash(&meta), file_path));
+        uploads.push((book_id, content_hash(&meta), file_path, size_bytes));
+    }
+
+    if !oversized.is_empty() {
+        let _ = store
+            .with_connection_async(move |conn| {
+                with_atomic_write(conn, || {
+                    for (book_id, size_bytes) in &oversized {
+                        mark_blob_status(
+                            conn,
+                            book_id,
+                            "skipped_too_large",
+                            *size_bytes,
+                            key_epoch,
+                        )?;
+                    }
+                    Ok(())
+                })
+            })
+            .await;
     }
 
     let mut pending_commit_ids: Vec<String> = Vec::new();
     for (book_id, ch) in unpromoted_ready {
-        if let Ok(updated) =
-            store.with_connection(|conn| record_uploaded_blob_hash(conn, &book_id, ch.as_deref()))
+        let book_id_clone = book_id.clone();
+        if let Ok(updated) = store
+            .with_connection_async(move |conn| {
+                record_uploaded_blob_hash(conn, &book_id_clone, ch.as_deref())
+            })
+            .await
         {
             if let Some(hash) = updated {
                 report.uploaded_blob_hashes.insert(book_id.clone(), hash);
@@ -2583,9 +2698,31 @@ async fn upload_missing_book_blobs(
     }
     if blob_quota == Some(0) {
         log::debug!(
-            "[cloud-sync] free tier (0 B blob quota): skipping {} book blob uploads",
+            "[cloud-sync] free tier (0 B blob quota): marking {} book blobs quota_blocked",
             uploads.len()
         );
+        let blocked: Vec<(String, u64)> = uploads
+            .iter()
+            .map(|(id, _, _, sz)| (id.clone(), *sz))
+            .collect();
+        if !blocked.is_empty() {
+            let _ = store
+                .with_connection_async(move |conn| {
+                    with_atomic_write(conn, || {
+                        for (book_id, size_bytes) in &blocked {
+                            mark_blob_status(
+                                conn,
+                                book_id,
+                                "quota_blocked",
+                                *size_bytes,
+                                key_epoch,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                })
+                .await;
+        }
         uploads.clear();
     }
 
@@ -2593,7 +2730,8 @@ async fn upload_missing_book_blobs(
     let mut network_failures = 0;
     let mut uploaded_since_flush = 0usize;
     const BLOB_METADATA_FLUSH_INTERVAL: usize = 10;
-    for (index, (book_id, content_hash, file_path)) in uploads.into_iter().enumerate() {
+    for index in 0..uploads.len() {
+        let (ref book_id, ref content_hash, ref file_path, size_bytes) = uploads[index];
         progress(CloudSyncProgress {
             phase: CloudSyncPhase::UploadingBooks,
             done: index + 1,
@@ -2603,8 +2741,8 @@ async fn upload_missing_book_blobs(
             data_dir,
             store,
             session.api_origin,
-            &book_id,
-            &file_path,
+            book_id,
+            file_path,
             session.client,
             r2_client,
         )
@@ -2613,9 +2751,14 @@ async fn upload_missing_book_blobs(
             Ok(()) => {
                 network_failures = 0;
                 uploaded_since_flush += 1;
-                match store.with_connection(|conn| {
-                    record_uploaded_blob_hash(conn, &book_id, content_hash.as_deref())
-                }) {
+                let book_id_clone = book_id.clone();
+                let ch_clone = content_hash.clone();
+                match store
+                    .with_connection_async(move |conn| {
+                        record_uploaded_blob_hash(conn, &book_id_clone, ch_clone.as_deref())
+                    })
+                    .await
+                {
                     Ok(Some(hash)) => {
                         report.uploaded_blob_hashes.insert(book_id.clone(), hash);
                     }
@@ -2624,10 +2767,11 @@ async fn upload_missing_book_blobs(
                         log::warn!("[cloud-sync] could not record the upload of {book_id}: {e}");
                     }
                 }
-                pending_commit_ids.push(book_id);
+                pending_commit_ids.push(book_id.clone());
                 if uploaded_since_flush >= BLOB_METADATA_FLUSH_INTERVAL {
                     uploaded_since_flush = 0;
                     if let Ok(PushOutcome::Done) = push_local_delta(
+                        data_dir,
                         store,
                         session,
                         r2_client,
@@ -2640,19 +2784,33 @@ async fn upload_missing_book_blobs(
                     )
                     .await
                     {
-                        let _ = store.with_connection(|conn| {
-                            promote_committed_blob_metadata(
-                                conn,
-                                &pending_commit_ids,
-                                *last_cloud_seq,
-                            )
-                        });
+                        let ids = pending_commit_ids.clone();
+                        let seq = *last_cloud_seq;
+                        let _ = store
+                            .with_connection_async(move |conn| {
+                                promote_committed_blob_metadata(conn, &ids, seq)
+                            })
+                            .await;
                         pending_commit_ids.clear();
                     }
                 }
             }
             Err(e) if e.kind() == ErrorKind::QuotaExceeded => {
-                log::info!("[cloud-sync] blob storage quota reached; skipping remaining uploads");
+                log::info!("[cloud-sync] blob storage quota reached; marking remaining uploads quota_blocked");
+                let mut blocked: Vec<(String, u64)> = vec![(book_id.clone(), size_bytes)];
+                for (rem_id, _, _, rem_sz) in &uploads[index + 1..] {
+                    blocked.push((rem_id.clone(), *rem_sz));
+                }
+                let _ = store
+                    .with_connection_async(move |conn| {
+                        with_atomic_write(conn, || {
+                            for (id, sz) in &blocked {
+                                mark_blob_status(conn, id, "quota_blocked", *sz, key_epoch)?;
+                            }
+                            Ok(())
+                        })
+                    })
+                    .await;
                 break;
             }
             Err(e) => {
@@ -2675,6 +2833,7 @@ async fn upload_missing_book_blobs(
     }
     if uploaded_since_flush > 0 || !pending_commit_ids.is_empty() {
         if let Ok(PushOutcome::Done) = push_local_delta(
+            data_dir,
             store,
             session,
             r2_client,
@@ -2687,9 +2846,11 @@ async fn upload_missing_book_blobs(
         )
         .await
         {
-            let _ = store.with_connection(|conn| {
-                promote_committed_blob_metadata(conn, &pending_commit_ids, *last_cloud_seq)
-            });
+            let ids = pending_commit_ids;
+            let seq = *last_cloud_seq;
+            let _ = store
+                .with_connection_async(move |conn| promote_committed_blob_metadata(conn, &ids, seq))
+                .await;
         }
     }
 }
@@ -2862,6 +3023,39 @@ fn record_uploaded_blob_hash(
         sqlite_save_book_metadata_inner(conn, book_id, &meta.to_string())?;
         Ok(Some(hash))
     })
+}
+
+/// Records a non-ready blob outcome (`skipped_too_large`, `quota_blocked`) so UI
+/// queries and outbound Cloud metadata deltas know why no blob exists in R2.
+fn mark_blob_status(
+    conn: &Connection,
+    book_id: &str,
+    status: &str,
+    size: u64,
+    key_epoch: u32,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO cloud_blob_state (
+             book_id, blob_hash, blob_hmac, remote_status, size_bytes, updated_at, metadata_committed_seq, key_epoch
+         )
+         VALUES (?1, '', '', ?2, ?3, unixepoch(), 0, ?4)
+         ON CONFLICT(book_id) DO UPDATE SET
+             remote_status = excluded.remote_status,
+             size_bytes = CASE
+                 WHEN excluded.size_bytes > 0 THEN excluded.size_bytes
+                 ELSE cloud_blob_state.size_bytes
+             END,
+             updated_at = unixepoch(),
+             metadata_committed_seq = 0,
+             key_epoch = excluded.key_epoch",
+        params![
+            book_id,
+            status,
+            i64::try_from(size).unwrap_or(0),
+            key_epoch
+        ],
+    )?;
+    Ok(())
 }
 
 /// Records that the cloud holds a book's file, so it is not uploaded again.
@@ -3626,6 +3820,25 @@ pub async fn cloud_start_event_stream(app: tauri::AppHandle) -> Result<(), Struc
     });
 
     Ok(())
+}
+
+#[tauri::command]
+pub async fn cloud_book_blob_status(
+    app: tauri::AppHandle,
+    book_id: String,
+) -> Result<Option<String>, StructuredAppError> {
+    let (_, store) = app_store(&app)?;
+    let status = store
+        .with_connection_async(move |conn| {
+            conn.query_row(
+                "SELECT remote_status FROM cloud_blob_state WHERE book_id = ?1",
+                params![book_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+        })
+        .await?;
+    Ok(status)
 }
 
 #[tauri::command]
@@ -6165,5 +6378,130 @@ mod tests {
             .unwrap();
         assert_eq!(remaining_cbs, 1);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn free_tier_marks_quota_blocked_strips_cloud_blob_hash_and_upgrade_retries() {
+        let (state, origin, server) = mock_server(MockServerState {
+            blob_quota_bytes: 0,
+            entitlement: Some(serde_json::json!({
+                "autoSync": false,
+                "blobQuotaBytes": 0
+            })),
+            ..Default::default()
+        })
+        .await;
+        let device = TestDevice::signed_in("dev_a");
+        device
+            .setup_key(&origin, "passphrase one", false)
+            .await
+            .unwrap();
+
+        let file = materialized_book_path_in_dir(device.path(), "b-local");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"local epub payload").unwrap();
+        save_book(
+            &device,
+            "b-local",
+            &serde_json::json!({
+                "id": "b-local",
+                "title": "Local P2P Book",
+                "blobHash": "11".repeat(32),
+                "syncedWithoutFile": false
+            }),
+        );
+
+        device.sync(&origin).await.unwrap();
+        // Local SQLite preserves blobHash for P2P, while cloud_blob_state records quota_blocked.
+        let (local_meta, cbs_status): (serde_json::Value, String) = device
+            .store
+            .with_connection(|conn| {
+                let raw = sqlite_get_book_metadata_inner(conn, "b-local")?.unwrap();
+                let status: String = conn.query_row(
+                    "SELECT remote_status FROM cloud_blob_state WHERE book_id = 'b-local'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((serde_json::from_str(&raw).unwrap(), status))
+            })
+            .unwrap();
+        assert_eq!(local_meta["blobHash"], "11".repeat(32));
+        assert_eq!(cbs_status, "quota_blocked");
+
+        // Second device on Cloud pulls metadata WITHOUT receiving the unuploaded blobHash.
+        let peer = TestDevice::signed_in("dev_b");
+        peer.unlock(&origin, "passphrase one").await.unwrap();
+        peer.sync(&origin).await.unwrap();
+        let peer_meta: serde_json::Value =
+            peer.store
+                .with_connection(|conn| {
+                    Ok(serde_json::from_str(
+                        &sqlite_get_book_metadata_inner(conn, "b-local")?.unwrap(),
+                    )
+                    .unwrap())
+                })
+                .unwrap();
+        assert!(peer_meta.get("blobHash").is_none());
+
+        // After upgrading quota on the server, device A retries the previously quota_blocked row.
+        {
+            let mut st = state.lock().unwrap();
+            st.blob_quota_bytes = 16 * 1024 * 1024;
+            st.entitlement = Some(serde_json::json!({
+                "autoSync": true,
+                "blobQuotaBytes": 16 * 1024 * 1024
+            }));
+        }
+        cloud_keystore::save_account(
+            device.path(),
+            &CloudAccount {
+                auto_sync: Some(true),
+                blob_quota_bytes: Some(16 * 1024 * 1024),
+            },
+        )
+        .unwrap();
+
+        let uploaded = device.sync(&origin).await.unwrap();
+        assert!(uploaded.uploaded_blob_hashes.contains_key("b-local"));
+        assert_eq!(state.lock().unwrap().blobs.len(), 1);
+        server.abort();
+    }
+
+    #[test]
+    fn adopt_key_epoch_strips_blob_hash_only_for_synced_without_file() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::database::run_startup_migrations_in(dir.path()).unwrap();
+        let store = DataStore::open(dir.path()).unwrap();
+        store
+            .with_connection(|conn| {
+                sqlite_save_book_metadata_inner(
+                    conn,
+                    "b-remote",
+                    r#"{"id":"b-remote","title":"Remote","blobHash":"aa","syncedWithoutFile":true}"#,
+                )?;
+                sqlite_save_book_metadata_inner(
+                    conn,
+                    "b-local",
+                    r#"{"id":"b-local","title":"Local","blobHash":"bb","syncedWithoutFile":false}"#,
+                )?;
+                adopt_key_epoch(conn, "u1", DEFAULT_CLOUD_API_ORIGIN, 2)
+            })
+            .unwrap();
+        let (remote_meta, local_meta): (serde_json::Value, serde_json::Value) = store
+            .with_connection(|conn| {
+                Ok((
+                    serde_json::from_str(
+                        &sqlite_get_book_metadata_inner(conn, "b-remote")?.unwrap(),
+                    )
+                    .unwrap(),
+                    serde_json::from_str(
+                        &sqlite_get_book_metadata_inner(conn, "b-local")?.unwrap(),
+                    )
+                    .unwrap(),
+                ))
+            })
+            .unwrap();
+        assert!(remote_meta.get("blobHash").is_none());
+        assert_eq!(local_meta["blobHash"], "bb");
     }
 }
