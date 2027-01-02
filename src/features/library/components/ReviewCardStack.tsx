@@ -1,7 +1,7 @@
 import React, { useState, useRef, useCallback, useEffect } from "react";
 import {
     RotateCcw, CheckCircle2, ChevronsLeft, ChevronsRight,
-    Check, StickyNote, Bookmark, BookOpen
+    Check, StickyNote, Bookmark, BookOpen, X
 } from "lucide-react";
 import { cn } from "../../../core/lib/utils";
 import { REVIEW_CARD_PALETTES, type ReviewCardPalette } from "../../../core/lib/design-tokens";
@@ -9,6 +9,26 @@ import { bookmarkPositionLabel } from "./bookmark-position";
 
 import type { Annotation } from "../../../core/types";
 import type { ResolvedAnnotationSource } from "../../../core/lib/annotation-source";
+
+const CARD_CLOSE_POSITION_CLASS = "absolute top-2 right-2 sm:top-3 sm:right-3 z-10 inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center";
+
+function CardCloseButton({ label, onClose }: { label: string; onClose: () => void }) {
+    return (
+        <button
+            type="button"
+            onClick={(e) => {
+                e.stopPropagation();
+                onClose();
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`${CARD_CLOSE_POSITION_CLASS} text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] transition-colors touch-manipulation cursor-pointer`}
+            title={`${label} (Esc)`}
+            aria-label={label}
+        >
+            <X className="w-4 h-4" />
+        </button>
+    );
+}
 
 function getCardColor(card?: Annotation, index?: number): ReviewCardPalette {
     if (!card) return REVIEW_CARD_PALETTES[0];
@@ -27,6 +47,8 @@ export interface ReviewCardStackProps {
     onComplete?: () => void;
     onGoToSource: (sourceId: string, location?: string) => void;
     onClose?: () => void;
+    showCardCloseButton?: boolean;
+    closeButtonLabel?: string;
     deckTitle?: string;
     deckSubtitle?: string;
     hasPrevDeck?: boolean;
@@ -49,6 +71,8 @@ export function ReviewCardStack({
     onComplete,
     onGoToSource,
     onClose,
+    showCardCloseButton = false,
+    closeButtonLabel = "Close",
     deckTitle,
     deckSubtitle,
     hasPrevDeck,
@@ -319,8 +343,11 @@ export function ReviewCardStack({
                 {isFinished ? (
                     /* Completion Card in Native Theorem Swiss Style */
                     <div
-                        className="border border-[var(--color-border)] bg-[var(--color-surface)] p-8 sm:p-12 w-full min-h-[380px] flex flex-col items-center justify-center text-center"
+                        className="relative border border-[var(--color-border)] bg-[var(--color-surface)] p-8 sm:p-12 w-full min-h-[380px] flex flex-col items-center justify-center text-center"
                     >
+                        {showCardCloseButton && onClose && (
+                            <CardCloseButton label={closeButtonLabel} onClose={onClose} />
+                        )}
                         <div className="w-12 h-12 bg-[var(--color-surface-muted)] border border-[var(--color-border)] flex items-center justify-center mb-4 text-[color:var(--color-accent)]">
                             <Check className="w-6 h-6 stroke-[2]" />
                         </div>
@@ -356,7 +383,10 @@ export function ReviewCardStack({
                         </div>
                     </div>
                 ) : cards.length === 0 ? (
-                    <div className="border border-[var(--color-border)] bg-[var(--color-surface)] p-8 flex flex-col items-center justify-center text-center w-full min-h-[380px]">
+                    <div className="relative border border-[var(--color-border)] bg-[var(--color-surface)] p-8 flex flex-col items-center justify-center text-center w-full min-h-[380px]">
+                        {showCardCloseButton && onClose && (
+                            <CardCloseButton label={closeButtonLabel} onClose={onClose} />
+                        )}
                         <p className="font-serif text-lg text-[color:var(--color-text-primary)] mb-1">No Highlights Yet</p>
                         <p className="font-sans text-xs text-[color:var(--color-text-muted)] max-w-[20rem] mx-auto">
                             Highlight passages while reading books or RSS feeds to review them here.
@@ -452,6 +482,16 @@ export function ReviewCardStack({
                                     style={{ backgroundColor: nextColor.bgWash }}
                                 />
 
+                                {showCardCloseButton && onClose && (
+                                    <span
+                                        aria-hidden="true"
+                                        className={`${CARD_CLOSE_POSITION_CLASS} pointer-events-none transition-opacity duration-150 text-[color:var(--color-text-muted)]`}
+                                        style={{ opacity: isDragging || flingDirection ? dragProgress : 0 }}
+                                    >
+                                        <X className="w-4 h-4" />
+                                    </span>
+                                )}
+
                                 {/* Body & Footer: Content reveals as top card is dragged away */}
                                 <div
                                     className="relative z-1 flex-1 flex flex-col justify-between overflow-hidden transition-opacity duration-150"
@@ -526,6 +566,10 @@ export function ReviewCardStack({
                                 style={{ backgroundColor: topColor.bgWash }}
                             />
 
+                            {showCardCloseButton && onClose && (
+                                <CardCloseButton label={closeButtonLabel} onClose={onClose} />
+                            )}
+
                             {/* Card Body: Dedicated Bookmark vs Highlight/Note View */}
                             <div className="relative z-1 py-4 sm:py-6 flex-1 min-h-[180px] flex flex-col justify-center overflow-hidden select-none">
                                 {topCard.type === "bookmark" ? (
@@ -572,7 +616,10 @@ export function ReviewCardStack({
                                 ) : (
                                     <>
                                         {topCard.chapterTitle && (
-                                            <div className="relative z-1 mb-2.5 text-[10px] font-mono uppercase tracking-widest text-[color:var(--color-text-muted)] text-center">
+                                            <div className={cn(
+                                                "relative z-1 mb-2.5 text-[10px] font-mono uppercase tracking-widest text-[color:var(--color-text-muted)] text-center",
+                                                showCardCloseButton && onClose && "px-8 sm:px-6"
+                                            )}>
                                                 {topCard.chapterTitle}
                                             </div>
                                         )}

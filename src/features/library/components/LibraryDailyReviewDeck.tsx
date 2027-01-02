@@ -1,7 +1,6 @@
 import { memo, useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
-import { X } from "lucide-react";
 import { useLibraryStore, useUIStore, useRssStore } from "../../../core/store";
 import { localDateKey } from "../../../core/lib/date-keys";
 import {
@@ -199,23 +198,14 @@ export const LibraryDailyReviewDeck = memo(function LibraryDailyReviewDeck({
             aria-label="Daily Review"
         >
             <div className="relative w-full shrink-0 max-w-[38rem] sm:max-w-[42rem] mx-auto my-auto px-1">
-                <button
-                    type="button"
-                    onClick={handleDismiss}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute top-2 right-2 sm:top-3 sm:right-3 z-[var(--z-sticky)] inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center text-[color:var(--color-text-muted)] hover:text-[color:var(--color-accent)] transition-colors touch-manipulation cursor-pointer"
-                    title="Dismiss for today (Esc)"
-                    aria-label="Dismiss for today"
-                >
-                    <X className="w-4 h-4" />
-                </button>
-
                 <ReviewCardStack
                     cards={dailyCards}
                     sources={sources}
                     onComplete={handleComplete}
                     onGoToSource={handleGoToSource}
                     onClose={handleDismiss}
+                    showCardCloseButton
+                    closeButtonLabel="Dismiss for today"
                     completionTitle="Daily Review Complete"
                     completionDescription={`You reviewed all ${dailyCards.length} daily highlights. A fresh deck will be curated tomorrow.`}
                     completionActionLabel="Done"

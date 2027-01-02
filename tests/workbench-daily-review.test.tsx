@@ -71,7 +71,9 @@ describe("Library Daily Highlights Deck & Refocused Workbench", () => {
             expect(document.body.textContent).toContain("True happiness is to enjoy the present.");
             expect(document.body.textContent).toContain("Letters from a Stoic");
             expect(document.body.textContent).toContain("Seneca");
-            expect(document.body.querySelector('button[aria-label="Dismiss for today"]')).not.toBeNull();
+            const dismissBtns = document.body.querySelectorAll('button[aria-label="Dismiss for today"]');
+            expect(dismissBtns.length).toBe(1);
+            expect(dismissBtns[0]?.closest(".cursor-grab")).not.toBeNull();
         });
 
         it("dismisses deck when close button is clicked and saves session snooze", () => {

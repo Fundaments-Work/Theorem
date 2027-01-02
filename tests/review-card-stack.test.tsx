@@ -427,6 +427,39 @@ describe("ReviewCardStack", () => {
         expect(completionCard).not.toBeNull();
         expect(completionCard?.className).toContain("border");
     });
+
+    it("embeds dismiss button inside the active card and mirrors it on the next card preview", () => {
+        const onClose = vi.fn();
+        const root = render(
+            <ReviewCardStack
+                cards={mockCards}
+                sources={mockSources}
+                onGoToSource={vi.fn()}
+                onClose={onClose}
+                showCardCloseButton
+                closeButtonLabel="Dismiss for today"
+            />
+        );
+
+        const closeButtons = root.querySelectorAll('button[aria-label="Dismiss for today"]');
+        expect(closeButtons.length).toBe(1);
+
+        const closeButton = closeButtons[0] as HTMLButtonElement;
+        const activeCard = root.querySelector(".cursor-grab") as HTMLElement;
+        expect(activeCard).not.toBeNull();
+        expect(activeCard.contains(closeButton)).toBe(true);
+
+        const hiddenPreview = root.querySelector('[aria-hidden="true"] svg');
+        expect(hiddenPreview).not.toBeNull();
+        expect(activeCard.contains(hiddenPreview!)).toBe(false);
+
+        act(() => {
+            closeButton.click();
+        });
+
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(root.textContent).toContain("The first great idea in this book.");
+    });
 });
 
 
