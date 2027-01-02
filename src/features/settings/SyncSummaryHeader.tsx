@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { RefreshCw, AlertTriangle, Check, Lock } from "lucide-react";
 import { Button } from "../../ui";
+import { isTauri } from "../../core/lib/env";
 import { cn, formatRelativeDate } from "../../core/lib/utils";
 import { syncService, type SyncServiceSnapshot } from "../../core/services/SyncService";
 
@@ -14,6 +15,8 @@ export function SyncSummaryHeader() {
     }, []);
 
     const isSyncing = snapshot.syncing;
+    const isNativeApp = isTauri();
+    const hasConfiguredTransport = snapshot.p2p.configured || snapshot.cloud.configured;
     const overallLabel =
         snapshot.overall === "syncing"
             ? "Syncing"
@@ -23,7 +26,9 @@ export function SyncSummaryHeader() {
                 ? "Attention Needed"
                 : snapshot.overall === "synced"
                   ? "Synced"
-                  : "Ready";
+                  : hasConfiguredTransport
+                    ? "Ready"
+                    : "Not set up";
 
     return (
         <div className="border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:p-5 space-y-4">
@@ -62,7 +67,13 @@ export function SyncSummaryHeader() {
                         </Button>
                     ) : (
                         <Button
-                            variant="primary"
+                            variant={hasConfiguredTransport ? "primary" : "default"}
+                            disabled={!hasConfiguredTransport}
+                            title={
+                                hasConfiguredTransport
+                                    ? undefined
+                                    : "Sign in to Cloud Sync or pair a device below"
+                            }
                             onClick={() => void syncService.syncNow()}
                             className="inline-flex items-center gap-1.5"
                         >
@@ -97,13 +108,15 @@ export function SyncSummaryHeader() {
                         Local Peer Devices
                     </p>
                     <p className="text-xs text-[color:var(--color-text-secondary)] [overflow-wrap:anywhere]">
-                        {snapshot.p2p.status === "syncing"
-                            ? "Syncing..."
-                            : snapshot.p2p.status === "error"
-                              ? snapshot.p2p.message || "Error"
-                              : snapshot.p2p.peerCount > 0
-                                ? `${snapshot.p2p.peerCount} paired device${snapshot.p2p.peerCount === 1 ? "" : "s"}`
-                                : "No paired devices"}
+                        {!isNativeApp
+                            ? "Desktop / mobile app only"
+                            : snapshot.p2p.status === "syncing"
+                              ? "Syncing..."
+                              : snapshot.p2p.status === "error"
+                                ? snapshot.p2p.message || "Error"
+                                : snapshot.p2p.peerCount > 0
+                                  ? `${snapshot.p2p.peerCount} paired device${snapshot.p2p.peerCount === 1 ? "" : "s"}`
+                                  : "No paired devices"}
                     </p>
                 </div>
             </div>

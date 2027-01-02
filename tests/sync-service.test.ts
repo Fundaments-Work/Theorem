@@ -70,7 +70,7 @@ const baseCloud = (overrides: Partial<SyncServiceSnapshot["cloud"]> = {}): SyncS
 });
 
 describe("SyncService summary precedence & unified orchestration", () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         h.mockIsTauri.mockReturnValue(true);
         h.mockPairedDevices.mockReset().mockResolvedValue([]);
         h.mockCloudStatus
@@ -81,6 +81,7 @@ describe("SyncService summary precedence & unified orchestration", () => {
         h.mockWebSyncNow.mockReset().mockResolvedValue(undefined);
         useUIStore.getState().setDeviceSyncStatus("idle");
         document.body.innerHTML = "";
+        await syncService.refresh();
     });
 
     it("enforces deterministic summary precedence: syncing > actionRequired > partialError > synced > idle", () => {
@@ -134,5 +135,18 @@ describe("SyncService summary precedence & unified orchestration", () => {
         await syncService.syncNow({ onNeedSetup });
         expect(onNeedSetup).toHaveBeenCalledTimes(1);
         expect(h.mockSyncAllPairedDevices).not.toHaveBeenCalled();
+    });
+
+    it("shows Not set up and disables Sync Now when neither transport is configured", async () => {
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        const root = createRoot(host);
+        await act(async () => root.render(createElement(SyncSummaryHeader)));
+        expect(host.textContent).toContain("Not set up");
+        const syncButton = Array.from(host.querySelectorAll("button")).find((b) =>
+            b.textContent?.includes("Sync Now"),
+        );
+        expect(syncButton?.disabled).toBe(true);
+        act(() => root.unmount());
     });
 });

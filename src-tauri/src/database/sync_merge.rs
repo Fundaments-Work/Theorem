@@ -610,10 +610,7 @@ fn upsert_sync_rss_article(
         .filter(|s| !s.is_empty());
     let feed_id = local_feed_id(connection, feed_id)?;
     let target_id = resolve_or_alias_local_article(connection, id, &feed_id, guid, url)?;
-    let progress = article
-        .get("progress")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
+    let progress = article.get("progress").and_then(|v| v.as_f64());
 
     // A blank row, hidden until the feed itself arrives: an article needs one.
     connection.execute(
@@ -645,7 +642,11 @@ fn upsert_sync_rss_article(
             is_saved = MAX(rss_articles.is_saved, excluded.is_saved),
             is_read = MAX(rss_articles.is_read, excluded.is_read),
             is_favorite = MAX(rss_articles.is_favorite, excluded.is_favorite),
-            progress = MAX(rss_articles.progress, excluded.progress),
+            progress = CASE
+                WHEN excluded.progress IS NULL THEN rss_articles.progress
+                WHEN rss_articles.progress IS NULL THEN excluded.progress
+                ELSE MAX(rss_articles.progress, excluded.progress)
+            END,
             guid = COALESCE(excluded.guid, rss_articles.guid),
             updated_at = unixepoch()
         "#,
@@ -1967,6 +1968,22 @@ fn merge_sync_entries_rows(
     }
 
     merge_library_state(connection, &collections, &collected_tombstones)?;
+
+    if !updated_rss_articles.is_empty()
+        || !deleted_rss_articles.is_empty()
+        || domains_updated
+            .iter()
+            .any(|d| d == "rss_feeds" || d == "rss_articles")
+    {
+        connection.execute(
+            "UPDATE rss_feeds
+             SET unread_count = (
+                 SELECT COUNT(*) FROM rss_articles
+                 WHERE rss_articles.feed_id = rss_feeds.id AND rss_articles.is_read = 0
+             )",
+            [],
+        )?;
+    }
 
     fn dedup(v: &mut Vec<String>) {
         let mut seen = std::collections::HashSet::new();

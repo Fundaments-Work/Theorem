@@ -399,9 +399,16 @@ fn run(command: Command, output: &Output, data_dir: &std::path::Path) -> i32 {
             }
         }
         // P2P sync needs the iroh engine, which runs inside a Tauri app context.
-        // `theorem sync cloud` runs directly against SQLite + Cloud Sync without a display.
+        // `theorem sync cloud` (and `theorem sync now --cloud`) run directly
+        // against SQLite + Cloud Sync without requiring a display.
         Command::Sync {
-            command: SyncCommand::Cloud,
+            command:
+                SyncCommand::Cloud
+                | SyncCommand::Now {
+                    device: None,
+                    p2p: false,
+                    cloud: true,
+                },
         } => {
             let ctx = match Ctx::open_at(data_dir) {
                 Ok(ctx) => ctx,

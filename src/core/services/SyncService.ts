@@ -141,12 +141,25 @@ export function deriveSyncOverallSummary(
     };
 }
 
+function extractErrorMessage(err: unknown): string {
+    if (err instanceof Error) return err.message;
+    if (
+        typeof err === "object"
+        && err !== null
+        && "message" in err
+        && typeof (err as { message?: unknown }).message === "string"
+    ) {
+        return (err as { message: string }).message;
+    }
+    return String(err);
+}
+
 function classifyCloudErrorAction(err: unknown): {
     action: SyncActionRequired;
     message: string;
 } {
     const kind = errorKind(err);
-    const raw = err instanceof Error ? err.message : String(err);
+    const raw = extractErrorMessage(err);
     const lower = raw.toLowerCase();
     if (kind === "rate_limited" || lower.includes("daily") || lower.includes("429")) {
         return { action: "rate_limited", message: FREE_DAILY_LIMIT_MESSAGE };
@@ -384,23 +397,38 @@ class UnifiedSyncService {
             ...this.snapshot.p2p,
             configured: devices.length > 0,
             peerCount: devices.length,
+            ...(devices.length === 0
+                ? { status: "idle" as const, actionRequired: "none" as const, message: undefined }
+                : {}),
         };
         const cloud: SyncServiceSnapshot["cloud"] = cloudStatus
-            ? {
-                ...this.snapshot.cloud,
-                configured: Boolean(cloudStatus.signedIn),
-                signedIn: Boolean(cloudStatus.signedIn),
-                keyUnlocked: Boolean(cloudStatus.keyUnlocked),
-                keyEpoch: cloudStatus.keyEpoch,
-                autoSync: cloudStatus.autoSync,
-                lastSyncedAt: cloudStatus.lastCloudSyncAt ?? this.snapshot.cloud.lastSyncedAt,
-                actionRequired:
-                    cloudStatus.signedIn && !cloudStatus.keyUnlocked
+            ? cloudStatus.signedIn
+                ? {
+                    ...this.snapshot.cloud,
+                    configured: true,
+                    signedIn: true,
+                    keyUnlocked: Boolean(cloudStatus.keyUnlocked),
+                    keyEpoch: cloudStatus.keyEpoch,
+                    autoSync: cloudStatus.autoSync,
+                    lastSyncedAt: cloudStatus.lastCloudSyncAt ?? this.snapshot.cloud.lastSyncedAt,
+                    actionRequired: !cloudStatus.keyUnlocked
                         ? "locked"
                         : this.snapshot.cloud.actionRequired === "locked"
                           ? "none"
                           : this.snapshot.cloud.actionRequired,
-            }
+                }
+                : {
+                    ...this.snapshot.cloud,
+                    configured: false,
+                    signedIn: false,
+                    keyUnlocked: false,
+                    keyEpoch: 0,
+                    autoSync: cloudStatus.autoSync,
+                    status: "idle",
+                    actionRequired: "none",
+                    rateLimited: false,
+                    message: undefined,
+                }
             : this.snapshot.cloud;
 
         this.updateTransports({
@@ -590,14 +618,17 @@ class UnifiedSyncService {
                 });
             }
         } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = extractErrorMessage(error);
             ui.setDeviceSyncStatus("error", message);
             const classified = classifyCloudErrorAction(error);
             this.updateTransports({
                 p2p: {
                     ...this.snapshot.p2p,
-                    status: pairedDevices.length > 0 ? "error" : "idle",
-                    message,
+                    status:
+                        pairedDevices.length > 0 && classified.action !== "rate_limited"
+                            ? "error"
+                            : "idle",
+                    message: classified.action === "rate_limited" ? undefined : message,
                 },
                 cloud: {
                     ...this.snapshot.cloud,

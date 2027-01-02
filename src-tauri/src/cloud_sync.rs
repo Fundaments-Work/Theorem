@@ -1464,26 +1464,55 @@ async fn fetch_external_objects(
 
 /// The markers of the entries this device holds exactly as it pulled them:
 /// the cloud has these, so they are not uploaded again.
+fn entries_equivalent_for_marker(key: &str, pulled: &str, local: &str) -> bool {
+    if pulled == local {
+        return true;
+    }
+    let (Ok(mut a), Ok(mut b)) = (
+        serde_json::from_str::<serde_json::Value>(pulled),
+        serde_json::from_str::<serde_json::Value>(local),
+    ) else {
+        return false;
+    };
+    if a == b {
+        return true;
+    }
+    // `unreadCount` is derived locally per device and omitted by web clients, and
+    // legacy/new peers may represent unread article progress as `null` or `0.0`.
+    if key.starts_with(sync_engine::RSS_FEED_KEY_PREFIX) {
+        if let (Some(oa), Some(ob)) = (a.as_object_mut(), b.as_object_mut()) {
+            oa.remove("unreadCount");
+            ob.remove("unreadCount");
+            return oa == ob;
+        }
+    } else if key.starts_with(sync_engine::RSS_ARTICLE_KEY_PREFIX) {
+        if let (Some(oa), Some(ob)) = (a.as_object_mut(), b.as_object_mut()) {
+            let norm_zero = |obj: &mut serde_json::Map<String, serde_json::Value>| {
+                if obj
+                    .get("progress")
+                    .is_some_and(|v| v.is_null() || v.as_f64() == Some(0.0))
+                {
+                    obj.remove("progress");
+                }
+            };
+            norm_zero(oa);
+            norm_zero(ob);
+            return oa == ob;
+        }
+    }
+    false
+}
+
 fn markers_of_pulled_entries(
     candidates: &[ProvisionCandidate],
     pulled: &HashMap<String, String>,
 ) -> Vec<(String, String)> {
-    let same = |a: &str, b: &str| {
-        a == b
-            || matches!(
-                (
-                    serde_json::from_str::<serde_json::Value>(a),
-                    serde_json::from_str::<serde_json::Value>(b),
-                ),
-                (Ok(a), Ok(b)) if a == b
-            )
-    };
     candidates
         .iter()
         .filter(|c| {
             pulled
                 .get(&c.key)
-                .is_some_and(|value| same(value, &c.value))
+                .is_some_and(|value| entries_equivalent_for_marker(&c.key, value, &c.value))
         })
         .map(|c| (c.key.clone(), c.marker.clone()))
         .collect()
@@ -6503,5 +6532,36 @@ mod tests {
             .unwrap();
         assert!(remote_meta.get("blobHash").is_none());
         assert_eq!(local_meta["blobHash"], "bb");
+    }
+
+    #[test]
+    fn markers_treat_pulled_rss_derived_defaults_as_equivalent() {
+        let pulled_feed =
+            r#"{"id":"f1","title":"Dispatch","url":"https://ex.com/feed.xml","unreadCount":4}"#;
+        let local_feed =
+            r#"{"id":"f1","title":"Dispatch","url":"https://ex.com/feed.xml","unreadCount":0}"#;
+        assert!(entries_equivalent_for_marker(
+            "rss_feed:f1",
+            pulled_feed,
+            local_feed
+        ));
+
+        let pulled_art =
+            r#"{"id":"a1","feedId":"f1","title":"T","url":"https://ex.com/1","progress":null}"#;
+        let local_art =
+            r#"{"id":"a1","feedId":"f1","title":"T","url":"https://ex.com/1","progress":0.0}"#;
+        assert!(entries_equivalent_for_marker(
+            "rss_article:a1",
+            pulled_art,
+            local_art
+        ));
+
+        let read_art =
+            r#"{"id":"a1","feedId":"f1","title":"T","url":"https://ex.com/1","progress":0.5}"#;
+        assert!(!entries_equivalent_for_marker(
+            "rss_article:a1",
+            pulled_art,
+            read_art
+        ));
     }
 }

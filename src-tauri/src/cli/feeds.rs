@@ -29,10 +29,117 @@ pub(super) enum FeedsCommand {
 // as the 1.6.0 app keeps them; parsing is the app's `rss_parser`. A removed
 // feed leaves a tombstone in the library store, as the app's `removeFeed`.
 
-/// How the app compares feed and article addresses (`normalizeUrl` in
-/// `rssStore.ts`): lower case, no trailing slashes.
-fn normalize_feed_url(url: &str) -> String {
-    url.trim().to_lowercase().trim_end_matches('/').to_string()
+/// Canonicalizes a feed or article URL identically to `normalizeFeedUrl` in
+/// `src/core/lib/rss-identity.ts`.
+fn normalize_feed_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower_head = trimmed.to_ascii_lowercase();
+    if lower_head.starts_with("http://") || lower_head.starts_with("https://") {
+        if let Ok(mut parsed) = url::Url::parse(trimmed) {
+            let _ = parsed.set_port(None);
+            parsed.set_fragment(None);
+            let mut kept: Vec<(String, String)> = parsed
+                .query_pairs()
+                .filter(|(k, _)| !is_tracking_param(k))
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            kept.sort_by(|(ka, va), (kb, vb)| ka.cmp(kb).then_with(|| va.cmp(vb)));
+            if kept.is_empty() {
+                parsed.set_query(None);
+            } else {
+                let mut pairs = parsed.query_pairs_mut();
+                pairs.clear();
+                for (k, v) in &kept {
+                    pairs.append_pair(k, v);
+                }
+            }
+            let collapsed = collapse_slashes(parsed.path());
+            let trimmed_path = collapsed.trim_end_matches('/');
+            let new_path = if trimmed_path.is_empty() {
+                "/"
+            } else {
+                trimmed_path
+            };
+            parsed.set_path(new_path);
+            return parsed.as_str().trim_end_matches('/').to_string();
+        }
+    }
+    lower_head.trim_end_matches('/').to_string()
+}
+
+fn is_tracking_param(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.starts_with("utm_")
+        || matches!(
+            lower.as_str(),
+            "fbclid" | "gclid" | "mc_cid" | "mc_eid" | "ref_src"
+        )
+}
+
+fn collapse_slashes(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push(ch);
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    out
+}
+
+fn is_http_or_https(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    trimmed.starts_with("http://") || trimmed.starts_with("https://")
+}
+
+fn sha256_hex_32(input: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(input.as_bytes());
+    hex::encode(&digest[..16])
+}
+
+fn derive_feed_id(feed_url: &str) -> String {
+    sha256_hex_32(&format!("feed:{}", normalize_feed_url(feed_url)))
+}
+
+fn canonical_article_identity(
+    guid: Option<&str>,
+    url: Option<&str>,
+    title: &str,
+    published_at: Option<i64>,
+) -> String {
+    if let Some(g) = guid.map(str::trim).filter(|s| !s.is_empty()) {
+        return if is_http_or_https(g) {
+            format!("url:{}", normalize_feed_url(g))
+        } else {
+            format!("guid:{g}")
+        };
+    }
+    if let Some(u) = url.map(str::trim).filter(|s| !s.is_empty()) {
+        return format!("url:{}", normalize_feed_url(u));
+    }
+    let pub_str = published_at.map(|v| v.to_string()).unwrap_or_default();
+    format!("fallback:{}|{pub_str}", title.trim())
+}
+
+fn derive_article_id(
+    feed_id: &str,
+    guid: Option<&str>,
+    url: Option<&str>,
+    title: &str,
+    published_at: Option<i64>,
+) -> String {
+    let identity = canonical_article_identity(guid, url, title, published_at);
+    sha256_hex_32(&format!("article:{feed_id}:{identity}"))
 }
 
 fn now_millis() -> i64 {
@@ -92,8 +199,16 @@ fn save_new_articles(
         if !known.insert(normalize_feed_url(&article.url)) {
             continue;
         }
+        let published_at = article.published_at.as_deref().and_then(parse_feed_date);
+        let article_id = derive_article_id(
+            feed_id,
+            article.guid.as_deref(),
+            Some(&article.url),
+            &article.title,
+            published_at,
+        );
         let row = crate::database::RssArticleDto {
-            id: uuid::Uuid::new_v4().to_string().into(),
+            id: article_id.into(),
             feed_id: feed_id.into(),
             guid: article.guid.clone(),
             title: article.title.clone(),
@@ -102,7 +217,7 @@ fn save_new_articles(
             summary: article.summary.clone(),
             content_source: None,
             image_url: article.image_url.clone(),
-            published_at: article.published_at.as_deref().and_then(parse_feed_date),
+            published_at,
             fetched_at: Some(fetched_at),
             is_read: false,
             is_favorite: false,
@@ -195,13 +310,13 @@ fn feeds_add(output: &Output, ctx: &Ctx, url: &str) -> i32 {
         Err(e) => return output.error(e),
     };
 
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = derive_feed_id(url);
     let now = now_millis();
     let saved = ctx.store.with_connection(|conn| {
         let tx =
             rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-        // As the app: an article already stored under another feed is not
-        // added twice.
+        // As the app: an article already stored under another active feed is not
+        // added twice, while archived articles (`__saved_articles__`) rebind cleanly.
         let mut feed = crate::database::RssFeedDto {
             id: id.as_str().into(),
             title: parsed.title.clone(),
@@ -216,9 +331,15 @@ fn feeds_add(output: &Output, ctx: &Ctx, url: &str) -> i32 {
         };
         // The feed row first: articles refer to it.
         crate::database::sqlite_save_rss_feed_inner(&tx, &feed)?;
-        let mut known = article_urls(&tx, None)?;
+        let mut known = {
+            let mut stmt =
+                tx.prepare("SELECT url FROM rss_articles WHERE feed_id <> '__saved_articles__'")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.map(|u| u.map(|s| normalize_feed_url(&s)))
+                .collect::<rusqlite::Result<std::collections::HashSet<String>>>()?
+        };
         let added = save_new_articles(&tx, &id, &parsed, &mut known, now)?;
-        feed.unread_count = added;
+        feed.unread_count = unread_count(&tx, &id)?;
         crate::database::sqlite_save_rss_feed_inner(&tx, &feed)?;
         tx.commit()?;
         Ok(added)
@@ -501,8 +622,9 @@ fn feeds_import(output: &Output, ctx: &Ctx, file: &std::path::Path) -> i32 {
                 skipped += 1;
                 continue;
             }
+            let feed_id = derive_feed_id(&item.xml_url);
             let feed_dto = crate::database::RssFeedDto {
-                id: uuid::Uuid::new_v4().to_string().into(),
+                id: feed_id.into(),
                 title: item.title.clone().into(),
                 url: item.xml_url.clone().into(),
                 site_url: item.html_url.clone().map(Into::into),
@@ -600,4 +722,42 @@ fn xml_escape(val: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_feed_and_article_ids_match_canonical_normalization() {
+        let f1 = derive_feed_id("https://example.com/rss/?utm_source=test");
+        let f2 = derive_feed_id("HTTPS://EXAMPLE.COM/rss");
+        assert_eq!(f1.len(), 32);
+        assert_eq!(f1, f2);
+
+        let a1 = derive_article_id(
+            &f1,
+            Some("urn:uuid:ABC-123"),
+            Some("https://example.com/post/1/"),
+            "Post 1",
+            None,
+        );
+        let a2 = derive_article_id(
+            &f2,
+            Some("urn:uuid:ABC-123"),
+            Some("https://example.com/post/1?fbclid=xyz"),
+            "Post 1",
+            None,
+        );
+        assert_eq!(a1, a2);
+        // Non-URL GUID preserves case.
+        let a_lower = derive_article_id(
+            &f2,
+            Some("urn:uuid:abc-123"),
+            Some("https://example.com/post/1"),
+            "Post 1",
+            None,
+        );
+        assert_ne!(a1, a_lower);
+    }
 }
