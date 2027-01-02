@@ -53,6 +53,22 @@ export function extractTocItems(rawToc: unknown): TocItem[] {
     return convertToc(rawToc as Array<{ label?: string; href?: string; subitems?: unknown[] }>);
 }
 
+function resolveSystemInsetPx(side: "top" | "bottom"): number {
+    if (typeof window === "undefined" || typeof document === "undefined") return 0;
+    const style = getComputedStyle(document.documentElement);
+    const candidates = [
+        style.getPropertyValue(`--system-inset-${side}`),
+        style.getPropertyValue(`--safe-area-${side}`),
+    ];
+    for (const raw of candidates) {
+        const parsed = Number.parseFloat(raw.trim());
+        if (Number.isFinite(parsed) && parsed > 0) {
+            return Math.min(parsed, 512);
+        }
+    }
+    return 0;
+}
+
 export function applyRendererLayoutAttributes(params: {
     renderer: { setAttribute: (name: string, val: string) => void; removeAttribute: (name: string) => void };
     flow: ReadingFlow;
@@ -87,8 +103,13 @@ export function applyRendererLayoutAttributes(params: {
     renderer.setAttribute("max-block-size", "800px");
     // The page band above and below the text. On desktop the reader toolbar
     // (45px) sits over the top of the page, so the paginator's default 48px
-    // left the first line almost touching it.
-    renderer.setAttribute("margin", isMobileViewport ? "48px" : "72px");
+    // left the first line almost touching it. On edge-to-edge mobile (Android 15+),
+    // system bar insets add to the overlaid WindowTitlebar and must be cleared too.
+    const topInset = isMobileViewport ? resolveSystemInsetPx("top") : 0;
+    const bottomInset = isMobileViewport ? resolveSystemInsetPx("bottom") : 0;
+    const insetMargin = Math.max(topInset, bottomInset);
+    const mobileMargin = insetMargin > 0 ? Math.max(48, Math.ceil(insetMargin + 56)) : 48;
+    renderer.setAttribute("margin", isMobileViewport ? `${mobileMargin}px` : "72px");
     if (currentSettings?.enableAnimations) {
         renderer.setAttribute("animated", "");
     } else {
@@ -247,6 +268,20 @@ export function buildFoliateStyles(params: {
         }
     `;
 
+    const isMobileViewport = typeof window !== "undefined"
+        && window.matchMedia("(max-width: 768px)").matches;
+    const scrolledSafeTop = flow === "scroll" && isMobileViewport
+        ? Math.max(56, Math.ceil(resolveSystemInsetPx("top") + 52))
+        : 0;
+    const scrolledSafeBottom = flow === "scroll" && isMobileViewport
+        ? Math.max(24, Math.ceil(resolveSystemInsetPx("bottom") + 16))
+        : 0;
+    const scrolledSafePaddingCSS = scrolledSafeTop > 0
+        ? `
+            padding-top: ${scrolledSafeTop}px !important;
+            padding-bottom: ${scrolledSafeBottom}px !important;`
+        : "";
+
     const customCSS = `
         @namespace epub "http://www.idpf.org/2007/ops";
 
@@ -275,7 +310,7 @@ export function buildFoliateStyles(params: {
                 letter-spacing: inherit !important;
                 word-spacing: inherit !important;
                 column-count: auto !important;
-                column-width: auto !important;
+                column-width: auto !important;${scrolledSafePaddingCSS}
             }
 
             ${fontSizeOverrideCSS}

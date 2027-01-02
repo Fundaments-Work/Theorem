@@ -48,11 +48,16 @@ export function startSystemInsets(read: () => Promise<SystemInsets> = () => invo
         if (!document.hidden) refresh();
     };
     refresh();
+    // Android WebView may attach the decorView insets slightly after initial mount.
+    const rafId = window.requestAnimationFrame(refresh);
+    const settleTimer = window.setTimeout(refresh, 250);
     window.addEventListener("resize", refresh);
     window.addEventListener("orientationchange", refresh);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
         stopped = true;
+        window.cancelAnimationFrame(rafId);
+        window.clearTimeout(settleTimer);
         window.removeEventListener("resize", refresh);
         window.removeEventListener("orientationchange", refresh);
         document.removeEventListener("visibilitychange", onVisibility);

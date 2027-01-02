@@ -553,12 +553,16 @@ class FolderScanPlugin(private val activity: Activity) : Plugin(activity) {
   fun systemInsets(invoke: Invoke) {
     activity.runOnUiThread {
       val response = JSObject()
-      val insets = ViewCompat.getRootWindowInsets(activity.window.decorView)
+      val rootInsets = ViewCompat.getRootWindowInsets(activity.window.decorView)
+      val insets = rootInsets
         ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      val gestureBottom = rootInsets
+        ?.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures())
+        ?.bottom ?: 0
       val density = activity.resources.displayMetrics.density
       response.put("top", (insets?.top ?: 0) / density)
       response.put("right", (insets?.right ?: 0) / density)
-      response.put("bottom", (insets?.bottom ?: 0) / density)
+      response.put("bottom", maxOf(insets?.bottom ?: 0, gestureBottom) / density)
       response.put("left", (insets?.left ?: 0) / density)
       invoke.resolve(response)
     }

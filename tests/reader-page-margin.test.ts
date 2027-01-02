@@ -29,4 +29,13 @@ describe("reader page margin", () => {
     it("keeps the paginator default on phones", () => {
         expect(applyWith(true).get("margin")).toBe("48px");
     });
+
+    it("adds edge-to-edge system bar clearance on phones when --system-inset-top is set", () => {
+        document.documentElement.style.setProperty("--system-inset-top", "52px");
+        try {
+            expect(parseInt(applyWith(true).get("margin") ?? "0", 10)).toBeGreaterThanOrEqual(108);
+        } finally {
+            document.documentElement.style.removeProperty("--system-inset-top");
+        }
+    });
 });
