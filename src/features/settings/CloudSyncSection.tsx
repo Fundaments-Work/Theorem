@@ -710,7 +710,7 @@ export function CloudSyncSection() {
                     <Cloud className="w-5 h-5" />
                 </div>
                 <div>
-                    <h2 className="text-[color:var(--color-text-primary)]">Theorem Cloud Sync</h2>
+                    <h2 className="text-[color:var(--color-text-primary)]">Cloud Sync</h2>
                 </div>
             </div>
 

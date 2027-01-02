@@ -570,7 +570,7 @@ export function DeviceSyncSection() {
     if (!available) {
         return (
             <Section
-                title="Device Sync"
+                title="Local Peer Devices"
                 description="Sync your library, progress and highlights directly between your devices, on any network"
                 icon={<Smartphone className="w-5 h-5" />}
             >
@@ -586,7 +586,7 @@ export function DeviceSyncSection() {
 
     return (
         <Section
-            title="Device Sync"
+            title="Local Peer Devices"
             description="Sync your library, progress and highlights directly between your devices, on any network"
             icon={<Smartphone className="w-5 h-5" />}
         >

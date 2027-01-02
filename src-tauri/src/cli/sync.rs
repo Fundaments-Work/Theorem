@@ -10,10 +10,16 @@ pub(super) enum SyncCommand {
     Pair { code: String },
     /// Unpair a device by id
     Unpair { device_id: String },
-    /// Run a sync round now (all paired devices, or one)
+    /// Run a sync round now (all configured transports, or filtered by flag/device)
     Now {
         #[arg(long)]
         device: Option<String>,
+        /// Run peer-to-peer local sync only
+        #[arg(long)]
+        p2p: bool,
+        /// Run Theorem Cloud Sync only
+        #[arg(long)]
+        cloud: bool,
     },
     /// Run a Theorem Cloud Sync round now (headless)
     Cloud,
@@ -27,7 +33,9 @@ pub(super) fn run_sync(output: &Output, app: &tauri::AppHandle, command: SyncCom
         SyncCommand::Status => sync_status(output, app),
         SyncCommand::Pair { code } => sync_pair(output, app, &code),
         SyncCommand::Unpair { device_id } => sync_unpair(output, app, &device_id),
-        SyncCommand::Now { device } => sync_now(output, app, device.as_deref()),
+        SyncCommand::Now { device, p2p, cloud } => {
+            sync_now(output, app, device.as_deref(), p2p, cloud)
+        }
         SyncCommand::Cloud => {
             let Some(store) = tauri::Manager::path(app)
                 .app_data_dir()
@@ -163,29 +171,45 @@ fn sync_unpair(output: &Output, app: &tauri::AppHandle, device_id: &str) -> i32 
     }
 }
 
-fn sync_now(output: &Output, app: &tauri::AppHandle, device: Option<&str>) -> i32 {
-    let devices = match block_on(|| {
-        tokio::time::timeout(
-            SYNC_COMMAND_TIMEOUT,
-            crate::sync_commands::get_paired_devices(app.clone()),
-        )
-    }) {
-        Ok(Ok(devices)) => devices,
-        Ok(Err(e)) => return output.error(&e),
-        Err(_) => return output.error("paired device lookup timed out"),
-    };
+fn sync_now(
+    output: &Output,
+    app: &tauri::AppHandle,
+    device: Option<&str>,
+    p2p_only: bool,
+    cloud_only: bool,
+) -> i32 {
+    if device.is_some() && cloud_only && !p2p_only {
+        return output.error("--device cannot be combined with --cloud");
+    }
+    let include_p2p = p2p_only || !cloud_only;
+    let include_cloud = (cloud_only || !p2p_only) && device.is_none();
 
-    let targets: Vec<String> = match device {
-        Some(id) => {
-            if !devices.iter().any(|d| d.device_id == id) {
-                return output.error(format!("device '{id}' is not paired"));
+    let targets: Vec<String> = if include_p2p {
+        let devices = match block_on(|| {
+            tokio::time::timeout(
+                SYNC_COMMAND_TIMEOUT,
+                crate::sync_commands::get_paired_devices(app.clone()),
+            )
+        }) {
+            Ok(Ok(devices)) => devices,
+            Ok(Err(e)) => return output.error(&e),
+            Err(_) => return output.error("paired device lookup timed out"),
+        };
+
+        match device {
+            Some(id) => {
+                if !devices.iter().any(|d| d.device_id == id) {
+                    return output.error(format!("device '{id}' is not paired"));
+                }
+                vec![id.to_string()]
             }
-            vec![id.to_string()]
+            None => devices.iter().map(|d| d.device_id.clone()).collect(),
         }
-        None => devices.iter().map(|d| d.device_id.clone()).collect(),
+    } else {
+        Vec::new()
     };
 
-    let cloud_ready = if device.is_none() {
+    let cloud_ready = if include_cloud {
         tauri::Manager::path(app)
             .app_data_dir()
             .ok()
@@ -201,7 +225,12 @@ fn sync_now(output: &Output, app: &tauri::AppHandle, device: Option<&str>) -> i3
     };
 
     if targets.is_empty() && cloud_ready.is_none() {
-        output.note("no paired devices or unlocked Cloud Sync to sync with");
+        let note = match (include_p2p, include_cloud) {
+            (true, false) => "no paired devices to sync with",
+            (false, true) => "Cloud Sync is not signed in and unlocked",
+            _ => "no paired devices or unlocked Cloud Sync to sync with",
+        };
+        output.note(note);
         return 0;
     }
 
