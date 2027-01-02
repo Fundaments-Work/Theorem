@@ -52,7 +52,9 @@ pub struct RustSyncRoundReport {
     pub hydrate: HydrateReport,
 }
 
-fn doc_deletion_to_tombstone_entry(deletion: &DeletedDocKey) -> Option<(String, String)> {
+pub(super) fn doc_deletion_to_tombstone_entry(
+    deletion: &DeletedDocKey,
+) -> Option<(String, String)> {
     let (entity_type, entity_id) = if deletion.key.starts_with("anno:") {
         ("annotation", sync_engine::annotation_id_of(&deletion.key)?)
     } else if let Some(id) = deletion.key.strip_prefix("book:") {

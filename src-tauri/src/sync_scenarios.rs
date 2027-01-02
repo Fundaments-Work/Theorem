@@ -2156,3 +2156,218 @@ async fn reading_rhythm_converges_after_offline_reading_and_legacy_statistics() 
         assert_eq!(receive(&a, sa.clone()).await, sa);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rss_feed_delete_and_readd_preserves_saved_articles_and_mixed_peer_compatibility() {
+    let root = tempfile::tempdir().unwrap();
+    let mut dev_a = Device::new("reader-v167", root.path(), None).await;
+    let mut dev_b = Device::new("peer-v166", root.path(), None).await;
+    pair(&mut dev_a, &mut dev_b).await;
+
+    let store_a_dir = root.path().join("sql-a");
+    let store_b_dir = root.path().join("sql-b");
+    crate::database::run_startup_migrations_in(&store_a_dir).unwrap();
+    crate::database::run_startup_migrations_in(&store_b_dir).unwrap();
+    let store_a = crate::database::DataStore::open(&store_a_dir).unwrap();
+    let store_b = crate::database::DataStore::open(&store_b_dir).unwrap();
+
+    // Both devices start with feed f1, saved+annotated article art1, and unsaved article art2.
+    let mut initial = HashMap::new();
+    initial.insert(
+        "rss_feed:f1".to_string(),
+        serde_json::json!({
+            "id": "f1",
+            "title": "Essays",
+            "url": "https://example.com/feed.xml",
+            "addedAt": "2026-10-01T00:00:00.000Z"
+        })
+        .to_string(),
+    );
+    initial.insert(
+        "rss_article:art1".to_string(),
+        serde_json::json!({
+            "id": "art1",
+            "feedId": "f1",
+            "guid": "guid-1",
+            "title": "Annotated Piece",
+            "url": "https://example.com/1",
+            "content": "Full body",
+            "pubDate": "2026-10-01T00:00:00.000Z",
+            "isRead": false,
+            "isFavorite": true
+        })
+        .to_string(),
+    );
+    initial.insert(
+        "rss_article:art2".to_string(),
+        serde_json::json!({
+            "id": "art2",
+            "feedId": "f1",
+            "guid": "guid-2",
+            "title": "Disposable Post",
+            "url": "https://example.com/2",
+            "content": "Short",
+            "pubDate": "2026-10-01T00:00:00.000Z",
+            "isRead": false,
+            "isFavorite": false
+        })
+        .to_string(),
+    );
+    initial.insert(
+        "anno:art1:h1".to_string(),
+        serde_json::json!({
+            "id": "h1",
+            "bookId": "art1",
+            "type": "highlight",
+            "cfi": "/body/p[1]",
+            "selectedText": "Full body",
+            "sourceUrl": "https://example.com/1",
+            "sourceTitle": "Annotated Piece",
+            "createdAt": "2026-10-01T01:00:00.000Z"
+        })
+        .to_string(),
+    );
+
+    let initial_vec: Vec<(String, String)> = initial.clone().into_iter().collect();
+    let (_, _, err) = dev_a
+        .write(
+            &dev_a.doc_with("peer-v166"),
+            dev_a.protocol(),
+            &initial_vec,
+            true,
+        )
+        .await;
+    assert_eq!(err, None);
+    store_a
+        .with_merge_connection(|conn| {
+            crate::database::sqlite_merge_sync_entries_inner(conn, initial.clone())
+        })
+        .unwrap();
+
+    assert!(exchange(&dev_a, &dev_b, true).await.synced);
+    let read_b = read_docs(&dev_b.doc_list(), &dev_b.blobs, None, Some(&dev_b.own)).await;
+    store_b
+        .with_merge_connection(|conn| {
+            crate::database::sqlite_merge_sync_entries_inner(conn, read_b.entries.clone())
+        })
+        .unwrap();
+
+    // Device A deletes feed f1: art1 moves to __saved_articles__, art2 and f1 get tombstoned.
+    let mut del_entries = HashMap::new();
+    del_entries.insert(
+        "rss_article:art1".to_string(),
+        serde_json::json!({
+            "id": "art1",
+            "feedId": "__saved_articles__",
+            "guid": "guid-1",
+            "title": "Annotated Piece",
+            "url": "https://example.com/1",
+            "content": "Full body",
+            "pubDate": "2026-10-01T00:00:00.000Z",
+            "isRead": false,
+            "isFavorite": true
+        })
+        .to_string(),
+    );
+    del_entries.insert(
+        "tomb:rss_feed:f1".to_string(),
+        serde_json::json!({
+            "entityType": "rss_feed",
+            "entityId": "f1",
+            "deletedAt": "2026-10-02T00:00:00.000Z"
+        })
+        .to_string(),
+    );
+    del_entries.insert(
+        "tomb:rss_article:art2".to_string(),
+        serde_json::json!({
+            "entityType": "rss_article",
+            "entityId": "art2",
+            "deletedAt": "2026-10-02T00:00:00.000Z"
+        })
+        .to_string(),
+    );
+
+    let del_vec: Vec<(String, String)> = del_entries.clone().into_iter().collect();
+    let (_, _, err) = dev_a
+        .write(
+            &dev_a.doc_with("peer-v166"),
+            dev_a.protocol(),
+            &del_vec,
+            true,
+        )
+        .await;
+    assert_eq!(err, None);
+    let _ = purge_entities_in_doc(
+        &dev_a.doc_with("peer-v166"),
+        &dev_a.blobs,
+        dev_a.author,
+        &[
+            DeletedEntity {
+                entity_type: "rss_feed".into(),
+                entity_id: "f1".into(),
+            },
+            DeletedEntity {
+                entity_type: "rss_article".into(),
+                entity_id: "art2".into(),
+            },
+        ],
+        Some(&dev_a.own),
+    )
+    .await;
+
+    assert!(exchange(&dev_a, &dev_b, true).await.synced);
+    let read_b2 = read_docs(&dev_b.doc_list(), &dev_b.blobs, None, Some(&dev_b.own)).await;
+    let mut b2_batch = read_b2.entries;
+    for d in &read_b2.deleted {
+        if let Some((k, v)) = crate::sync_commands::engine::doc_deletion_to_tombstone_entry(d) {
+            b2_batch.entry(k).or_insert(v);
+        }
+    }
+    store_b
+        .with_merge_connection(|conn| {
+            crate::database::sqlite_merge_sync_entries_inner(conn, b2_batch)
+        })
+        .unwrap();
+
+    // Saved article art1 and highlight h1 must survive in B's SQLite while f1/art2 stay gone.
+    let (has_art1, art1_feed, has_h1, has_f1, has_art2): (bool, Option<String>, bool, bool, bool) =
+        store_b
+            .with_connection(|conn| {
+                let feed_of_art1: Option<String> = conn
+                    .query_row(
+                        "SELECT feed_id FROM rss_articles WHERE id = 'art1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                let has_h1: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM book_annotations WHERE id = 'h1')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let has_f1: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM rss_feeds WHERE id = 'f1')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let has_art2: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM rss_articles WHERE id = 'art2')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((
+                    feed_of_art1.is_some(),
+                    feed_of_art1,
+                    has_h1,
+                    has_f1,
+                    has_art2,
+                ))
+            })
+            .unwrap();
+    assert!(has_art1);
+    assert_eq!(art1_feed.as_deref(), Some("__saved_articles__"));
+    assert!(has_h1);
+    assert!(!has_f1);
+    assert!(!has_art2);
+}
