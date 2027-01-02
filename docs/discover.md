@@ -233,14 +233,16 @@ no longer exists falls back to it.
 
 ```
 CatalogBookCard / OpdsEntrySheet ("Add to Library")
-  │  useCatalogDownload  (toast with progress, success action "Open Library")
+  │  useCatalogDownload  (toast with progress, "Open Library", or "Open in Browser" on interactiveRequired)
   ▼
 OpdsService.loadDetail (partial entries) → OpdsService.download(acquisition)
-  │  desktop/mobile: opds_download → importBooksIncremental([path]) → addBook
-  │  web:            fetch → HTML guard → File → importBooksFromFilesIncremental → addBook
+  │  desktop/mobile: opds_download → HTML/magic-byte validation → importBooksIncremental([path]) → addBook
+  │  web:            fetch → HTML/magic-byte validation → File → importBooksFromFilesIncremental → addBook
   ▼
 Library  (same import pipeline as "Add Books": metadata, cover extraction, duplicates)
 ```
+
+Before parsing or saving a downloaded book, `theorem-core::opds` excludes `text/*`, `image/*`, HTML/XHTML, and OPDS JSON MIME types ahead of extension sniffing (`format_of`), and both `opds_net.rs` and `OpdsService.ts` validate `Content-Type` and inspect head magic bytes per format (`PK` ZIP for EPUB/CBZ, `%PDF-` for PDF, `Rar!` for CBR, `BOOKMOBI`/`TEXtREAd` for MOBI, XML/`PK` for FB2). When an upstream host returns an HTML verification or download gateway page instead of a binary book, Theorem rejects it with typed `interactiveRequired` (`OpdsError`) rather than corrupting the library and offers a credential-stripped **Open in Browser** action in the toast. `"unsupported"` catalog responses bypass the built-in offline cache fallback so server errors are not masked by stale home feeds.
 
 ## Covers, virtualization, offline
 

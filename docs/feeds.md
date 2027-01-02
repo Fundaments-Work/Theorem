@@ -68,9 +68,13 @@ Opened articles are converted to a synthetic EPUB (`convertArticleToEpubBlob`) a
 - **Synthetic book ID**: `rss:<articleId>` — allows annotations to use the same data model
 - **Per-article annotations**: Highlights and notes work the same way as in books
 
-## Loading at Startup
+## Loading at Startup & Deterministic Identity
 
 SQLite holds the feeds and articles; the persisted store only fills the screen until they are read. At startup old articles are cleaned up first, then SQLite is read, and persisted articles it no longer has are dropped. A persisted feed missing from SQLite and not deleted (received by a version before 1.6.6) is stored.
+
+- **Deterministic IDs (`src/core/lib/rss-identity.ts`):** Newly imported feeds derive `deriveFeedId(feedUrl)` from normalized feed URLs and `deriveArticleId(feedId, guid, url)` from extracted RSS `<guid>` / Atom `<id>` (kept in `rss_articles.guid`) or canonical URLs, so deleting and re-adding the same feed converges instead of creating orphan IDs.
+- **Highlight survival & source fallbacks:** Deleting a feed archives annotated, saved, or favorited articles under the synthetic `__saved_articles__` feed (`rss_feeds`), clears stale tombstones and reclaims archived rows when the feed is re-added, and stores `sourceUrl` / `sourceTitle` on new `rss:` annotations as a rendering fallback. Sync merges (`database/sync_merge.rs`) also coalesce matching legacy UUID rows (`rss_article_alias:`) and remap `rss:` annotations in SQLite.
+- **Mobile & source actions (`FeedsPage.tsx`):** The **Unread / Read** toggle wraps below the title on narrow viewports so long feed headings are not hidden, and header clearing (`Trash2`) is shown only when an individual feed with articles is selected.
 
 ## Store Constraints
 
