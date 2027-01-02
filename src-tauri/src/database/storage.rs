@@ -257,6 +257,7 @@ mod tests {
             &RssArticleDto {
                 id: "a1".into(),
                 feed_id: "f1".into(),
+                guid: None,
                 title: "Article".into(),
                 author: None,
                 url: "https://example.com/a1".into(),

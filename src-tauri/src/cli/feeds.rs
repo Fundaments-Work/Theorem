@@ -95,6 +95,7 @@ fn save_new_articles(
         let row = crate::database::RssArticleDto {
             id: uuid::Uuid::new_v4().to_string().into(),
             feed_id: feed_id.into(),
+            guid: article.guid.clone(),
             title: article.title.clone(),
             author: article.author.clone(),
             url: article.url.clone(),

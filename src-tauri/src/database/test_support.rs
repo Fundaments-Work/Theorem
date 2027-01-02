@@ -83,6 +83,7 @@ pub(super) fn setup_db() -> Connection {
         CREATE TABLE IF NOT EXISTS rss_articles (
             id TEXT PRIMARY KEY,
             feed_id TEXT NOT NULL,
+            guid TEXT,
             title TEXT NOT NULL,
             author TEXT,
             url TEXT NOT NULL,

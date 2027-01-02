@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import { toast } from "sonner";
 import { vocabularyTermFromLookup, type DictionaryLookupResult } from "../../../core/services/DictionaryService";
+import { getRssArticleById, useRssStore } from "../../../core/store";
 import type { Annotation, DocLocation, HighlightColor, VocabularyTerm } from "../../../core/types";
 import type { ReaderViewportHandle } from "../components/ReaderViewport";
 import { findAnnotationForSelection, findMergeTargets, pickVisibleAnchorRect, unionCfis } from "../foliate/selection-anchor";
@@ -34,6 +35,20 @@ export interface UseReaderAnnotationsAndDictionaryParams {
         timestamp: number;
     } | null>;
     debug: (...args: unknown[]) => void;
+}
+
+function rssSourceMetadata(docId: string | null): { sourceUrl?: string; sourceTitle?: string } {
+    if (!docId?.startsWith("rss:")) return {};
+    const articleId = docId.slice(4);
+    const { currentArticle, articles } = useRssStore.getState();
+    const article = currentArticle?.id === articleId
+        ? currentArticle
+        : getRssArticleById(articles, articleId);
+    if (!article) return {};
+    return {
+        ...(article.url ? { sourceUrl: article.url } : {}),
+        ...(article.title ? { sourceTitle: article.title } : {}),
+    };
 }
 
 export function useReaderAnnotationsAndDictionary({
@@ -394,6 +409,7 @@ export function useReaderAnnotationsAndDictionary({
                         referenceId: annotation.referenceId || activeDocId,
                         chapterTitle: annotation.chapterTitle || chapterInfo.chapterTitle,
                         chapterIndex: annotation.chapterIndex ?? chapterInfo.chapterIndex,
+                        ...rssSourceMetadata(activeDocId),
                     };
 
                     addAnnotation(annotationWithBookId);
@@ -509,6 +525,7 @@ export function useReaderAnnotationsAndDictionary({
                 noteContent: noteContent || undefined,
                 chapterTitle: chapterInfo.chapterTitle,
                 chapterIndex: chapterInfo.chapterIndex,
+                ...rssSourceMetadata(activeDocId),
                 createdAt: new Date(),
             };
 
@@ -560,6 +577,7 @@ export function useReaderAnnotationsAndDictionary({
             selectedText,
             chapterTitle: chapterInfo.chapterTitle,
             chapterIndex: chapterInfo.chapterIndex,
+            ...rssSourceMetadata(activeDocId),
             createdAt: new Date(),
         };
 
@@ -593,6 +611,7 @@ export function useReaderAnnotationsAndDictionary({
                 selectedText: location.tocItem?.label || `Page ${location.pageInfo?.currentPage || 0}`,
                 chapterTitle: chapterInfo.chapterTitle,
                 chapterIndex: chapterInfo.chapterIndex,
+                ...rssSourceMetadata(activeDocId),
                 createdAt: new Date(),
             };
 

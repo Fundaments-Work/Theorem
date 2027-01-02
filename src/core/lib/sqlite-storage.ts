@@ -421,6 +421,7 @@ export interface SqliteRssFeed {
 export interface SqliteRssArticle {
     id: string;
     feedId: string;
+    guid?: string;
     title: string;
     author?: string;
     url: string;

@@ -3,6 +3,7 @@ import { BOOK_EDITABLE_FIELDS } from "./book-edit-stamp";
 import { calculateCurrentStreak, calculateLongestStreak } from "./statistics";
 import { isSafeImageUrl, isSafeWebUrl } from "./url-safety";
 import { normalizeTombstone } from "./tombstone-format";
+import { ARCHIVE_FEED_ID, normalizeFeedUrl } from "./rss-identity";
 
 import type {
     Book,
@@ -489,26 +490,54 @@ function mergeMeanings(
     return [...byProvider.values()];
 }
 
+function tombstoneDeletedAtMap(
+    tombstones: DeletionTombstone[],
+    types: ReadonlyArray<string>,
+): Map<string, number> {
+    const typeSet = new Set(types);
+    const map = new Map<string, number>();
+    for (const t of tombstones) {
+        if (!typeSet.has(t.entityType)) continue;
+        const ts = toEpoch(t.deletedAt);
+        const prev = map.get(t.entityId);
+        if (prev === undefined || ts > prev) {
+            map.set(t.entityId, ts);
+        }
+    }
+    return map;
+}
+
+function isFeedRevivedAfterTombstone(
+    feed: RssFeed,
+    deletedAtById: Map<string, number>,
+): boolean {
+    const deletedAt = deletedAtById.get(feed.id);
+    if (deletedAt === undefined) return true;
+    const addedAt = toEpoch(feed.addedAt);
+    return addedAt > 0 && addedAt > deletedAt;
+}
+
 export function mergeRssFeeds(
     incoming: RssFeed[],
     existing: RssFeed[],
     tombstones: DeletionTombstone[] = [],
 ): { feeds: RssFeed[]; feedIdMap: Map<string, string> } {
-    const deletedFeedIds = tombstoneIdSet(tombstones, "feed");
+    const deletedFeedAt = tombstoneDeletedAtMap(tombstones, ["feed", "rss_feed"]);
     const byUrl = new Map<string, RssFeed>();
     const feedIdMap = new Map<string, string>();
 
     for (const feed of existing) {
-        if (deletedFeedIds.has(feed.id)) continue;
-        byUrl.set(feed.url, feed);
+        if (!isFeedRevivedAfterTombstone(feed, deletedFeedAt)) continue;
+        byUrl.set(normalizeFeedUrl(feed.url), feed);
     }
 
     for (const inc of incoming) {
-        if (deletedFeedIds.has(inc.id)) continue;
+        if (!isFeedRevivedAfterTombstone(inc, deletedFeedAt)) continue;
 
-        const match = byUrl.get(inc.url);
+        const normUrl = normalizeFeedUrl(inc.url);
+        const match = byUrl.get(normUrl);
         if (!match) {
-            byUrl.set(inc.url, inc);
+            byUrl.set(normUrl, inc);
             continue;
         }
 
@@ -525,11 +554,38 @@ export function mergeRssFeeds(
                 toEpoch(inc.lastFetched) > toEpoch(match.lastFetched)
                     ? inc.lastFetched
                     : match.lastFetched,
+            addedAt:
+                toEpoch(inc.addedAt) > toEpoch(match.addedAt)
+                    ? inc.addedAt
+                    : match.addedAt,
         };
-        byUrl.set(inc.url, merged);
+        byUrl.set(normUrl, merged);
     }
 
     return { feeds: [...byUrl.values()], feedIdMap };
+}
+
+function findMatchingArticleKey(
+    article: RssArticle,
+    byId: Map<string, RssArticle>,
+): string | undefined {
+    if (byId.has(article.id)) return article.id;
+    const guid = article.guid?.trim();
+    const normUrl = article.url ? normalizeFeedUrl(article.url) : "";
+    for (const [key, existing] of byId.entries()) {
+        if (
+            existing.feedId !== article.feedId &&
+            existing.feedId !== ARCHIVE_FEED_ID &&
+            article.feedId !== ARCHIVE_FEED_ID
+        ) {
+            continue;
+        }
+        if (guid && existing.guid?.trim() === guid) return key;
+        if (normUrl && existing.url && normalizeFeedUrl(existing.url) === normUrl) {
+            return key;
+        }
+    }
+    return undefined;
 }
 
 export function mergeRssArticles(
@@ -538,39 +594,63 @@ export function mergeRssArticles(
     feedIdMap?: Map<string, string>,
     tombstones: DeletionTombstone[] = [],
 ): RssArticle[] {
-    const deletedFeedIds = tombstoneIdSet(tombstones, "feed");
-    const deletedArticleIds = tombstoneIdSet(tombstones, "rss_article");
+    const deletedFeedAt = tombstoneDeletedAtMap(tombstones, ["feed", "rss_feed"]);
+    const deletedArticleAt = tombstoneDeletedAtMap(tombstones, ["rss_article"]);
     const byId = new Map<string, RssArticle>();
 
+    const isArticleAlive = (article: RssArticle, feedId: string) => {
+        const artDel = deletedArticleAt.get(article.id);
+        if (artDel !== undefined && toEpoch(article.fetchedAt) <= artDel) {
+            return false;
+        }
+        if (feedId === ARCHIVE_FEED_ID) return true;
+        const feedDel = deletedFeedAt.get(feedId);
+        if (feedDel !== undefined && toEpoch(article.fetchedAt) <= feedDel) {
+            return false;
+        }
+        return true;
+    };
+
     for (const article of existing) {
-        if (deletedFeedIds.has(article.feedId) || deletedArticleIds.has(article.id)) continue;
+        if (!isArticleAlive(article, article.feedId)) continue;
         byId.set(article.id, article);
     }
 
     for (const inc of incoming) {
-        if (deletedArticleIds.has(inc.id)) continue;
         const remappedFeedId = feedIdMap?.get(inc.feedId) ?? inc.feedId;
-        if (deletedFeedIds.has(remappedFeedId)) continue;
+        if (!isArticleAlive(inc, remappedFeedId)) continue;
 
         const remapped = remappedFeedId !== inc.feedId ? { ...inc, feedId: remappedFeedId } : inc;
 
-        const match = byId.get(remapped.id);
-        if (!match) {
+        const matchKey = findMatchingArticleKey(remapped, byId);
+        if (!matchKey) {
             byId.set(remapped.id, remapped);
             continue;
         }
 
+        const match = byId.get(matchKey)!;
+        const nextFeedId =
+            remapped.feedId === ARCHIVE_FEED_ID
+                ? ARCHIVE_FEED_ID
+                : match.feedId === ARCHIVE_FEED_ID
+                    ? remapped.feedId
+                    : remappedFeedId;
         const merged: RssArticle = {
             ...match,
+            guid: match.guid || remapped.guid,
+            content:
+                (remapped.content?.length ?? 0) > (match.content?.length ?? 0)
+                    ? remapped.content
+                    : match.content,
             isRead: match.isRead || remapped.isRead,
             isFavorite: match.isFavorite || remapped.isFavorite,
             isSaved: match.isSaved || remapped.isSaved,
             progress: Math.max(match.progress || 0, remapped.progress || 0) || undefined,
             fullContent: match.fullContent || remapped.fullContent,
             contentSource: match.contentSource || remapped.contentSource,
-            feedId: remappedFeedId,
+            feedId: nextFeedId,
         };
-        byId.set(remapped.id, merged);
+        byId.set(matchKey, merged);
     }
 
     return [...byId.values()];

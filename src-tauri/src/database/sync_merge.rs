@@ -123,6 +123,32 @@ fn upsert_annotation_of_local_book(
     incoming_json: &str,
     conflicts: &mut usize,
 ) -> rusqlite::Result<bool> {
+    if let Some(art_id) = book_id.strip_prefix("rss:") {
+        let local_art_id = local_article_id(connection, art_id)?;
+        if local_art_id != art_id {
+            let target_book_id = format!("rss:{local_art_id}");
+            let mut moved = incoming.clone();
+            moved["bookId"] = serde_json::Value::String(target_book_id.clone());
+            let moved_json = moved.to_string();
+            return upsert_synced_annotation(
+                connection,
+                id,
+                &target_book_id,
+                &moved,
+                &moved_json,
+                conflicts,
+            );
+        }
+        return upsert_synced_annotation(
+            connection,
+            id,
+            book_id,
+            incoming,
+            incoming_json,
+            conflicts,
+        );
+    }
+
     let local_id = local_book_id(connection, book_id)?;
     if local_id == book_id {
         return upsert_synced_annotation(
@@ -275,9 +301,54 @@ fn upsert_sync_vocabulary_term(
 /// Remembers, on this device only, that a peer's feed is the one stored here
 /// under another id, for articles that arrive later under the peer's id.
 const FEED_ALIAS_PREFIX: &str = "rss_feed_alias:";
+const ARTICLE_ALIAS_PREFIX: &str = "rss_article_alias:";
+const ARCHIVE_FEED_ID: &str = "__saved_articles__";
+
+/// Normalizes an RSS/Atom URL for cross-version article matching:
+/// lowercases scheme/host, drops fragment & tracking query parameters, trims trailing slash.
+fn normalize_rss_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        if parsed.scheme() == "http" || parsed.scheme() == "https" {
+            let mut pairs: Vec<(String, String)> = parsed
+                .query_pairs()
+                .filter(|(k, _)| {
+                    let lower = k.to_ascii_lowercase();
+                    !lower.starts_with("utm_")
+                        && !matches!(
+                            lower.as_str(),
+                            "fbclid" | "gclid" | "mc_cid" | "mc_eid" | "ref_src"
+                        )
+                })
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            pairs.sort();
+            parsed.set_fragment(None);
+            if pairs.is_empty() {
+                parsed.set_query(None);
+            } else {
+                let mut ser = parsed.query_pairs_mut();
+                ser.clear();
+                for (k, v) in pairs {
+                    ser.append_pair(&k, &v);
+                }
+            }
+            let path = parsed.path().trim_end_matches('/').to_string();
+            parsed.set_path(if path.is_empty() { "/" } else { &path });
+            return parsed.to_string().trim_end_matches('/').to_string();
+        }
+    }
+    trimmed.to_ascii_lowercase().trim_end_matches('/').to_string()
+}
 
 /// The id under which this device has the feed a peer calls `id`.
 fn local_feed_id(connection: &Connection, id: &str) -> rusqlite::Result<String> {
+    if id == ARCHIVE_FEED_ID {
+        return Ok(ARCHIVE_FEED_ID.to_string());
+    }
     let alias: Option<String> = connection
         .prepare_cached(
             "SELECT kv.value FROM kv_store kv JOIN rss_feeds f ON f.id = kv.value WHERE kv.key = ?1",
@@ -285,6 +356,102 @@ fn local_feed_id(connection: &Connection, id: &str) -> rusqlite::Result<String> 
         .query_row([format!("{FEED_ALIAS_PREFIX}{id}")], |row| row.get(0))
         .optional()?;
     Ok(alias.unwrap_or_else(|| id.to_string()))
+}
+
+/// The id under which this device stores the article a peer calls `id`.
+fn local_article_id(connection: &Connection, id: &str) -> rusqlite::Result<String> {
+    let alias: Option<String> = connection
+        .prepare_cached(
+            "SELECT kv.value FROM kv_store kv JOIN rss_articles a ON a.id = kv.value WHERE kv.key = ?1",
+        )?
+        .query_row([format!("{ARTICLE_ALIAS_PREFIX}{id}")], |row| row.get(0))
+        .optional()?;
+    Ok(alias.unwrap_or_else(|| id.to_string()))
+}
+
+/// Records `peer_id -> local_id` article alias and moves any early `rss:{peer_id}` annotations.
+fn alias_rss_article(connection: &Connection, peer_id: &str, local_id: &str) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO kv_store(key, value, updated_at) VALUES(?1, ?2, unixepoch()) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![format!("{ARTICLE_ALIAS_PREFIX}{peer_id}"), local_id],
+    )?;
+    let peer_book = format!("rss:{peer_id}");
+    let local_book = format!("rss:{local_id}");
+    connection.execute(
+        "INSERT OR IGNORE INTO books(id, data, updated_at) VALUES(?1, X'', unixepoch())",
+        params![local_book],
+    )?;
+    connection.execute(
+        "UPDATE book_annotations SET book_id = ?1, annotation_json = json_set(annotation_json, '$.bookId', ?1)
+         WHERE book_id = ?2 AND json_valid(annotation_json)",
+        params![local_book, peer_book],
+    )?;
+    connection.execute(
+        "DELETE FROM books WHERE id = ?1 AND length(data) = 0
+         AND NOT EXISTS (SELECT 1 FROM book_metadata WHERE book_id = ?1)
+         AND NOT EXISTS (SELECT 1 FROM book_annotations WHERE book_id = ?1)",
+        params![peer_book],
+    )?;
+    Ok(())
+}
+
+/// Finds an existing local article matching by ID, alias, GUID, or normalized URL within the feed/archive.
+fn resolve_or_alias_local_article(
+    connection: &Connection,
+    incoming_id: &str,
+    local_feed: &str,
+    guid: Option<&str>,
+    url: &str,
+) -> rusqlite::Result<String> {
+    let resolved = local_article_id(connection, incoming_id)?;
+    if resolved != incoming_id {
+        return Ok(resolved);
+    }
+    let has_exact: bool = connection
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM rss_articles WHERE id = ?1",
+            params![incoming_id],
+            |row| row.get(0),
+        )?;
+    if has_exact {
+        return Ok(incoming_id.to_string());
+    }
+
+    if let Some(g) = guid.map(str::trim).filter(|s| !s.is_empty()) {
+        let matched: Option<String> = connection
+            .query_row(
+                "SELECT id FROM rss_articles WHERE (feed_id = ?1 OR feed_id = ?2) AND guid = ?3 LIMIT 1",
+                params![local_feed, ARCHIVE_FEED_ID, g],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(existing_id) = matched {
+            if existing_id != incoming_id {
+                alias_rss_article(connection, incoming_id, &existing_id)?;
+            }
+            return Ok(existing_id);
+        }
+    }
+
+    let norm_url = normalize_rss_url(url);
+    if !norm_url.is_empty() {
+        let mut stmt = connection.prepare_cached(
+            "SELECT id, url FROM rss_articles WHERE feed_id = ?1 OR feed_id = ?2",
+        )?;
+        let rows = stmt.query_map(params![local_feed, ARCHIVE_FEED_ID], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows.flatten() {
+            if normalize_rss_url(&row.1) == norm_url {
+                if row.0 != incoming_id {
+                    alias_rss_article(connection, incoming_id, &row.0)?;
+                }
+                return Ok(row.0);
+            }
+        }
+    }
+
+    Ok(incoming_id.to_string())
 }
 
 fn rss_feed_where(
@@ -431,7 +598,12 @@ fn upsert_sync_rss_article(
         .or_else(|| article.get("is_saved"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let guid = article
+        .get("guid")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
     let feed_id = local_feed_id(connection, feed_id)?;
+    let target_id = resolve_or_alias_local_article(connection, id, &feed_id, guid, url)?;
     let progress = article
         .get("progress")
         .and_then(|v| v.as_f64())
@@ -448,10 +620,14 @@ fn upsert_sync_rss_article(
         INSERT INTO rss_articles (
             id, feed_id, title, author, url, summary,
             content_source, image_url, published_at, fetched_at,
-            is_read, is_favorite, progress, is_saved, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, unixepoch() * 1000), ?11, ?12, ?13, ?14, unixepoch())
+            is_read, is_favorite, progress, is_saved, guid, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, unixepoch() * 1000), ?11, ?12, ?13, ?14, ?15, unixepoch())
         ON CONFLICT(id) DO UPDATE SET
-            feed_id = excluded.feed_id,
+            feed_id = CASE
+                WHEN rss_articles.feed_id = '__saved_articles__' AND excluded.feed_id <> '__saved_articles__' THEN excluded.feed_id
+                WHEN excluded.feed_id = '__saved_articles__' THEN '__saved_articles__'
+                ELSE excluded.feed_id
+            END,
             title = excluded.title,
             author = COALESCE(excluded.author, rss_articles.author),
             url = excluded.url,
@@ -464,10 +640,11 @@ fn upsert_sync_rss_article(
             is_read = MAX(rss_articles.is_read, excluded.is_read),
             is_favorite = MAX(rss_articles.is_favorite, excluded.is_favorite),
             progress = MAX(rss_articles.progress, excluded.progress),
+            guid = COALESCE(excluded.guid, rss_articles.guid),
             updated_at = unixepoch()
         "#,
         params![
-            id,
+            target_id,
             feed_id,
             title,
             author,
@@ -481,6 +658,7 @@ fn upsert_sync_rss_article(
             if is_favorite { 1 } else { 0 },
             progress,
             if is_saved { 1 } else { 0 },
+            guid,
         ],
     )?;
 
@@ -498,11 +676,11 @@ fn upsert_sync_rss_article(
                 full_content = CASE WHEN length(excluded.full_content) >= length(COALESCE(rss_article_content.full_content, '')) THEN excluded.full_content ELSE rss_article_content.full_content END,
                 updated_at = unixepoch()
             "#,
-            params![id, content, full_content],
+            params![target_id, content, full_content],
         )?;
     }
 
-    Ok(Some(id.to_string()))
+    Ok(Some(target_id))
 }
 
 /// Fields of a synced book that describe this device's copy, not the book.
@@ -1230,7 +1408,69 @@ fn merge_sync_entries_rows(
         std::collections::HashSet::new();
     let mut tombstoned_rss_articles: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    let mut tombstoned_feeds: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut tombstoned_feeds: HashMap<String, i64> = HashMap::new();
+    let mut revived_feeds: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // Collect incoming feed addedAt timestamps and archived article IDs from this batch
+    // so Step 1 tombstone pruning never destroys newly re-subscribed feeds or newly archived articles.
+    let mut incoming_feed_added_at: HashMap<String, i64> = HashMap::new();
+    let mut batch_archived_articles: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for (key, value) in &entries {
+        if key == "rss_feeds" {
+            if let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(value) {
+                for f in list {
+                    if let (Some(fid), Some(at)) = (
+                        f.get("id").and_then(|v| v.as_str()),
+                        parse_sync_date(f.get("addedAt")),
+                    ) {
+                        incoming_feed_added_at
+                            .entry(fid.to_string())
+                            .and_modify(|prev| *prev = at.max(*prev))
+                            .or_insert(at);
+                    }
+                }
+            }
+        } else if key.starts_with("rss_feed:") {
+            if let Ok(f) = serde_json::from_str::<serde_json::Value>(value) {
+                if let (Some(fid), Some(at)) = (
+                    f.get("id").and_then(|v| v.as_str()),
+                    parse_sync_date(f.get("addedAt")),
+                ) {
+                    incoming_feed_added_at
+                        .entry(fid.to_string())
+                        .and_modify(|prev| *prev = at.max(*prev))
+                        .or_insert(at);
+                }
+            }
+        } else if key.starts_with("rss_article:") {
+            if let Ok(a) = serde_json::from_str::<serde_json::Value>(value) {
+                if a.get("feedId")
+                    .or_else(|| a.get("feed_id"))
+                    .and_then(|v| v.as_str())
+                    == Some(ARCHIVE_FEED_ID)
+                {
+                    if let Some(aid) = a.get("id").and_then(|v| v.as_str()) {
+                        batch_archived_articles.insert(aid.to_string());
+                    }
+                }
+            }
+        } else if key == "rss_articles" {
+            if let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(value) {
+                for a in list {
+                    if a.get("feedId")
+                        .or_else(|| a.get("feed_id"))
+                        .and_then(|v| v.as_str())
+                        == Some(ARCHIVE_FEED_ID)
+                    {
+                        if let Some(aid) = a.get("id").and_then(|v| v.as_str()) {
+                            batch_archived_articles.insert(aid.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // 1. Process tombstones first if present (both list and per-item `tomb:*`)
     let mut collected_tombstones: Vec<serde_json::Value> = Vec::new();
@@ -1340,11 +1580,65 @@ fn merge_sync_entries_rows(
                 deleted_rss_articles.push(id.to_string());
             }
             "rss_feed" | "feed" => {
-                tombstoned_feeds.insert(id.to_string());
+                let deleted_at = parse_sync_date(ts.get("deletedAt")).unwrap_or(i64::MAX);
+                tombstoned_feeds
+                    .entry(id.to_string())
+                    .and_modify(|at| *at = deleted_at.max(*at))
+                    .or_insert(deleted_at);
+                let local_revived = connection
+                    .query_row(
+                        "SELECT added_at FROM rss_feeds WHERE id = ?1 AND url <> ''",
+                        params![id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?
+                    .is_some_and(|added_at| added_at > deleted_at);
+                let batch_revived = incoming_feed_added_at
+                    .get(id)
+                    .is_some_and(|&added_at| added_at > deleted_at);
+                if local_revived || batch_revived {
+                    revived_feeds.insert(id.to_string());
+                    continue;
+                }
                 connection.execute(
                     "DELETE FROM kv_store WHERE key = ?1",
                     params![format!("{FEED_ALIAS_PREFIX}{id}")],
                 )?;
+                let mut art_stmt = connection.prepare(
+                    "SELECT id, is_saved, is_favorite,
+                            EXISTS(SELECT 1 FROM book_annotations WHERE book_id = 'rss:' || rss_articles.id)
+                     FROM rss_articles WHERE feed_id = ?1",
+                )?;
+                let arts: Vec<(String, i64, i64, i64)> = art_stmt
+                    .query_map(params![id], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .filter_map(Result::ok)
+                    .collect();
+                drop(art_stmt);
+                let kept_ids: Vec<String> = arts
+                    .into_iter()
+                    .filter_map(|(art_id, is_saved, is_favorite, has_ann)| {
+                        let keep = !tombstoned_rss_articles.contains(&art_id)
+                            && (is_saved != 0
+                                || is_favorite != 0
+                                || has_ann != 0
+                                || batch_archived_articles.contains(&art_id));
+                        keep.then_some(art_id)
+                    })
+                    .collect();
+                if !kept_ids.is_empty() {
+                    connection.execute(
+                        "INSERT OR IGNORE INTO rss_feeds (id, title, url, added_at, updated_at) VALUES (?1, '', '', unixepoch() * 1000, unixepoch())",
+                        params![ARCHIVE_FEED_ID],
+                    )?;
+                    for art_id in kept_ids {
+                        connection.execute(
+                            "UPDATE rss_articles SET feed_id = ?1, updated_at = unixepoch() WHERE id = ?2",
+                            params![ARCHIVE_FEED_ID, art_id],
+                        )?;
+                    }
+                }
                 connection.execute(
                     "DELETE FROM rss_article_content WHERE article_id IN (SELECT id FROM rss_articles WHERE feed_id = ?1)",
                     params![id],
@@ -1361,13 +1655,6 @@ fn merge_sync_entries_rows(
             .and_then(|v| v.as_str())
             .and_then(|hash| tombstoned_book_hashes.get(&hash.to_lowercase()))
             .is_some_and(|deleted_at| !added_after(book, *deleted_at))
-    };
-    let in_deleted_feed = |article: &serde_json::Value| {
-        article
-            .get("feedId")
-            .or_else(|| article.get("feed_id"))
-            .and_then(|v| v.as_str())
-            .is_some_and(|feed| tombstoned_feeds.contains(feed))
     };
     let mut record_domain = |d: &str| {
         if !domains_updated.iter().any(|existing| existing == d) {
@@ -1386,11 +1673,39 @@ fn merge_sync_entries_rows(
         };
         for feed in &feeds {
             let id = feed.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            if !tombstoned_feeds.contains(id) && upsert_sync_rss_feed(connection, feed)?.is_some() {
-                record_domain("rss_feeds");
+            let tombstone_deleted = tombstoned_feeds
+                .get(id)
+                .is_some_and(|&del| !added_after(feed, del));
+            if !tombstone_deleted {
+                if tombstoned_feeds.contains_key(id) {
+                    revived_feeds.insert(id.to_string());
+                }
+                if upsert_sync_rss_feed(connection, feed)?.is_some() {
+                    record_domain("rss_feeds");
+                }
             }
         }
     }
+
+    let in_deleted_feed = |article: &serde_json::Value| {
+        let Some(feed) = article
+            .get("feedId")
+            .or_else(|| article.get("feed_id"))
+            .and_then(|v| v.as_str())
+        else {
+            return false;
+        };
+        if feed == ARCHIVE_FEED_ID || revived_feeds.contains(feed) {
+            return false;
+        }
+        tombstoned_feeds.get(feed).is_some_and(|&deleted_at| {
+            let fetched_after = parse_sync_date(
+                article.get("fetchedAt").or_else(|| article.get("fetched_at")),
+            )
+            .is_some_and(|ts| ts > deleted_at);
+            !added_after(article, deleted_at) && !fetched_after
+        })
+    };
 
     // 3. Everything else: books first, since annotations and covers may use a
     // peer's id for a book that is stored here under another one.
@@ -2880,6 +3195,7 @@ mod tests {
             &RssArticleDto {
                 id: "a1".into(),
                 feed_id: "f1".into(),
+                guid: None,
                 title: "Article".into(),
                 author: None,
                 url: "https://example.com/a1".into(),
@@ -2912,6 +3228,152 @@ mod tests {
         assert!(sqlite_get_rss_article_content_inner(&conn, "a1")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn feed_tombstone_preserves_highlighted_articles_and_allows_later_resubscribe() {
+        let conn = setup_db();
+        seed_feed(&conn, "f1");
+        sqlite_save_rss_article_inner(
+            &conn,
+            &RssArticleDto {
+                id: "a-ann".into(),
+                feed_id: "f1".into(),
+                guid: Some("g-ann".into()),
+                title: "Annotated".into(),
+                author: None,
+                url: "https://example.com/ann".into(),
+                summary: None,
+                content_source: None,
+                image_url: None,
+                published_at: None,
+                fetched_at: Some(1_000),
+                is_read: false,
+                is_favorite: false,
+                is_saved: false,
+                progress: None,
+            },
+            Some("<p>annotated body</p>"),
+            None,
+        )
+        .unwrap();
+        sqlite_save_rss_article_inner(
+            &conn,
+            &RssArticleDto {
+                id: "a-plain".into(),
+                feed_id: "f1".into(),
+                guid: None,
+                title: "Plain".into(),
+                author: None,
+                url: "https://example.com/plain".into(),
+                summary: None,
+                content_source: None,
+                image_url: None,
+                published_at: None,
+                fetched_at: Some(1_000),
+                is_read: false,
+                is_favorite: false,
+                is_saved: false,
+                progress: None,
+            },
+            Some("<p>plain</p>"),
+            None,
+        )
+        .unwrap();
+        sqlite_upsert_annotation_inner(
+            &conn,
+            "hl1",
+            "rss:a-ann",
+            r#"{"id":"hl1","bookId":"rss:a-ann","type":"highlight","location":"loc1","createdAt":1000}"#,
+        )
+        .unwrap();
+
+        merge_one(
+            &conn,
+            "tomb:feed:f1",
+            r#"{"entityType":"feed","entityId":"f1","deletedAt":5000}"#,
+        );
+        assert!(sqlite_get_rss_feeds_inner(&conn).unwrap().is_empty());
+        let kept = sqlite_get_rss_articles_inner(&conn, None, None, None).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(&*kept[0].id, "a-ann");
+        assert_eq!(&*kept[0].feed_id, "__saved_articles__");
+
+        // Provisioning still includes archived articles without exposing the synthetic feed row.
+        let provisioned = collect_sqlite_sync_entries_inner(&conn, false).unwrap();
+        assert!(!provisioned.iter().any(|e| e.key == "rss_feed:__saved_articles__"));
+        assert!(provisioned.iter().any(|e| e.key == "rss_article:a-ann"));
+
+        // Re-subscribing after deletion (addedAt = 6000 > deletedAt = 5000) revives the feed despite the stale tombstone.
+        let mut resub = std::collections::HashMap::new();
+        resub.insert(
+            "tomb:feed:f1".to_string(),
+            r#"{"entityType":"feed","entityId":"f1","deletedAt":5000}"#.to_string(),
+        );
+        resub.insert(
+            "rss_feed:f1".to_string(),
+            r#"{"id":"f1","title":"Re-added","url":"https://example.com/feed.xml","addedAt":6000,"lastFetched":6000}"#.to_string(),
+        );
+        resub.insert(
+            "rss_article:a-ann".to_string(),
+            r#"{"id":"a-ann","feedId":"f1","guid":"g-ann","title":"Annotated","url":"https://example.com/ann","fetchedAt":6000}"#.to_string(),
+        );
+        sqlite_merge_sync_entries_inner(&conn, resub).unwrap();
+        let feeds = sqlite_get_rss_feeds_inner(&conn).unwrap();
+        assert_eq!(feeds.len(), 1);
+        let revived = sqlite_get_rss_article_inner(&conn, "a-ann").unwrap().unwrap();
+        assert_eq!(&*revived.feed_id, "f1");
+    }
+
+    #[test]
+    fn cross_version_rss_articles_coalesce_and_remap_annotations() {
+        let conn = setup_db();
+        seed_feed(&conn, "f1");
+        sqlite_save_rss_article_inner(
+            &conn,
+            &RssArticleDto {
+                id: "legacy-art-1".into(),
+                feed_id: "f1".into(),
+                guid: None,
+                title: "Post".into(),
+                author: None,
+                url: "https://example.com/post-1/".into(),
+                summary: None,
+                content_source: None,
+                image_url: None,
+                published_at: None,
+                fetched_at: Some(1_000),
+                is_read: true,
+                is_favorite: false,
+                is_saved: false,
+                progress: None,
+            },
+            Some("<p>body</p>"),
+            None,
+        )
+        .unwrap();
+
+        let mut incoming = std::collections::HashMap::new();
+        incoming.insert(
+            "rss_article:det-art-1".to_string(),
+            r#"{"id":"det-art-1","feedId":"f1","guid":"post-guid-1","title":"Post","url":"https://example.com/post-1?utm_source=rss","fetchedAt":2000,"isFavorite":true}"#.to_string(),
+        );
+        incoming.insert(
+            "anno:rss:det-art-1:hl-remote".to_string(),
+            r#"{"id":"hl-remote","bookId":"rss:det-art-1","type":"highlight","location":"cfi1","selectedText":"hi","createdAt":2500}"#.to_string(),
+        );
+        sqlite_merge_sync_entries_inner(&conn, incoming).unwrap();
+
+        let arts = sqlite_get_rss_articles_inner(&conn, None, None, None).unwrap();
+        assert_eq!(arts.len(), 1);
+        assert_eq!(&*arts[0].id, "legacy-art-1");
+        assert!(arts[0].is_read);
+        assert!(arts[0].is_favorite);
+        assert_eq!(arts[0].guid.as_deref(), Some("post-guid-1"));
+
+        let anns = sqlite_get_book_annotations_inner(&conn, "rss:legacy-art-1").unwrap();
+        assert_eq!(anns.len(), 1);
+        assert!(anns[0].contains(r#""bookId":"rss:legacy-art-1""#));
     }
 
     #[test]

@@ -99,6 +99,9 @@ fn apply_startup_migrations(conn: &Connection) -> Result<(), String> {
     run_v159_database_migrations(conn)
         .map_err(|e| format!("Failed to run v1.5.9 migrations: {e}"))?;
 
+    add_rss_article_guid_column(conn)
+        .map_err(|e| format!("Failed to add rss_articles.guid column: {e}"))?;
+
     add_vocabulary_columns(conn).map_err(|e| format!("Failed to add vocabulary columns: {e}"))?;
 
     match normalize_rss_timestamp_units(conn) {
@@ -200,6 +203,7 @@ const DB_SCHEMA_PERSISTENT_PRAGMAS: &str = r#"
     CREATE TABLE IF NOT EXISTS rss_articles (
         id TEXT PRIMARY KEY,
         feed_id TEXT NOT NULL,
+        guid TEXT,
         title TEXT NOT NULL,
         author TEXT,
         url TEXT NOT NULL,
@@ -695,6 +699,20 @@ pub fn run_v159_database_migrations(connection: &Connection) -> rusqlite::Result
     )?;
 
     log::info!("[database] Completed Theorem v1.5.9 migrations (rss_articles.is_saved)");
+    Ok(())
+}
+
+fn add_rss_article_guid_column(connection: &Connection) -> rusqlite::Result<()> {
+    let has_guid: bool = connection
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('rss_articles') WHERE name = 'guid'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if !has_guid {
+        connection.execute_batch("ALTER TABLE rss_articles ADD COLUMN guid TEXT;")?;
+    }
     Ok(())
 }
 

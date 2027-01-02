@@ -1,6 +1,6 @@
 
 import type { RssFeed, RssArticle } from '../types';
-import { v4 as uuidv4 } from 'uuid';
+import { deriveFeedId, deriveArticleId } from '../lib/rss-identity';
 import type { XMLParser } from 'fast-xml-parser';
 import { isTauri } from '../lib/env';
 import { invoke } from '@tauri-apps/api/core';
@@ -271,6 +271,7 @@ function tryParseJsonFeed(text: string): ParsedFeed | null {
             }
 
             return {
+                guid: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : undefined,
                 title: item.title || 'Untitled',
                 url: item.url || item.external_url || '',
                 content,
@@ -352,6 +353,7 @@ function parseRss2(root: FeedNode): ParsedFeed {
         const itemTitle = nodeText(item.title);
 
         let link = nodeText(item.link);
+        const rawGuid = nodeText(item.guid).trim();
         if (!link) {
             const guid = item.guid;
             if (typeof guid === 'object' && guid?.['@_isPermaLink'] === 'true') {
@@ -443,6 +445,7 @@ function parseRss2(root: FeedNode): ParsedFeed {
         }
 
         return {
+            guid: rawGuid || undefined,
             title: itemTitle || 'Untitled',
             url: link,
             content: content || summary || '',
@@ -473,6 +476,7 @@ function parseAtomFeed(root: FeedNode): ParsedFeed {
     const entries = ensureArray(feed.entry);
     const articles = entries.map((entry: FeedNode) => {
         const entryTitle = nodeText(entry.title);
+        const entryId = nodeText(entry.id).trim();
         const link = atomLinkHref(entry.link, 'alternate');
 
         let content = '';
@@ -534,6 +538,7 @@ function parseAtomFeed(root: FeedNode): ParsedFeed {
         }
 
         return {
+            guid: entryId || undefined,
             title: entryTitle || 'Untitled',
             url: link,
             content: content || '',
@@ -565,6 +570,8 @@ function parseRdfFeed(root: FeedNode): ParsedFeed {
     const items = ensureArray(rdf.item || rdf['rss:item']);
     const articles = items.map((item: FeedNode) => {
         const itemTitle = nodeText(firstOf(item, 'title', 'rss:title'));
+        const rawGuid = nodeText(firstOf(item, 'guid', 'dc:identifier')).trim()
+            || (typeof item['@_rdf:about'] === 'string' ? item['@_rdf:about'].trim() : '');
         const link = nodeText(firstOf(item, 'link', 'rss:link'));
         const itemDesc = nodeText(firstOf(item, 'description', 'rss:description'));
         const contentEncoded = firstOf(item, 'content:encoded', 'content\\:encoded');
@@ -573,6 +580,7 @@ function parseRdfFeed(root: FeedNode): ParsedFeed {
         const pubDate = nodeText(firstOf(item, 'dc:date', 'pubDate'));
 
         return {
+            guid: rawGuid || undefined,
             title: itemTitle || 'Untitled',
             url: link,
             content: content || '',
@@ -704,7 +712,7 @@ export async function convertMarkdownToHtml(html: string): Promise<string> {
 
 export async function fetchAndParseFeed(
     url: string,
-): Promise<{ feed: Omit<ParsedFeed, 'articles'>; articles: ParsedFeed['articles'] }> {
+): Promise<{ feed: Omit<ParsedFeed, 'articles'>; articles: ParsedFeed['articles']; resolvedUrl?: string }> {
     await feedRateLimiter.acquire();
     let xmlText = getCachedResponse(feedResponseCache, url) ?? "";
 
@@ -795,7 +803,7 @@ export async function fetchAndParseFeed(
                 if (!isHtmlContent(newText)) {
                     const parsed = await parseFeedXml(newText);
                     const { articles, ...feedMeta } = parsed;
-                    return { feed: feedMeta, articles };
+                    return { feed: feedMeta, articles, resolvedUrl };
                 }
             } catch {
                 
@@ -817,7 +825,7 @@ export async function fetchAndParseFeed(
                 if (!isHtmlContent(guessText)) {
                     const parsed = await parseFeedXml(guessText);
                     const { articles, ...feedMeta } = parsed;
-                    return { feed: feedMeta, articles };
+                    return { feed: feedMeta, articles, resolvedUrl: guessUrl };
                 }
             } catch {
                 
@@ -827,19 +835,21 @@ export async function fetchAndParseFeed(
 
     const parsed = await parseFeedXml(xmlText);
     const { articles, ...feedMeta } = parsed;
-    return { feed: feedMeta, articles };
+    return { feed: feedMeta, articles, resolvedUrl: url };
 }
 
 export async function materializeFeed(
     url: string,
     parsed: Awaited<ReturnType<typeof fetchAndParseFeed>>,
 ): Promise<{ feed: RssFeed; articles: RssArticle[] }> {
-    const feedId = uuidv4();
+    const feedUrl = parsed.resolvedUrl || url;
+    const feedId = await deriveFeedId(feedUrl);
     const now = new Date();
 
     const articles: RssArticle[] = await Promise.all(parsed.articles.map(async a => ({
-        id: uuidv4(),
+        id: await deriveArticleId(feedId, a),
         feedId,
+        guid: a.guid,
         title: a.title,
         author: a.author,
         url: a.url,
@@ -856,7 +866,7 @@ export async function materializeFeed(
     const feed: RssFeed = {
         id: feedId,
         title: parsed.feed.title,
-        url,
+        url: feedUrl,
         siteUrl: parsed.feed.siteUrl,
         description: parsed.feed.description,
         iconUrl: parsed.feed.iconUrl,

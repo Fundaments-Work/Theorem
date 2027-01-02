@@ -85,7 +85,7 @@ export const LibraryDailyReviewDeck = memo(function LibraryDailyReviewDeck({
         const lookup = new Map<string, ResolvedAnnotationSource>();
         for (const card of dailyCards) {
             if (!lookup.has(card.bookId)) {
-                const src = resolveAnnotationSource(card.bookId, getBook, rssArticles, rssFeeds, card.chapterTitle);
+                const src = resolveAnnotationSource(card.bookId, getBook, rssArticles, rssFeeds, card.sourceTitle || card.chapterTitle);
                 if (src) lookup.set(card.bookId, src);
             }
         }

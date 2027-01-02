@@ -28,7 +28,7 @@ export function DailyReviewModal({
     const sources = useMemo(() => {
         const lookup = new Map<string, ResolvedAnnotationSource>();
         for (const card of dailyCards) {
-            const resolved = resolveAnnotationSource(card.bookId, getBook, articles, feeds, card.chapterTitle);
+            const resolved = resolveAnnotationSource(card.bookId, getBook, articles, feeds, card.sourceTitle || card.chapterTitle);
             if (resolved) {
                 lookup.set(card.bookId, resolved);
             }

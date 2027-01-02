@@ -22,6 +22,8 @@ pub struct ParsedFeed {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParsedArticle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guid: Option<Box<str>>,
     pub title: Box<str>,
     pub url: Box<str>,
     pub content: Box<str>,
@@ -147,6 +149,8 @@ fn parse_rss_2(bytes: &[u8]) -> Result<ParsedFeed, String> {
 
     let mut item_title = String::new();
     let mut item_link = String::new();
+    let mut item_guid = String::new();
+    let mut item_guid_is_permalink = true;
     let mut item_desc = String::new();
     let mut item_content = String::new();
     let mut item_author = String::new();
@@ -167,11 +171,20 @@ fn parse_rss_2(bytes: &[u8]) -> Result<ParsedFeed, String> {
                     in_item = true;
                     item_title.clear();
                     item_link.clear();
+                    item_guid.clear();
+                    item_guid_is_permalink = true;
                     item_desc.clear();
                     item_content.clear();
                     item_author.clear();
                     item_pub_date.clear();
                     item_image.clear();
+                } else if in_item && name == b"guid" {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == b"isPermaLink" {
+                            item_guid_is_permalink =
+                                !attr.value.as_ref().eq_ignore_ascii_case(b"false");
+                        }
+                    }
                 } else if in_item
                     && (name == b"enclosure" || name == b"content" || name == b"thumbnail")
                 {
@@ -214,6 +227,7 @@ fn parse_rss_2(bytes: &[u8]) -> Result<ParsedFeed, String> {
                     match current_tag.as_slice() {
                         b"title" => item_title.push_str(&text),
                         b"link" => item_link.push_str(&text),
+                        b"guid" => item_guid.push_str(&text),
                         b"description" => item_desc.push_str(&text),
                         b"encoded" => item_content.push_str(&text),
                         b"creator" | b"author" => item_author.push_str(&text),
@@ -243,6 +257,7 @@ fn parse_rss_2(bytes: &[u8]) -> Result<ParsedFeed, String> {
                 if in_item {
                     match current_tag.as_slice() {
                         b"title" => item_title.push_str(&text),
+                        b"guid" => item_guid.push_str(&text),
                         b"description" => item_desc.push_str(&text),
                         b"encoded" => item_content.push_str(&text),
                         b"creator" | b"author" => item_author.push_str(&text),
@@ -274,14 +289,26 @@ fn parse_rss_2(bytes: &[u8]) -> Result<ParsedFeed, String> {
                         final_content
                     };
 
+                    let item_guid_trimmed = item_guid.trim();
+                    let final_url = if item_link.trim().is_empty()
+                        && item_guid_is_permalink
+                        && (item_guid_trimmed.starts_with("http://")
+                            || item_guid_trimmed.starts_with("https://"))
+                    {
+                        item_guid_trimmed
+                    } else {
+                        item_link.trim()
+                    };
+
                     articles.push(ParsedArticle {
+                        guid: (!item_guid_trimmed.is_empty()).then(|| item_guid_trimmed.into()),
                         title: (if item_title.is_empty() {
                             "Untitled"
                         } else {
                             &item_title
                         })
                         .into(),
-                        url: item_link.trim().into(),
+                        url: final_url.into(),
                         content: article_html.into_boxed_str(),
                         summary: if !item_desc.is_empty() && item_desc != item_content {
                             Some(item_desc.as_str().into())
@@ -355,6 +382,7 @@ fn parse_atom(bytes: &[u8]) -> Result<ParsedFeed, String> {
     let mut current_tag = Vec::new();
 
     let mut entry_title = String::new();
+    let mut entry_id = String::new();
     let mut entry_link = String::new();
     let mut entry_summary = String::new();
     let mut entry_content = String::new();
@@ -371,6 +399,7 @@ fn parse_atom(bytes: &[u8]) -> Result<ParsedFeed, String> {
                 if name == b"entry" {
                     in_entry = true;
                     entry_title.clear();
+                    entry_id.clear();
                     entry_link.clear();
                     entry_summary.clear();
                     entry_content.clear();
@@ -431,6 +460,7 @@ fn parse_atom(bytes: &[u8]) -> Result<ParsedFeed, String> {
                 if in_entry {
                     match current_tag.as_slice() {
                         b"title" => entry_title.push_str(&text),
+                        b"id" => entry_id.push_str(&text),
                         b"summary" => entry_summary.push_str(&text),
                         b"content" => entry_content.push_str(&text),
                         b"name" => entry_author.push_str(&text),
@@ -453,6 +483,7 @@ fn parse_atom(bytes: &[u8]) -> Result<ParsedFeed, String> {
                 if in_entry {
                     match current_tag.as_slice() {
                         b"title" => entry_title.push_str(&text),
+                        b"id" => entry_id.push_str(&text),
                         b"summary" => entry_summary.push_str(&text),
                         b"content" => entry_content.push_str(&text),
                         _ => {}
@@ -481,7 +512,9 @@ fn parse_atom(bytes: &[u8]) -> Result<ParsedFeed, String> {
                         final_content
                     };
 
+                    let entry_id_trimmed = entry_id.trim();
                     articles.push(ParsedArticle {
+                        guid: (!entry_id_trimmed.is_empty()).then(|| entry_id_trimmed.into()),
                         title: (if entry_title.is_empty() {
                             "Untitled"
                         } else {
@@ -724,20 +757,35 @@ mod tests {
   <description>Empowering everyone to build reliable and efficient software.</description>
   <item>
     <title>Rust 1.80.0 released</title>
+    <guid isPermaLink="false">rust-1.80.0</guid>
     <link>https://blog.rust-lang.org/2024/07/25/Rust-1.80.0.html</link>
     <description>The Rust team is happy to announce a new version of Rust.</description>
     <pubDate>Thu, 25 Jul 2024 00:00:00 +0000</pubDate>
+  </item>
+  <item>
+    <title>Permalink GUID fallback</title>
+    <guid>https://blog.rust-lang.org/2024/08/01/permalink.html</guid>
+    <description>Linkless permalink item.</description>
   </item>
 </channel>
 </rss>"#;
 
         let feed = parse_feed_bytes(sample.as_bytes()).unwrap();
         assert_eq!(&*feed.title, "Rust Blog");
-        assert_eq!(feed.articles.len(), 1);
+        assert_eq!(feed.articles.len(), 2);
         assert_eq!(&*feed.articles[0].title, "Rust 1.80.0 released");
+        assert_eq!(feed.articles[0].guid.as_deref(), Some("rust-1.80.0"));
         assert_eq!(
             &*feed.articles[0].url,
             "https://blog.rust-lang.org/2024/07/25/Rust-1.80.0.html"
+        );
+        assert_eq!(
+            feed.articles[1].guid.as_deref(),
+            Some("https://blog.rust-lang.org/2024/08/01/permalink.html")
+        );
+        assert_eq!(
+            &*feed.articles[1].url,
+            "https://blog.rust-lang.org/2024/08/01/permalink.html"
         );
     }
 
@@ -760,6 +808,10 @@ mod tests {
         assert_eq!(&*feed.title, "Example Feed");
         assert_eq!(feed.articles.len(), 1);
         assert_eq!(&*feed.articles[0].title, "Atom-Powered Robots Run Amok");
+        assert_eq!(
+            feed.articles[0].guid.as_deref(),
+            Some("urn:uuid:1225c69a-cfb8-4ebb-aaaa-80da344efa6a")
+        );
     }
 
     #[test]

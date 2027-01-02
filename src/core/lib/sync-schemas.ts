@@ -114,6 +114,8 @@ export const AnnotationSchema = z.object({
     strokeWidth: z.number().optional(),
     chapterTitle: z.string().optional(),
     chapterIndex: z.number().int().nonnegative().optional(),
+    sourceUrl: z.string().optional(),
+    sourceTitle: z.string().optional(),
 }).passthrough();
 
 export const AnnotationsArraySchema = z.array(AnnotationSchema);
@@ -217,6 +219,7 @@ export const RssFeedsArraySchema = z.array(RssFeedSchema);
 export const RssArticleSchema = z.preprocess(withoutNulls, z.object({
     id: z.string().min(1),
     feedId: z.string().min(1),
+    guid: z.string().optional(),
     title: z.string(),
     author: z.string().optional(),
     url: z.string(),

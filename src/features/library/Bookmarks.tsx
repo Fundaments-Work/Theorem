@@ -253,7 +253,7 @@ export function BookmarksPanel({
             const lookup = new Map<string, ResolvedAnnotationSource>();
             for (const bm of bookmarks) {
                 if (lookup.has(bm.bookId)) continue;
-                const source = resolveAnnotationSource(bm.bookId, getBook, rssArticles, rssFeeds, bm.chapterTitle);
+                const source = resolveAnnotationSource(bm.bookId, getBook, rssArticles, rssFeeds, bm.sourceTitle || bm.chapterTitle);
                 if (source) lookup.set(bm.bookId, source);
             }
             return lookup;

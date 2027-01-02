@@ -263,7 +263,7 @@ export function AnnotationsPage() {
             const lookup = new Map<string, ResolvedAnnotationSource>();
             for (const id of sourceIds) {
                 const ann = annotations.find((a) => a.bookId === id);
-                const resolved = resolveAnnotationSource(id, getBook, rssArticles, rssFeeds, ann?.chapterTitle);
+                const resolved = resolveAnnotationSource(id, getBook, rssArticles, rssFeeds, ann?.sourceTitle || ann?.chapterTitle);
                 if (resolved) lookup.set(id, resolved);
             }
             return lookup;

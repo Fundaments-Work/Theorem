@@ -22,6 +22,8 @@ pub struct RssFeedDto {
 pub struct RssArticleDto {
     pub id: Box<str>,
     pub feed_id: Box<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guid: Option<Box<str>>,
     pub title: Box<str>,
     pub author: Option<Box<str>>,
     pub url: Box<str>,
@@ -155,6 +157,7 @@ fn map_rss_article_row(row: &rusqlite::Row) -> rusqlite::Result<RssArticleDto> {
         is_favorite: is_fav_int != 0,
         is_saved: is_saved_int != 0,
         progress: row.get(13)?,
+        guid: row.get::<_, Option<String>>(14)?.map(|s| s.into_boxed_str()),
     })
 }
 
@@ -169,13 +172,13 @@ pub fn sqlite_get_rss_articles_inner(
 
     let sql = if feed_id.is_some() {
         "SELECT id, feed_id, title, author, url, summary, content_source, image_url,
-                published_at, fetched_at, is_read, is_favorite, is_saved, progress
+                published_at, fetched_at, is_read, is_favorite, is_saved, progress, guid
          FROM rss_articles
          WHERE feed_id = ?1
          ORDER BY fetched_at DESC LIMIT ?2 OFFSET ?3"
     } else {
         "SELECT id, feed_id, title, author, url, summary, content_source, image_url,
-                published_at, fetched_at, is_read, is_favorite, is_saved, progress
+                published_at, fetched_at, is_read, is_favorite, is_saved, progress, guid
          FROM rss_articles
          ORDER BY fetched_at DESC LIMIT ?1 OFFSET ?2"
     };
@@ -206,7 +209,7 @@ pub fn sqlite_get_rss_article_inner(
     article_id: &str,
 ) -> rusqlite::Result<Option<RssArticleDto>> {
     let sql = "SELECT id, feed_id, title, author, url, summary, content_source, image_url,
-                      published_at, fetched_at, is_read, is_favorite, is_saved, progress
+                      published_at, fetched_at, is_read, is_favorite, is_saved, progress, guid
                FROM rss_articles
                WHERE id = ?1";
     let mut stmt = connection.prepare(sql)?;
@@ -257,13 +260,20 @@ pub fn sqlite_save_rss_article_inner(
     content: Option<&str>,
     full_content: Option<&str>,
 ) -> rusqlite::Result<()> {
+    if &*article.feed_id == "__saved_articles__" {
+        // Hidden parent row (url = '') satisfies FK constraint without exposing a synthetic feed.
+        connection.execute(
+            "INSERT OR IGNORE INTO rss_feeds (id, title, url, added_at, updated_at) VALUES (?1, '', '', unixepoch() * 1000, unixepoch())",
+            params!["__saved_articles__"],
+        )?;
+    }
     connection.execute(
         r#"
         INSERT INTO rss_articles (
             id, feed_id, title, author, url, summary,
             content_source, image_url, published_at, fetched_at,
-            is_read, is_favorite, is_saved, progress, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, unixepoch() * 1000), ?11, ?12, ?13, ?14, unixepoch())
+            is_read, is_favorite, is_saved, progress, guid, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, unixepoch() * 1000), ?11, ?12, ?13, ?14, ?15, unixepoch())
         ON CONFLICT(id) DO UPDATE SET
             feed_id = excluded.feed_id,
             title = excluded.title,
@@ -278,6 +288,7 @@ pub fn sqlite_save_rss_article_inner(
             is_favorite = excluded.is_favorite,
             is_saved = excluded.is_saved,
             progress = excluded.progress,
+            guid = COALESCE(excluded.guid, rss_articles.guid),
             updated_at = unixepoch()
         "#,
         params![
@@ -295,6 +306,7 @@ pub fn sqlite_save_rss_article_inner(
             if article.is_favorite { 1 } else { 0 },
             if article.is_saved { 1 } else { 0 },
             article.progress,
+            &article.guid,
         ],
     )?;
 
@@ -547,6 +559,7 @@ mod tests {
         let article = RssArticleDto {
             id: "a1".into(),
             feed_id: "f1".into(),
+            guid: None,
             title: "Article 1".into(),
             author: Some("Author 1".into()),
             url: "https://example.com/a1".into(),
@@ -632,6 +645,7 @@ mod tests {
         RssArticleDto {
             id: id.into(),
             feed_id: "f1".into(),
+            guid: None,
             title: id.into(),
             author: None,
             url: format!("https://example.com/{id}").into(),

@@ -15,6 +15,12 @@ import { useUIStore } from "./uiStore";
 import { useSettingsStore } from "./settingsStore";
 import { mapSettledWithConcurrency } from "../lib/concurrency";
 import { needsMarkdownRender, renderMarkdownBatch } from "../lib/article-markdown";
+import {
+    ARCHIVE_FEED_ID,
+    canonicalArticleIdentity,
+    deriveArticleId,
+    normalizeFeedUrl,
+} from "../lib/rss-identity";
 
 const RSS_REFRESH_CONCURRENCY = 4;
 
@@ -57,6 +63,7 @@ function rssArticleRow(a: RssArticle) {
     return {
         id: a.id,
         feedId: a.feedId,
+        guid: a.guid,
         title: a.title,
         author: a.author,
         url: a.url,
@@ -111,8 +118,19 @@ async function loadRssFromSqlite(): Promise<void> {
         sqliteGetRssFeeds(),
         sqliteGetRssArticles(undefined, STARTUP_ARTICLES, 0),
     ]);
-    const isDeleted = (type: "feed" | "rss_article", id: string) =>
-        useLibraryStore.getState().deletionTombstones.some((t) => t.entityType === type && t.entityId === id);
+    const isDeleted = (type: "feed" | "rss_article", id: string, itemTimestampMs?: number) =>
+        useLibraryStore.getState().deletionTombstones.some((t) => {
+            const matchesType =
+                type === "feed"
+                    ? t.entityType === "feed" || (t.entityType as string) === "rss_feed"
+                    : t.entityType === type;
+            if (!matchesType || t.entityId !== id) return false;
+            if (itemTimestampMs !== undefined && Number.isFinite(itemTimestampMs)) {
+                const delMs = new Date(t.deletedAt).getTime();
+                if (Number.isFinite(delMs) && itemTimestampMs > delMs) return false;
+            }
+            return true;
+        });
 
     const storedFeedIds = new Set(dbFeeds.map((feed) => feed.id));
     for (const feed of persisted.feeds) {
@@ -148,7 +166,7 @@ async function loadRssFromSqlite(): Promise<void> {
         const feedIds = new Set(feeds.map((feed) => feed.id));
         for (const df of dbFeeds) {
             // Removed while this was loading.
-            if (feedIds.has(df.id) || isDeleted("feed", df.id)) continue;
+            if (feedIds.has(df.id) || isDeleted("feed", df.id, df.addedAt)) continue;
             feeds.push({
                 id: df.id,
                 title: df.title,
@@ -163,6 +181,7 @@ async function loadRssFromSqlite(): Promise<void> {
             });
         }
 
+        const activeFeedTimestamps = new Map(feeds.map((f) => [f.id, new Date(f.addedAt).getTime()]));
         const articleMap = new Map(
             current.articles.filter((article) => !gone.has(article.id)).map((article) => [article.id, article]),
         );
@@ -171,6 +190,7 @@ async function loadRssFromSqlite(): Promise<void> {
             if (existing) {
                 articleMap.set(da.id, {
                     ...existing,
+                    ...(da.guid ? { guid: da.guid } : {}),
                     isRead: da.isRead,
                     isFavorite: da.isFavorite,
                     isSaved: da.isSaved,
@@ -178,10 +198,17 @@ async function loadRssFromSqlite(): Promise<void> {
                 });
                 continue;
             }
-            if (isDeleted("rss_article", da.id) || isDeleted("feed", da.feedId)) continue;
+            const feedAddedMs = activeFeedTimestamps.get(da.feedId);
+            if (
+                isDeleted("rss_article", da.id, da.fetchedAt) ||
+                (da.feedId !== ARCHIVE_FEED_ID && isDeleted("feed", da.feedId, feedAddedMs))
+            ) {
+                continue;
+            }
             articleMap.set(da.id, {
                 id: da.id,
                 feedId: da.feedId,
+                guid: da.guid,
                 title: da.title,
                 author: da.author,
                 url: da.url,
@@ -234,7 +261,6 @@ export function getRssFeedById(feeds: RssFeed[], feedId: string): RssFeed | unde
     return map.get(feedId);
 }
 
-const normalizeFeedUrl = (u: string) => u.toLowerCase().replace(/\/+$/, '');
 const rssFeedByNormalizedUrlCache = new WeakMap<RssFeed[], Map<string, RssFeed>>();
 
 export function getRssFeedByNormalizedUrl(feeds: RssFeed[], url: string): RssFeed | undefined {
@@ -427,6 +453,43 @@ interface RssStore {
     setError: (error?: string) => void;
 }
 
+function findMatchingArticleIndex(
+    articles: RssArticle[],
+    feedId: string,
+    candidate: { guid?: string; url?: string },
+): number {
+    const candidateGuid = candidate.guid?.trim();
+    const candidateNormUrl = candidate.url ? normalizeFeedUrl(candidate.url) : "";
+    return articles.findIndex((existing) => {
+        if (existing.feedId !== feedId && existing.feedId !== ARCHIVE_FEED_ID) return false;
+        if (candidateGuid && existing.guid?.trim() === candidateGuid) return true;
+        if (candidateNormUrl && existing.url && normalizeFeedUrl(existing.url) === candidateNormUrl) {
+            return true;
+        }
+        return false;
+    });
+}
+
+function mergeArticleWithPreserved(existing: RssArticle, incoming: RssArticle): RssArticle {
+    const preferredContent = existing.content.length > incoming.content.length
+        ? existing.content
+        : incoming.content;
+    const preferredProgress = Math.max(existing.progress ?? 0, incoming.progress ?? 0);
+    return {
+        ...incoming,
+        id: incoming.id,
+        feedId: incoming.feedId,
+        guid: incoming.guid || existing.guid,
+        content: preferredContent,
+        fullContent: existing.fullContent || incoming.fullContent,
+        contentSource: existing.contentSource || incoming.contentSource,
+        isRead: existing.isRead || incoming.isRead,
+        isFavorite: existing.isFavorite || incoming.isFavorite,
+        isSaved: existing.isSaved || incoming.isSaved,
+        ...(preferredProgress > 0 ? { progress: preferredProgress } : {}),
+    };
+}
+
 export const useRssStore = create<RssStore>()(
     persist(
         (set, get) => ({
@@ -441,26 +504,116 @@ export const useRssStore = create<RssStore>()(
                 set({ isLoading: true, error: undefined });
                 try {
                     const parsed = await fetchAndParseFeed(url);
-                    const { feed, articles } = await materializeFeed(url, parsed);
+                    const { feed: baseFeed, articles } = await materializeFeed(url, parsed);
 
-                    const normalizeUrl = (u: string) => u.toLowerCase().replace(/\/+$/, '');
-                    const existing = getRssFeedByNormalizedUrl(get().feeds, url);
+                    const existing =
+                        getRssFeedById(get().feeds, baseFeed.id) ||
+                        getRssFeedByNormalizedUrl(get().feeds, baseFeed.url) ||
+                        getRssFeedByNormalizedUrl(get().feeds, url);
                     if (existing) {
                         set({ isLoading: false, error: 'This feed is already subscribed.' });
                         return null;
                     }
 
-                    const existingArticleUrls = new Set(get().articles.map(a => normalizeUrl(a.url)));
-                    const uniqueArticles = articles.filter(a => !existingArticleUrls.has(normalizeUrl(a.url)));
-                    set(state => ({
-                        feeds: [...state.feeds, feed],
-                        articles: [...state.articles, ...uniqueArticles],
+                    const now = new Date();
+                    const relinkedIdMap = new Map<string, { newId: string; url: string; title: string }>();
+                    const articlesByNormUrl = new Map<string, { newId: string; url: string; title: string }>();
+                    const replacedLegacyIds: string[] = [];
+                    const reclaimedOrNewArticles: RssArticle[] = [];
+                    const restoredIds = new Set<string>();
+                    const nextArticles = [...get().articles];
+
+                    for (const incoming of articles) {
+                        if (incoming.url) {
+                            articlesByNormUrl.set(normalizeFeedUrl(incoming.url), {
+                                newId: incoming.id,
+                                url: incoming.url,
+                                title: incoming.title,
+                            });
+                        }
+                        const matchIdx = findMatchingArticleIndex(nextArticles, baseFeed.id, incoming);
+                        if (matchIdx !== -1) {
+                            const previous = nextArticles[matchIdx];
+                            const merged = mergeArticleWithPreserved(previous, incoming);
+                            if (previous.id !== incoming.id) {
+                                relinkedIdMap.set(previous.id, {
+                                    newId: incoming.id,
+                                    url: merged.url,
+                                    title: merged.title,
+                                });
+                                replacedLegacyIds.push(previous.id);
+                            }
+                            nextArticles[matchIdx] = merged;
+                            reclaimedOrNewArticles.push(merged);
+                            restoredIds.add(merged.id);
+                            continue;
+                        }
+                        nextArticles.push(incoming);
+                        reclaimedOrNewArticles.push(incoming);
+                        restoredIds.add(incoming.id);
+                    }
+
+                    const unreadCount = nextArticles.filter(
+                        (a) => a.feedId === baseFeed.id && !a.isRead,
+                    ).length;
+                    const feed: RssFeed = {
+                        ...baseFeed,
+                        addedAt: now,
+                        unreadCount,
+                    };
+
+                    set({
+                        feeds: [...get().feeds, feed],
+                        articles: nextArticles,
                         isLoading: false,
+                    });
+
+                    // Relink any preserved annotations pointing at replaced/legacy RSS article IDs.
+                    const existingArticleIds = new Set(nextArticles.map((a) => a.id));
+                    const libState = useLibraryStore.getState();
+                    let annotationsChanged = false;
+                    const updatedBooksForSqlite = new Set<string>();
+                    const updatedAnnotations = libState.annotations.map((ann) => {
+                        if (!ann.bookId.startsWith("rss:")) return ann;
+                        const oldArtId = ann.bookId.slice(4);
+                        const relinkById = relinkedIdMap.get(oldArtId);
+                        const normSrc = ann.sourceUrl ? normalizeFeedUrl(ann.sourceUrl) : "";
+                        const relinkByUrl = !existingArticleIds.has(oldArtId) && normSrc
+                            ? articlesByNormUrl.get(normSrc)
+                            : undefined;
+                        const target = relinkById ?? relinkByUrl;
+                        if (!target) return ann;
+
+                        annotationsChanged = true;
+                        const targetBookId = `rss:${target.newId}`;
+                        updatedBooksForSqlite.add(`rss:${oldArtId}`);
+                        updatedBooksForSqlite.add(targetBookId);
+                        return {
+                            ...ann,
+                            bookId: targetBookId,
+                            referenceId: targetBookId,
+                            sourceUrl: ann.sourceUrl || target.url,
+                            sourceTitle: ann.sourceTitle || target.title,
+                            updatedAt: now,
+                        };
+                    });
+
+                    useLibraryStore.setState((state) => ({
+                        ...(annotationsChanged ? { annotations: updatedAnnotations } : {}),
+                        deletionTombstones: state.deletionTombstones.filter((t) => {
+                            if (t.entityId === feed.id && (t.entityType === "feed" || (t.entityType as string) === "rss_feed")) {
+                                return false;
+                            }
+                            if (t.entityType === "rss_article" && (restoredIds.has(t.entityId) || relinkedIdMap.has(t.entityId))) {
+                                return false;
+                            }
+                            return true;
+                        }),
                     }));
 
                     if (isTauri()) {
-                        void persistRss("add feed", ({ sqliteSaveRssFeed, sqliteSaveRssArticle }) => {
-                            const writes: Promise<unknown>[] = [sqliteSaveRssFeed({
+                        void persistRss("add feed", async ({ sqliteSaveRssFeed, sqliteSaveRssArticle, sqliteDeleteRssArticle }) => {
+                            await sqliteSaveRssFeed({
                                 id: feed.id,
                                 title: feed.title,
                                 url: feed.url,
@@ -468,15 +621,29 @@ export const useRssStore = create<RssStore>()(
                                 description: feed.description,
                                 iconUrl: feed.iconUrl,
                                 lastFetched: feed.lastFetched ? new Date(feed.lastFetched).getTime() : undefined,
-                                addedAt: new Date().getTime(),
+                                addedAt: now.getTime(),
                                 errorMessage: feed.errorMessage,
                                 unreadCount: feed.unreadCount,
-                            })];
-                            for (const a of uniqueArticles) {
-                                writes.push(sqliteSaveRssArticle(rssArticleRow(a), a.content, a.fullContent));
+                            });
+                            for (const a of reclaimedOrNewArticles) {
+                                await sqliteSaveRssArticle(rssArticleRow(a), a.content, a.fullContent);
                             }
-                            return writes;
+                            for (const oldId of replacedLegacyIds) {
+                                await sqliteDeleteRssArticle(oldId);
+                            }
                         });
+                        if (annotationsChanged && updatedBooksForSqlite.size > 0) {
+                            void import("../lib/sqlite-storage").then(async ({ sqliteSaveBookAnnotations }) => {
+                                for (const bId of updatedBooksForSqlite) {
+                                    const anns = updatedAnnotations
+                                        .filter((a) => a.bookId === bId)
+                                        .map((a) => JSON.stringify(a));
+                                    await sqliteSaveBookAnnotations(bId, anns);
+                                }
+                            }).catch((err) => {
+                                console.error("[RssStore] Failed to relink RSS annotations in SQLite:", err);
+                            });
+                        }
                     }
 
                     scheduleMutationSync();
@@ -490,16 +657,55 @@ export const useRssStore = create<RssStore>()(
 
             removeFeed: (feedId: string) => {
                 const now = new Date().toISOString();
-                set(state => ({
-                    feeds: state.feeds.filter(f => f.id !== feedId),
-                    articles: state.articles.filter(a => a.feedId !== feedId),
+                const annotations = useLibraryStore.getState().annotations;
+                const annotatedArticleIds = new Set<string>();
+                for (const ann of annotations) {
+                    annotatedArticleIds.add(
+                        ann.bookId.startsWith("rss:") ? ann.bookId.slice(4) : ann.bookId,
+                    );
+                }
+                const feedArticles = get().articles.filter((a) => a.feedId === feedId);
+                const preserved = feedArticles.filter(
+                    (a) => a.isSaved || a.isFavorite || annotatedArticleIds.has(a.id),
+                );
+                const preservedIds = new Set(preserved.map((a) => a.id));
+                const archivedArticles = preserved.map((a) => ({
+                    ...a,
+                    feedId: ARCHIVE_FEED_ID,
+                }));
+
+                set((state) => ({
+                    feeds: state.feeds.filter((f) => f.id !== feedId),
+                    articles: state.articles.flatMap((a) => {
+                        if (a.feedId !== feedId) return [a];
+                        return preservedIds.has(a.id)
+                            ? [{ ...a, feedId: ARCHIVE_FEED_ID }]
+                            : [];
+                    }),
+                    currentArticle:
+                        state.currentArticle && state.currentArticle.feedId === feedId
+                            ? (preservedIds.has(state.currentArticle.id)
+                                ? { ...state.currentArticle, feedId: ARCHIVE_FEED_ID }
+                                : null)
+                            : state.currentArticle,
                 }));
                 if (isTauri()) {
-                    void persistRss("remove feed", ({ sqliteDeleteRssFeed }) => sqliteDeleteRssFeed(feedId));
+                    void persistRss("remove feed", async ({ sqliteSaveRssArticle, sqliteDeleteRssFeed }) => {
+                        for (const archived of archivedArticles) {
+                            await sqliteSaveRssArticle(rssArticleRow(archived), archived.content, archived.fullContent);
+                        }
+                        await sqliteDeleteRssFeed(feedId);
+                    });
                 }
-                useLibraryStore.setState(state => ({
+                useLibraryStore.setState((state) => ({
                     deletionTombstones: [
-                        ...state.deletionTombstones,
+                        ...state.deletionTombstones.filter(
+                            (t) =>
+                                !(
+                                    t.entityId === feedId &&
+                                    (t.entityType === "feed" || (t.entityType as string) === "rss_feed")
+                                ),
+                        ),
                         { entityId: feedId, entityType: "feed", deletedAt: now },
                     ],
                 }));
@@ -598,17 +804,31 @@ export const useRssStore = create<RssStore>()(
                     const parsed = await fetchAndParseFeed(feed.url);
                     const now = new Date();
 
-                    const normalizeUrl = (u: string) => u.toLowerCase().replace(/\/+$/, '');
+                    const currentArticles = get().articles;
+                    const existingKeys = new Set<string>();
+                    for (const a of currentArticles) {
+                        if (a.feedId !== feedId) continue;
+                        existingKeys.add(canonicalArticleIdentity(a));
+                        if (a.url) existingKeys.add(`url:${normalizeFeedUrl(a.url)}`);
+                    }
 
-                    const existingUrls = new Set(
-                        get().articles.filter(a => a.feedId === feedId).map(a => normalizeUrl(a.url)),
-                    );
+                    const seenBatchKeys = new Set<string>();
+                    const incomingCandidates = parsed.articles.filter((a) => {
+                        const canonKey = canonicalArticleIdentity(a);
+                        const urlKey = a.url ? `url:${normalizeFeedUrl(a.url)}` : "";
+                        if (existingKeys.has(canonKey) || (urlKey && existingKeys.has(urlKey))) {
+                            return false;
+                        }
+                        if (seenBatchKeys.has(canonKey)) return false;
+                        seenBatchKeys.add(canonKey);
+                        return true;
+                    });
 
-                    const newArticles: RssArticle[] = await Promise.all(parsed.articles
-                        .filter(a => !existingUrls.has(normalizeUrl(a.url)))
-                        .map(async a => ({
-                            id: crypto.randomUUID(),
+                    const newArticles: RssArticle[] = await Promise.all(
+                        incomingCandidates.map(async (a) => ({
+                            id: await deriveArticleId(feedId, a),
                             feedId,
+                            guid: a.guid,
                             title: a.title,
                             author: a.author,
                             url: a.url,
@@ -620,13 +840,33 @@ export const useRssStore = create<RssStore>()(
                             isRead: false,
                             isFavorite: false,
                             isSaved: false,
-                        })));
+                        })),
+                    );
+
+                    const archivedReclaims = new Map<string, RssArticle>();
+                    const freshOnly: RssArticle[] = [];
+                    for (const incoming of newArticles) {
+                        const archIdx = findMatchingArticleIndex(currentArticles, ARCHIVE_FEED_ID, incoming);
+                        if (archIdx !== -1 && currentArticles[archIdx].feedId === ARCHIVE_FEED_ID) {
+                            const archived = currentArticles[archIdx];
+                            archivedReclaims.set(archived.id, mergeArticleWithPreserved(archived, incoming));
+                        } else {
+                            freshOnly.push(incoming);
+                        }
+                    }
+
+                    const changedArticles = [...archivedReclaims.values(), ...freshOnly];
 
                     set(state => {
-                        const feedArticles = state.articles.filter(a => a.feedId === feedId);
-                        const unreadCount = feedArticles.filter(a => !a.isRead).length + newArticles.length;
+                        const updatedArticles = archivedReclaims.size > 0
+                            ? state.articles.map((a) => archivedReclaims.get(a.id) ?? a)
+                            : state.articles;
+                        const combinedArticles = [...freshOnly, ...updatedArticles];
+                        const unreadCount = combinedArticles.filter(
+                            (a) => a.feedId === feedId && !a.isRead,
+                        ).length;
                         return {
-                            articles: [...newArticles, ...state.articles],
+                            articles: combinedArticles,
                             feeds: state.feeds.map(f =>
                                 f.id === feedId
                                     ? { ...f, lastFetched: now, errorMessage: undefined, unreadCount, title: parsed.feed.title || f.title }
@@ -652,7 +892,7 @@ export const useRssStore = create<RssStore>()(
                                     unreadCount: updatedFeed.unreadCount,
                                 }));
                             }
-                            for (const a of newArticles) {
+                            for (const a of changedArticles) {
                                 writes.push(sqliteSaveRssArticle(rssArticleRow(a), a.content, a.fullContent));
                             }
                             return writes;
@@ -1046,6 +1286,7 @@ export const useRssStore = create<RssStore>()(
                     const metadataOnlyArticles = combined.map(article => ({
                         id: article.id,
                         feedId: article.feedId,
+                        guid: article.guid,
                         title: article.title,
                         author: article.author,
                         url: article.url,

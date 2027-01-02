@@ -183,6 +183,8 @@ export interface Annotation {
     strokeWidth?: number;
     chapterTitle?: string;
     chapterIndex?: number;
+    sourceUrl?: string;
+    sourceTitle?: string;
 }
 
 export interface SmartShelfRule {
@@ -480,6 +482,7 @@ export interface RssFeed {
 export interface RssArticle {
     id: string;
     feedId: string;
+    guid?: string;
     title: string;
     author?: string;
     url: string;           
