@@ -17,7 +17,7 @@ vi.mock("../src/core/wasm/theorem_core.js", () => ({
     wasm_cloud_encrypt_delta: (_d: string, _u: string, _e: number, _dev: string, pt: Uint8Array) => pt,
     wasm_cloud_zstd_raw_frame: (b: Uint8Array) => b,
     wasm_cloud_blinded_blob_hmac: vi.fn(), wasm_cloud_blinded_object_hmac: vi.fn(), wasm_cloud_decrypt_blob: vi.fn(), wasm_cloud_decrypt_object: vi.fn(),
-    wasm_cloud_encrypt_blob_framed: vi.fn(), wasm_cloud_encrypt_object: vi.fn(), wasm_cloud_setup_key: vi.fn(), wasm_cloud_unlock_key: vi.fn(),
+    wasm_cloud_encrypt_blob_framed: vi.fn(), wasm_cloud_encrypt_blob_chunk: vi.fn(), wasm_cloud_encrypt_object: vi.fn(), wasm_cloud_setup_key: vi.fn(), wasm_cloud_unlock_key: vi.fn(),
 }));
 
 import { useLibraryStore } from "../src/core/store";

@@ -20,6 +20,7 @@ vi.mock("../src/core/wasm/theorem_core.js", () => ({
     wasm_cloud_decrypt_delta: vi.fn(),
     wasm_cloud_decrypt_object: vi.fn(),
     wasm_cloud_encrypt_blob_framed: vi.fn(() => new Uint8Array([1])),
+    wasm_cloud_encrypt_blob_chunk: vi.fn(() => new Uint8Array([1])),
     wasm_cloud_encrypt_delta: vi.fn(() => new Uint8Array([1, 2, 3])),
     wasm_cloud_encrypt_object: vi.fn(() => new Uint8Array([1])),
     wasm_cloud_setup_key: vi.fn(),

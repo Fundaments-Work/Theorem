@@ -31,6 +31,7 @@ vi.mock("../src/core/wasm/theorem_core.js", async () => {
         wasm_cloud_blinded_blob_hmac: vi.fn(),
         wasm_cloud_decrypt_blob: vi.fn(),
         wasm_cloud_encrypt_blob_framed: vi.fn(),
+        wasm_cloud_encrypt_blob_chunk: vi.fn((_d: string, _u: string, _e: number, _h: string, _i: bigint, _f: boolean, pt: Uint8Array) => pt),
         wasm_cloud_setup_key: vi.fn(),
         wasm_cloud_unlock_key: vi.fn(),
     };
@@ -234,5 +235,57 @@ describe("web cloud checkpoints and free-tier parity", () => {
         const pushedBook = JSON.parse(entries["book:b-free"]) as { title: string; progress: number };
         expect(pushedBook.title).toBe("Updated On Web");
         expect(pushedBook.progress).toBe(0.8);
+    });
+
+    it("streams >2 MiB books via wasm_cloud_encrypt_blob_chunk without bumping metadataUpdatedAt and surfaces HTTP 429 rate_limited", async () => {
+        entitlement = { plan: "pro", autoSync: true, blobQuotaBytes: 100 * 1024 * 1024 };
+        const fiveMiB = new Uint8Array(5 * 1024 * 1024);
+        fiveMiB[0] = 0x50;
+        fiveMiB[fiveMiB.length - 1] = 0x4b;
+        getBookDataMock.mockResolvedValueOnce(fiveMiB.buffer);
+        const originalUpdatedAt = "2026-01-01T00:00:00.000Z";
+        useLibraryStore.setState({
+            books: [
+                {
+                    id: "b-big",
+                    title: "Chunked Book",
+                    author: "Author",
+                    format: "epub",
+                    filePath: "browser://b-big.epub",
+                    storagePath: "browser://b-big.epub",
+                    fileSize: fiveMiB.byteLength,
+                    addedAt: new Date("2026-01-01T00:00:00.000Z"),
+                    metadataUpdatedAt: originalUpdatedAt,
+                    progress: 0,
+                    tags: [],
+                    isFavorite: false,
+                    readingTime: 0,
+                    syncedWithoutFile: false,
+                } as Book,
+            ],
+        });
+
+        await webCloudSyncNow();
+        const wasm = await import("../src/core/wasm/theorem_core.js");
+        expect(wasm.wasm_cloud_encrypt_blob_chunk).toHaveBeenCalledTimes(3);
+        expect(useLibraryStore.getState().getBook("b-big")?.metadataUpdatedAt).toBe(originalUpdatedAt);
+        expect(blobPrepares).toBe(1);
+
+        // HTTP 429 on push prepare must surface a rate_limited CloudSyncError.
+        vi.stubGlobal("fetch", async (input: string) => {
+            const url = String(input);
+            if (url.endsWith("/v1/me")) {
+                return new Response(JSON.stringify({ uid: "u1", email: null, keyEpoch: 1, entitlement }), { status: 200 });
+            }
+            if (url.includes("/v1/sync/pull")) {
+                return new Response(JSON.stringify({ keyEpoch: 1, latestSeq: 0, deltas: [], serverTimeMs: Date.now() }), { status: 200 });
+            }
+            if (url.endsWith("/v1/sync/push/prepare")) {
+                return new Response(JSON.stringify({ code: "rate_limited", title: "Free daily limit reached" }), { status: 429 });
+            }
+            return new Response("not found", { status: 404 });
+        });
+        useLibraryStore.getState().updateBook("b-big", { title: "Trigger Push" });
+        await expect(webCloudSyncNow()).rejects.toMatchObject({ kind: "rate_limited" });
     });
 });

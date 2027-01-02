@@ -12,6 +12,7 @@ import { get as idbGet, set as idbSet } from "idb-keyval";
 import { useLibraryStore, useRssStore, useSettingsStore, useVocabularyStore } from "../store";
 import type { RssArticle } from "../types";
 import { getBookData, saveBookData } from "./storage";
+import { flushAllPersistence } from "./persist-storage";
 import { CLOUD_SYNC_API_ORIGIN } from "./distribution";
 import { initTheoremCoreWasm } from "./theorem-core";
 import { buildCoverEntry, coverEntryKey, needsCoverEntry } from "./sync-covers";
@@ -35,7 +36,7 @@ import {
     wasm_cloud_decrypt_checkpoint,
     wasm_cloud_decrypt_delta,
     wasm_cloud_decrypt_object,
-    wasm_cloud_encrypt_blob_framed,
+    wasm_cloud_encrypt_blob_chunk,
     wasm_cloud_encrypt_delta,
     wasm_cloud_encrypt_object,
     wasm_cloud_setup_key,
@@ -56,8 +57,12 @@ const MAX_DELTA_INLINE_BYTES = 12 * 1024 * 1024;
 /** Room for what encryption adds to an object. */
 const OBJECT_OVERHEAD_BYTES = 64;
 const OBJECT_UPLOADS_AT_ONCE = 6;
+const BLOB_CHUNK_BYTES = 2 * 1024 * 1024;
+const MAX_BLOB_FILE_BYTES = 60 * 1024 * 1024;
+const MAX_ENCRYPTED_BLOB_BYTES = 64 * 1024 * 1024;
 const SESSION_DEK_PREFIX = "theorem_web_cloud_dek:";
 const WEB_SYNC_STATE_PREFIX = "theorem-web-cloud-state:";
+const WEB_ACTIVE_UID_KEY = "theorem-web-cloud-active-uid";
 
 export interface WebAccountStatus {
     signedIn: boolean;
@@ -78,11 +83,14 @@ interface UnlockedDekSession {
     dekB64: string;
 }
 
+export type WebBlobStatus = "ready" | "quota_blocked" | "skipped_too_large";
+
 interface PersistedWebSyncState {
     keyEpoch: number;
     lastCloudSeq: number;
     lastCloudSyncAt: string | null;
     markers: Record<string, string>;
+    blobStatuses?: Record<string, WebBlobStatus>;
     /**
      * The markers of large entries can be trusted. Versions before this field
      * recorded those as sent without uploading them, so a position without it
@@ -150,6 +158,22 @@ async function parseApiError(res: Response, fallback: string): Promise<string> {
     return (await parseProblem(res, fallback)).title;
 }
 
+function httpError(status: number, message: string): Error {
+    if (status === 429) {
+        return new CloudSyncError({ kind: "rate_limited", message });
+    }
+    if (status === 413) {
+        return new CloudSyncError({ kind: "quota_exceeded", message });
+    }
+    if (status === 401) {
+        return new CloudSyncError({ kind: "unauthorized", message });
+    }
+    if (status === 403) {
+        return new CloudSyncError({ kind: "forbidden", message });
+    }
+    return new Error(message);
+}
+
 /** Drops the outdated key, so the account shows as locked until it is unlocked again. */
 function keyChanged(uid: string): CloudSyncError {
     clearUnlockedWebDek(uid);
@@ -163,6 +187,21 @@ function keyChanged(uid: string): CloudSyncError {
 async function pushFailure(res: Response, uid: string, fallback: string): Promise<{ error: Error; retry: boolean }> {
     const { code, title } = await parseProblem(res, fallback);
     if (code === "key_epoch_mismatch") return { error: keyChanged(uid), retry: false };
+    if (res.status === 429) {
+        return {
+            error: new CloudSyncError({
+                kind: "rate_limited",
+                message: title || "Daily Cloud Sync limit reached. Try again later.",
+            }),
+            retry: false,
+        };
+    }
+    if (res.status === 413 || code === "quota_exceeded") {
+        return {
+            error: new CloudSyncError({ kind: "quota_exceeded", message: title }),
+            retry: false,
+        };
+    }
     const message = code === "seq_conflict"
         ? "Another device was syncing at the same time. Try again in a moment."
         : title;
@@ -181,7 +220,7 @@ async function downloadObject(objHmac: string): Promise<Uint8Array | null> {
         { credentials: "include" },
     );
     if (isGone(metaRes)) return null;
-    if (!metaRes.ok) throw new Error(await parseApiError(metaRes, "Failed to read a synced item"));
+    if (!metaRes.ok) throw httpError(metaRes.status, await parseApiError(metaRes, "Failed to read a synced item"));
     const { downloadUrl } = (await metaRes.json()) as { downloadUrl: string };
     const res = await fetch(downloadUrl);
     if (isGone(res)) return null;
@@ -241,13 +280,14 @@ async function loadSyncState(uid: string): Promise<PersistedWebSyncState> {
                 lastCloudSeq: saved.lastCloudSeq || 0,
                 lastCloudSyncAt: saved.lastCloudSyncAt ?? null,
                 markers: saved.markers ?? {},
+                blobStatuses: saved.blobStatuses ?? {},
                 objectsUploaded: saved.objectsUploaded,
             };
         }
     } catch {
         // Fall through to clean initial state.
     }
-    return { keyEpoch: 0, lastCloudSeq: 0, lastCloudSyncAt: null, markers: {} };
+    return { keyEpoch: 0, lastCloudSeq: 0, lastCloudSyncAt: null, markers: {}, blobStatuses: {} };
 }
 
 /**
@@ -272,7 +312,20 @@ export function syncStateForKey(
 }
 
 async function saveSyncState(uid: string, state: PersistedWebSyncState): Promise<void> {
+    await idbSet(WEB_ACTIVE_UID_KEY, uid).catch(() => undefined);
     await idbSet(`${WEB_SYNC_STATE_PREFIX}${uid}`, state);
+}
+
+/** Returns the cached Web Cloud blob status for `bookId`, if recorded. */
+export async function webBookBlobStatus(bookId: string): Promise<WebBlobStatus | null> {
+    try {
+        const uid = await idbGet<string>(WEB_ACTIVE_UID_KEY);
+        if (!uid) return null;
+        const state = await loadSyncState(uid);
+        return state.blobStatuses?.[bookId] ?? null;
+    } catch {
+        return null;
+    }
 }
 
 export async function webFetchAccountStatus(): Promise<WebAccountStatus> {
@@ -292,7 +345,7 @@ export async function webFetchAccountStatus(): Promise<WebAccountStatus> {
                 lastCloudSyncAt: null,
             };
         }
-        throw new Error(`Account status check failed (HTTP ${res.status})`);
+        throw httpError(res.status, `Account status check failed (HTTP ${res.status})`);
     }
     const profile = (await res.json()) as {
         uid: string;
@@ -300,6 +353,7 @@ export async function webFetchAccountStatus(): Promise<WebAccountStatus> {
         entitlement?: { plan?: string; autoSync?: boolean; blobQuotaBytes?: number };
         keyEpoch: number | null;
     };
+    await idbSet(WEB_ACTIVE_UID_KEY, profile.uid).catch(() => undefined);
     const unlocked = getUnlockedDek(profile.uid);
     const localState = await loadSyncState(profile.uid);
     const keyEpoch = profile.keyEpoch ?? localState.keyEpoch ?? 0;
@@ -516,13 +570,31 @@ async function collectChangedEntries(
     markers: Record<string, string>,
     pulled: Record<string, string>,
     objectsUploaded: boolean,
+    blobStatuses: Record<string, WebBlobStatus>,
+    freeBlobTier: boolean,
 ): Promise<PushCandidate[]> {
     const lib = useLibraryStore.getState();
     const rss = useRssStore.getState();
     const candidates: PushCandidate[] = [];
 
     for (const book of lib.books) {
-        const val = serializeBookForSync(book);
+        let val = serializeBookForSync(book);
+        const status = blobStatuses[book.id];
+        const mustStripBlobHash =
+            status === "quota_blocked"
+            || status === "skipped_too_large"
+            || (freeBlobTier && !book.syncedWithoutFile && status !== "ready");
+        if (mustStripBlobHash) {
+            try {
+                const parsed = JSON.parse(val) as Record<string, unknown>;
+                if ("blobHash" in parsed) {
+                    delete parsed.blobHash;
+                    val = JSON.stringify(parsed);
+                }
+            } catch {
+                // Keep serialized payload if parsing fails.
+            }
+        }
         const key = `book:${book.id}`;
         const marker = `${toMarkerString(book.metadataUpdatedAt)}|${toMarkerString(book.lastReadAt)}|${val.length}`;
         candidates.push({ key, value: val, marker });
@@ -602,29 +674,70 @@ async function uploadMissingWebBookBlobs(
     keyEpoch: number,
     dekB64: string,
     uploadMarkers: Record<string, string>,
+    blobStatuses: Record<string, WebBlobStatus>,
+    quotaZero: boolean,
 ): Promise<void> {
     const books = useLibraryStore.getState().books;
-    for (const book of books) {
-        if (book.syncedWithoutFile) continue;
-        // `blobHash` describes the local file, not whether this browser ever
-        // uploaded that blob. Remember completed uploads in the sync markers.
+    if (quotaZero) {
+        for (const book of books) {
+            if (book.syncedWithoutFile) continue;
+            blobStatuses[book.id] = "quota_blocked";
+        }
+        return;
+    }
+
+    const candidates = books.filter((book) => {
+        if (book.syncedWithoutFile) return false;
         const markerKey = `blob:${book.id}`;
-        if (book.blobHash && uploadMarkers[markerKey] === book.blobHash) continue;
+        if (book.blobHash && uploadMarkers[markerKey] === book.blobHash && blobStatuses[book.id] === "ready") {
+            return false;
+        }
+        return true;
+    });
+
+    for (let i = 0; i < candidates.length; i++) {
+        const book = candidates[i];
+        const markerKey = `blob:${book.id}`;
         try {
             const buf = await getBookData(book.id, book.storagePath || book.filePath);
             if (!buf || buf.byteLength === 0) continue;
+            if (buf.byteLength > MAX_BLOB_FILE_BYTES) {
+                blobStatuses[book.id] = "skipped_too_large";
+                continue;
+            }
 
             const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
             const shaHex = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
             const blobHmac = wasm_cloud_blinded_blob_hmac(dekB64, digest);
-            const encrypted = wasm_cloud_encrypt_blob_framed(
-                dekB64,
-                uid,
-                keyEpoch,
-                blobHmac,
-                new Uint8Array(buf),
-            );
-            if (encrypted.byteLength > 63 * 1024 * 1024) continue;
+
+            // Stream-encrypt 2 MiB chunks into a Blob so browser peak memory stays bounded.
+            const chunks: ArrayBuffer[] = [];
+            let totalEncryptedBytes = 0;
+            let chunkIndex = 0n;
+            for (let offset = 0; offset < buf.byteLength; offset += BLOB_CHUNK_BYTES) {
+                const end = Math.min(offset + BLOB_CHUNK_BYTES, buf.byteLength);
+                const isFinal = end >= buf.byteLength;
+                const plainSlice = new Uint8Array(buf.slice(offset, end));
+                const encryptedChunk = wasm_cloud_encrypt_blob_chunk(
+                    dekB64,
+                    uid,
+                    keyEpoch,
+                    blobHmac,
+                    chunkIndex,
+                    isFinal,
+                    plainSlice,
+                );
+                totalEncryptedBytes += encryptedChunk.byteLength;
+                const owned = new Uint8Array(encryptedChunk.byteLength);
+                owned.set(encryptedChunk);
+                chunks.push(owned.buffer);
+                chunkIndex += 1n;
+            }
+            if (chunks.length === 0 || totalEncryptedBytes > MAX_ENCRYPTED_BLOB_BYTES) {
+                blobStatuses[book.id] = "skipped_too_large";
+                continue;
+            }
+            const encryptedBlob = new Blob(chunks);
 
             const prepRes = await fetch(`${CLOUD_SYNC_API_ORIGIN}/v1/sync/blobs/prepare`, {
                 method: "POST",
@@ -633,17 +746,23 @@ async function uploadMissingWebBookBlobs(
                 body: JSON.stringify({
                     keyEpoch,
                     blobHmac,
-                    sizeBytes: encrypted.byteLength,
+                    sizeBytes: encryptedBlob.size,
                 }),
             });
             if (!prepRes.ok) {
+                if (prepRes.status === 413) {
+                    for (let j = i; j < candidates.length; j++) {
+                        blobStatuses[candidates[j].id] = "quota_blocked";
+                    }
+                    break;
+                }
                 continue;
             }
             const prep = (await prepRes.json()) as BlobPrepareResponse;
             if (!prep.alreadyExists && prep.uploadTarget && prep.reservationId) {
                 const putRes = await fetch(prep.uploadTarget.uploadUrl, {
                     method: "PUT",
-                    body: new Uint8Array(encrypted),
+                    body: encryptedBlob,
                 });
                 if (!putRes.ok) continue;
 
@@ -660,11 +779,11 @@ async function uploadMissingWebBookBlobs(
                 if (!commitRes.ok) continue;
             }
 
+            blobStatuses[book.id] = "ready";
             uploadMarkers[markerKey] = shaHex;
             useLibraryStore.getState().updateBook(book.id, {
                 blobHash: shaHex,
                 fileSize: buf.byteLength,
-                metadataUpdatedAt: new Date().toISOString(),
             });
         } catch {
             // Best-effort per-book blob upload; metadata sync continues.
@@ -852,21 +971,25 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
     let mergedEntries = 0;
     let pushedSeq: number | null = null;
     const nextMarkers = { ...syncState.markers };
+    const nextBlobStatuses: Record<string, WebBlobStatus> = { ...(syncState.blobStatuses ?? {}) };
     let objectsUploaded = syncState.objectsUploaded ?? false;
+    const freeBlobTier = status.blobQuotaBytes === 0;
     const saveProgress = (lastCloudSyncAt: string | null) => saveSyncState(uid, {
         keyEpoch: currentEpoch,
         lastCloudSeq,
         lastCloudSyncAt,
         markers: nextMarkers,
+        blobStatuses: nextBlobStatuses,
         objectsUploaded,
     });
-    const pulledEntries: Record<string, string> = {};
+    let pulledEntries: Record<string, string> = {};
 
     attempts: for (let attempt = 0; attempt <= 2; attempt++) {
-        // 1. Paginate unseen encrypted deltas and external objects.
+        // 1. Paginate unseen encrypted deltas and deduplicated external objects.
         let pullSince = lastCloudSeq;
         let latestServerSeq = lastCloudSeq;
         const mergedBatch: Record<string, string> = {};
+        const externalObjects = new Map<string, string[]>();
         const decoder = new TextDecoder();
 
         while (true) {
@@ -875,7 +998,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
                 { credentials: "include" },
             );
             if (!pullRes.ok) {
-                throw new Error(await parseApiError(pullRes, "Failed to pull cloud updates"));
+                throw httpError(pullRes.status, await parseApiError(pullRes, "Failed to pull cloud updates"));
             }
             const pull = (await pullRes.json()) as PullResponse;
             if (pull.keyEpoch && pull.keyEpoch !== currentEpoch) {
@@ -884,8 +1007,9 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             currentEpoch = pull.keyEpoch || currentEpoch;
             latestServerSeq = pull.latestSeq;
 
-            const applyEnvelope = async (envelope: DeltaEnvelopePayload) => {
+            const collectEnvelope = (envelope: DeltaEnvelopePayload) => {
                 for (const [k, v] of Object.entries(envelope.entries ?? {})) {
+                    externalObjects.delete(k);
                     mergedBatch[k] = v;
                 }
                 for (const entityKey of envelope.deletedKeys ?? []) {
@@ -902,19 +1026,11 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
                     }
                 }
                 for (const [entryKey, objHmac] of Object.entries(envelope.externalObjects ?? {})) {
-                    const objCt = await downloadObject(objHmac);
-                    if (!objCt) continue;
-                    try {
-                        mergedBatch[entryKey] = decoder.decode(wasm_cloud_decrypt_object(
-                            dekSession.dekB64,
-                            uid,
-                            currentEpoch,
-                            objHmac,
-                            objCt,
-                        ));
-                    } catch {
-                        // Damaged where it is stored: another try reads the same bytes.
-                        console.warn(`[cloud-sync] ${entryKey} cannot be decrypted`);
+                    const list = externalObjects.get(entryKey);
+                    if (list) {
+                        list.push(objHmac);
+                    } else {
+                        externalObjects.set(entryKey, [objHmac]);
                     }
                 }
             };
@@ -940,7 +1056,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
                         message: "Cloud checkpoint does not belong to this account or key epoch",
                     });
                 }
-                await applyEnvelope(cpEnvelope);
+                collectEnvelope(cpEnvelope);
                 if (cpSeq > pullSince) {
                     pullSince = cpSeq;
                 }
@@ -977,7 +1093,7 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
                 }
                 const plainBytes = decompressZstd(compressed);
                 const envelope = JSON.parse(decoder.decode(plainBytes)) as DeltaEnvelopePayload;
-                await applyEnvelope(envelope);
+                collectEnvelope(envelope);
                 pulledDeltas += 1;
             }
 
@@ -988,23 +1104,76 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             pullSince = pageMax;
         }
 
+        // Resolve external objects once per unique latest object HMAC (falling back to older HMACs if gone).
+        while (externalObjects.size > 0) {
+            const keysOfHmac = new Map<string, string[]>();
+            for (const [entryKey, list] of externalObjects.entries()) {
+                const nextHmac = list.pop();
+                if (!nextHmac) {
+                    externalObjects.delete(entryKey);
+                    continue;
+                }
+                const group = keysOfHmac.get(nextHmac);
+                if (group) group.push(entryKey);
+                else keysOfHmac.set(nextHmac, [entryKey]);
+            }
+            const uniqueItems = [...keysOfHmac.entries()];
+            for (let i = 0; i < uniqueItems.length; i += OBJECT_UPLOADS_AT_ONCE) {
+                const chunk = uniqueItems.slice(i, i + OBJECT_UPLOADS_AT_ONCE);
+                await Promise.all(chunk.map(async ([objHmac, keys]) => {
+                    const objCt = await downloadObject(objHmac);
+                    if (!objCt) return;
+                    try {
+                        const decoded = decoder.decode(wasm_cloud_decrypt_object(
+                            dekSession.dekB64,
+                            uid,
+                            currentEpoch,
+                            objHmac,
+                            objCt,
+                        ));
+                        for (const entryKey of keys) {
+                            externalObjects.delete(entryKey);
+                            mergedBatch[entryKey] = decoded;
+                        }
+                    } catch {
+                        console.warn(`[cloud-sync] ${keys.join(", ")} cannot be decrypted`);
+                    }
+                }));
+            }
+        }
+
         const batchCount = Object.keys(mergedBatch).length;
         if (batchCount > 0) {
             mergedEntries += batchCount;
             await mergeIncomingData(mergedBatch);
-            Object.assign(pulledEntries, mergedBatch);
+            await flushAllPersistence().catch(() => undefined);
+            pulledEntries = { ...pulledEntries, ...mergedBatch };
         }
         lastCloudSeq = latestServerSeq;
         await saveProgress(syncState.lastCloudSyncAt);
 
-        // 2. Upload any local web book files missing from R2 when blob storage quota allows,
+        // 2. Upload any local web book files missing from R2 (or record explicit quota status),
         // then push changed metadata/annotations.
-        if (attempt === 0 && status.blobQuotaBytes !== 0) {
-            await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64, nextMarkers);
+        if (attempt === 0) {
+            await uploadMissingWebBookBlobs(
+                uid,
+                currentEpoch,
+                dekSession.dekB64,
+                nextMarkers,
+                nextBlobStatuses,
+                freeBlobTier,
+            );
         }
 
-        const changed = await collectChangedEntries(nextMarkers, pulledEntries, objectsUploaded);
-        // The markers of entries that were never uploaded are gone now.
+        const changed = await collectChangedEntries(
+            nextMarkers,
+            pulledEntries,
+            objectsUploaded,
+            nextBlobStatuses,
+            freeBlobTier,
+        );
+        // Save markers recorded for pulled entries and clear the legacy-object
+        // migration flag even if the subsequent push fails transiently.
         objectsUploaded = true;
         await saveProgress(syncState.lastCloudSyncAt);
         for (const delta of splitIntoDeltas(changed)) {

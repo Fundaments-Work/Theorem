@@ -5,9 +5,12 @@ import type { Book } from "../src/core/types";
 let mockIsTauri = true;
 let pairedDevices: Array<{ deviceId: string; irohNodeId: string }> = [];
 const downloadBookFile = vi.fn<(...args: [string, string]) => Promise<string>>();
+const probePairedDevice = vi.fn<(deviceId: string) => Promise<boolean>>();
 const cloudAuthStatus = vi.fn<() => Promise<{ signedIn: boolean; keyUnlocked: boolean; autoSync: boolean | null }>>();
+const cloudBookBlobStatus = vi.fn<(bookId: string) => Promise<string | null>>();
 const cloudDownloadBook = vi.fn<(bookId: string) => Promise<string>>();
 const webDownloadBookOnDemand = vi.fn<(bookId: string) => Promise<boolean>>();
+const webBookBlobStatus = vi.fn<(bookId: string) => Promise<string | null>>();
 
 vi.mock("@tauri-apps/api/core", () => ({
     invoke: vi.fn(async () => null),
@@ -31,15 +34,18 @@ vi.mock("../src/core/lib/sqlite-storage", async (importOriginal) => ({
 vi.mock("../src/core/lib/device-sync", () => ({
     getPairedDevices: async () => pairedDevices,
     downloadBookFile: (peerId: string, bookId: string) => downloadBookFile(peerId, bookId),
+    probePairedDevice: (peerId: string) => probePairedDevice(peerId),
 }));
 
 vi.mock("../src/core/lib/cloud-sync", () => ({
     cloudAuthStatus: () => cloudAuthStatus(),
+    cloudBookBlobStatus: (bookId: string) => cloudBookBlobStatus(bookId),
     cloudDownloadBook: (bookId: string) => cloudDownloadBook(bookId),
 }));
 
 vi.mock("../src/core/lib/web-cloud-sync", () => ({
     webDownloadBookOnDemand: (bookId: string) => webDownloadBookOnDemand(bookId),
+    webBookBlobStatus: (bookId: string) => webBookBlobStatus(bookId),
 }));
 
 const makeBook = (id: string, extra: Partial<Book> = {}): Book =>
@@ -69,11 +75,17 @@ describe("BookBlobResolver", () => {
         mockIsTauri = true;
         pairedDevices = [];
         downloadBookFile.mockReset();
+        probePairedDevice.mockReset();
         cloudAuthStatus.mockReset();
+        cloudBookBlobStatus.mockReset();
         cloudDownloadBook.mockReset();
         webDownloadBookOnDemand.mockReset();
+        webBookBlobStatus.mockReset();
 
+        probePairedDevice.mockResolvedValue(true);
         cloudAuthStatus.mockResolvedValue({ signedIn: false, keyUnlocked: false, autoSync: null });
+        cloudBookBlobStatus.mockResolvedValue(null);
+        webBookBlobStatus.mockResolvedValue(null);
 
         stores = await import("../src/core/store");
         runtime = await import("../src/core/lib/sync-runtime-state");
@@ -181,5 +193,35 @@ describe("BookBlobResolver", () => {
         const res = await resolver.resolveBookBlob("b1");
         expect(res.ok).toBe(false);
         expect(res.error?.code).toBe("key_locked");
+    });
+
+    it("fails fast on unreachable P2P peers after bounded probe and falls back to Cloud", async () => {
+        pairedDevices = [{ deviceId: "offline-peer", irohNodeId: "node-off" }];
+        probePairedDevice.mockResolvedValueOnce(false);
+        cloudAuthStatus.mockResolvedValue({ signedIn: true, keyUnlocked: true, autoSync: false });
+        cloudDownloadBook.mockResolvedValue("/cache/cloud-b1.book");
+
+        const res = await resolver.resolveBookBlob("b1");
+        expect(res).toEqual({ ok: true, source: "cloud", localPath: "/cache/cloud-b1.book" });
+        expect(downloadBookFile).not.toHaveBeenCalled();
+    });
+
+    it("ignores stale PEER_BOOK_DELETED when Cloud explicitly holds a ready blob and reports quota_blocked", async () => {
+        pairedDevices = [{ deviceId: "peer-1", irohNodeId: "node-1" }];
+        cloudAuthStatus.mockResolvedValue({ signedIn: true, keyUnlocked: true, autoSync: false });
+        cloudBookBlobStatus.mockResolvedValue("ready");
+        downloadBookFile.mockRejectedValueOnce(new Error("PEER_BOOK_DELETED"));
+        cloudDownloadBook.mockResolvedValue("/cache/cloud-b1.book");
+        vi.spyOn(console, "error").mockImplementation(() => {});
+
+        const recovered = await resolver.resolveBookBlob("b1");
+        expect(recovered).toEqual({ ok: true, source: "cloud", localPath: "/cache/cloud-b1.book" });
+        expect(stores.useLibraryStore.getState().getBook("b1")).toBeDefined();
+
+        pairedDevices = [];
+        cloudBookBlobStatus.mockResolvedValue("quota_blocked");
+        const quotaRes = await resolver.resolveBookBlob("b1");
+        expect(quotaRes.ok).toBe(false);
+        expect(quotaRes.error?.code).toBe("quota_exceeded");
     });
 });

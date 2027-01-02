@@ -92,6 +92,20 @@ type CloudProbeState =
     | { state: "signed_out" }
     | { state: "unavailable" };
 
+const PROBE_TIMEOUT_MS = 2500;
+
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    return Promise.race([
+        promise,
+        new Promise<T>((resolve) => {
+            timerId = setTimeout(() => resolve(fallback), timeoutMs);
+        }),
+    ]).finally(() => {
+        if (timerId !== null) clearTimeout(timerId);
+    });
+}
+
 function classifyNativeCloudError(err: unknown): BookBlobError {
     const kind =
         typeof err === "object" && err !== null && "kind" in err
@@ -103,11 +117,12 @@ function classifyNativeCloudError(err: unknown): BookBlobError {
     if (kind === "crypto" || lower.includes("key is locked") || lower.includes("passphrase")) {
         return new BookBlobError("key_locked", formatBookBlobErrorMessage(new BookBlobError("key_locked", msg)));
     }
-    if (kind === "quotaExceeded" || lower.includes("quota")) {
+    if (kind === "quotaExceeded" || kind === "quota_exceeded" || lower.includes("quota")) {
         return new BookBlobError("quota_exceeded", formatBookBlobErrorMessage(new BookBlobError("quota_exceeded", msg)));
     }
     if (
         kind === "notFound" ||
+        kind === "not_found" ||
         lower.includes("no cloud blob hash") ||
         lower.includes("blob not found") ||
         lower.includes("404")
@@ -145,12 +160,26 @@ async function resolveInBrowser(bookId: string): Promise<BookBlobResult> {
     setStatus("syncing", "Downloading encrypted book...");
     useUIStore.getState().setDownloadingBook(bookId);
     try {
-        const { webDownloadBookOnDemand } = await import("./web-cloud-sync");
-        const ok = await webDownloadBookOnDemand(bookId);
+        const webCloud = await import("./web-cloud-sync");
+        const ok = await webCloud.webDownloadBookOnDemand(bookId);
         if (ok) {
             setStatus("synced", "Book downloaded");
             const updated = useLibraryStore.getState().getBook(bookId);
             return { ok: true, source: "cloud", localPath: updated?.storagePath };
+        }
+        const webBookBlobStatusFn = Object.getOwnPropertyDescriptor(webCloud, "webBookBlobStatus")?.value as
+            | ((id: string) => Promise<string | null>)
+            | undefined;
+        const blobStatus = typeof webBookBlobStatusFn === "function"
+            ? await webBookBlobStatusFn(bookId).catch(() => null)
+            : null;
+        if (blobStatus === "quota_blocked" || blobStatus === "skipped_too_large") {
+            const msg = blobStatus === "skipped_too_large"
+                ? "Book file exceeds the 60 MiB Cloud Sync upload limit. Pair via peer-to-peer sync to transfer it."
+                : formatBookBlobErrorMessage(new BookBlobError("quota_exceeded", ""));
+            const error = new BookBlobError("quota_exceeded", msg);
+            setStatus("idle", msg);
+            return { ok: false, error };
         }
         const code: BookBlobErrorCode = "blob_missing";
         const error = new BookBlobError(code, formatBookBlobErrorMessage(new BookBlobError(code, "")));
@@ -188,16 +217,45 @@ async function resolveOnNative(
     const isCancelled = () => cancelToken !== syncRuntime.cancelGeneration;
 
     try {
-        const [{ downloadBookFile, getPairedDevices }, cloudProbe] = await Promise.all([
+        const [deviceSync, cloudModule, cloudProbe] = await Promise.all([
             import("./device-sync"),
+            import("./cloud-sync"),
             probeCloudState(),
         ]);
+        const { downloadBookFile, getPairedDevices } = deviceSync;
+        const probePairedDevice = Object.getOwnPropertyDescriptor(deviceSync, "probePairedDevice")?.value as
+            | ((id: string) => Promise<boolean>)
+            | undefined;
+        const cloudBookBlobStatusFn = Object.getOwnPropertyDescriptor(cloudModule, "cloudBookBlobStatus")?.value as
+            | ((id: string) => Promise<string | null>)
+            | undefined;
+        const cloudBlobStatus = typeof cloudBookBlobStatusFn === "function"
+            ? await cloudBookBlobStatusFn(bookId).catch(() => null)
+            : null;
 
-        const peerIds: string[] = [];
-        if (syncRuntime.lastSyncPeerId) peerIds.push(syncRuntime.lastSyncPeerId);
+        const allPeerIds: string[] = [];
+        if (syncRuntime.lastSyncPeerId) allPeerIds.push(syncRuntime.lastSyncPeerId);
         const devices = await getPairedDevices().catch(() => []);
         for (const d of devices) {
-            if (!peerIds.includes(d.deviceId)) peerIds.push(d.deviceId);
+            if (!allPeerIds.includes(d.deviceId)) allPeerIds.push(d.deviceId);
+        }
+
+        // Probe paired peers in bounded parallel before starting full QUIC file transfers.
+        let peerIds = allPeerIds;
+        let probedOffline = false;
+        if (allPeerIds.length > 0 && typeof probePairedDevice === "function") {
+            const probeResults = await Promise.all(
+                allPeerIds.map(async (id) => ({
+                    id,
+                    reachable: await raceWithTimeout(
+                        probePairedDevice(id).catch(() => false),
+                        PROBE_TIMEOUT_MS,
+                        false,
+                    ),
+                })),
+            );
+            peerIds = probeResults.filter((r) => r.reachable).map((r) => r.id);
+            probedOffline = peerIds.length === 0;
         }
 
         if (isCancelled()) {
@@ -207,8 +265,8 @@ async function resolveOnNative(
         }
 
         let deletedError: BookBlobError | null = null;
-        let peerAttempted = false;
-        let peerFailed = false;
+        let peerAttempted = probedOffline;
+        let peerFailed = probedOffline;
         let cloudAttempted = false;
         let cloudError: BookBlobError | null = null;
 
@@ -234,12 +292,7 @@ async function resolveOnNative(
                 const errStr = String(e);
                 console.error(`[file-xfer] download failed for ${bookId} from ${peerId}: ${errStr}`);
                 if (errStr.includes("PEER_BOOK_DELETED")) {
-                    console.warn(`[file-xfer] Book ${bookId} was deleted on peer; purging ghost card locally`);
-                    try {
-                        useLibraryStore.getState().removeBook(bookId);
-                    } catch (removeErr) {
-                        console.error(`[file-xfer] failed to purge deleted book ${bookId}:`, removeErr);
-                    }
+                    // Record possible peer deletion; purge only if no other peer or verified Cloud copy exists.
                     deletedError = new BookBlobError(
                         "book_deleted",
                         formatBookBlobErrorMessage(new BookBlobError("book_deleted", "")),
@@ -251,6 +304,14 @@ async function resolveOnNative(
         };
 
         const runCloud = async (): Promise<BookBlobResult> => {
+            if (cloudBlobStatus === "quota_blocked" || cloudBlobStatus === "skipped_too_large") {
+                const msg = cloudBlobStatus === "skipped_too_large"
+                    ? "Book file exceeds the 60 MiB Cloud Sync upload limit. Pair via peer-to-peer sync to transfer it."
+                    : formatBookBlobErrorMessage(new BookBlobError("quota_exceeded", ""));
+                cloudAttempted = true;
+                cloudError = new BookBlobError("quota_exceeded", msg);
+                throw cloudError;
+            }
             cloudAttempted = true;
             try {
                 return await downloadFromCloud(bookId);
@@ -275,7 +336,7 @@ async function resolveOnNative(
                     finalStatus = ["synced", "Book downloaded"];
                     return winner;
                 } catch {
-                    // All peers failed; report locked Cloud key or peer offline cleanly.
+                    // All peers failed; report deleted / locked Cloud key / peer offline cleanly.
                 }
             } else {
                 const headStartMs = options?.p2pHeadStartMs ?? DEFAULT_P2P_HEAD_START_MS;
@@ -296,7 +357,10 @@ async function resolveOnNative(
                     return peerOutcome.winner;
                 }
 
-                if (!deletedError && !isCancelled()) {
+                // Ignore stale PEER_BOOK_DELETED when Cloud explicitly holds a ready blob.
+                const hasVerifiedCloudBlob = cloudBlobStatus === "ready";
+                if ((!deletedError || hasVerifiedCloudBlob) && !isCancelled()) {
+                    if (hasVerifiedCloudBlob) deletedError = null;
                     const candidates: Array<Promise<BookBlobResult>> = [runCloud()];
                     if (!peerOutcome.done) {
                         candidates.push(peerRace);
@@ -336,7 +400,13 @@ async function resolveOnNative(
             finalStatus = ["idle", "Sync cancelled"];
             return { ok: false, error };
         }
-        if (deletedError) {
+        if (deletedError && cloudBlobStatus !== "ready") {
+            console.warn(`[file-xfer] Book ${bookId} was deleted on peer; purging ghost card locally`);
+            try {
+                useLibraryStore.getState().removeBook(bookId);
+            } catch (removeErr) {
+                console.error(`[file-xfer] failed to purge deleted book ${bookId}:`, removeErr);
+            }
             finalStatus = ["idle", "Book was deleted on peer"];
             return { ok: false, error: deletedError };
         }

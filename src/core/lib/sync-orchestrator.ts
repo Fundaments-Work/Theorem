@@ -351,6 +351,7 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
         if (report.failure) throw new cloud.CloudSyncError(report.failure);
         _cloudRateLimitedUntil = 0;
         setStatus("synced", report.mergedEntries > 0 ? "Cloud changes applied" : "Cloud synced", CLOUD_PEER_ID);
+        void prefetchRecentBooks();
         if (notifyOnComplete && report.mergedEntries > 0) {
             void notifySync("Cloud Sync complete", `Applied ${report.mergedEntries} updates.`);
         }
@@ -733,9 +734,16 @@ export async function downloadBookOnDemand(bookId: string): Promise<boolean> {
     return result.ok;
 }
 
-async function prefetchRecentBooks(peerDeviceId: string): Promise<void> {
+async function prefetchRecentBooks(peerDeviceId?: string): Promise<void> {
     const cancelToken = syncRuntime.cancelGeneration;
     const { downloadBookFile } = await import("./device-sync");
+    const cloud = await import("./cloud-sync");
+    const cloudReady = await cloud
+        .cloudAuthStatus()
+        .then((s) => Boolean(s?.signedIn && s?.keyUnlocked))
+        .catch(() => false);
+
+    if (!peerDeviceId && !cloudReady) return;
 
     const books = useLibraryStore.getState().books
         .filter((b) => b.syncedWithoutFile && b.lastReadAt)
@@ -754,17 +762,34 @@ async function prefetchRecentBooks(peerDeviceId: string): Promise<void> {
             while (index < books.length && cancelToken === syncRuntime.cancelGeneration) {
                 const book = books[index++];
                 try {
-                    const destPath = await downloadBookFile(peerDeviceId, book.id);
-                    try {
-                        await sqliteRegisterMaterializedBook(book.id);
-                    } catch (e) {
-                        debug(`[file-xfer] failed to register ${book.id} in sqlite: ${e}`);
+                    let destPath: string | null = null;
+                    if (peerDeviceId) {
+                        try {
+                            destPath = await downloadBookFile(peerDeviceId, book.id);
+                            await sqliteRegisterMaterializedBook(book.id).catch(() => undefined);
+                        } catch (p2pErr) {
+                            debug(`[file-xfer] prefetch of ${book.id} via P2P failed: ${p2pErr}`);
+                        }
                     }
-                    useLibraryStore.getState().updateBook(book.id, {
-                        syncedWithoutFile: false,
-                        filePath: destPath,
-                        storagePath: destPath,
-                    });
+                    if (!destPath && cloudReady) {
+                        const cloudBookBlobStatusFn = Object.getOwnPropertyDescriptor(
+                            cloud,
+                            "cloudBookBlobStatus",
+                        )?.value as ((id: string) => Promise<string | null>) | undefined;
+                        const blobStatus = typeof cloudBookBlobStatusFn === "function"
+                            ? await cloudBookBlobStatusFn(book.id).catch(() => null)
+                            : null;
+                        if (blobStatus !== "quota_blocked" && blobStatus !== "skipped_too_large") {
+                            destPath = await cloud.cloudDownloadBook(book.id);
+                        }
+                    }
+                    if (destPath) {
+                        useLibraryStore.getState().updateBook(book.id, {
+                            syncedWithoutFile: false,
+                            filePath: destPath,
+                            storagePath: destPath,
+                        });
+                    }
                 } catch (e) {
                     // Prefetch is best effort: the book downloads on demand when opened.
                     debug(`[file-xfer] prefetch of ${book.id} failed: ${e}`);
