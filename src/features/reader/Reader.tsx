@@ -1907,8 +1907,16 @@ const BookReaderPage = memo(function BookReaderPage() {
 
     if (loadError) {
         const displayLoadError = loadError.replace(/\s+/g, " ").trim();
-        const isSyncedWithoutFile = displayLoadError.includes('synced from another device');
-        const isDownloadTimeout = displayLoadError.includes('timed out') || displayLoadError.includes('download');
+        const isKeyLocked =
+            displayLoadError.includes("key is locked") ||
+            displayLoadError.includes("Unlock it in Settings");
+        const isSyncedWithoutFile = displayLoadError.includes('synced from another device') || isKeyLocked;
+        const isDownloadTimeout =
+            !isKeyLocked &&
+            (displayLoadError.includes('timed out') ||
+                displayLoadError.includes('offline') ||
+                displayLoadError.includes('Cloud Sync could not be reached') ||
+                displayLoadError.includes('download'));
 
         return (
             <div className="fixed inset-0 flex items-center justify-center bg-[var(--color-background)] px-4 sm:px-8 py-8">
@@ -1925,18 +1933,26 @@ const BookReaderPage = memo(function BookReaderPage() {
                         )}
                     </div>
                     <h2 className="w-full break-words text-balance text-xl text-[color:var(--color-text-primary)] mb-2">
-                        {isSyncedWithoutFile ? 'Book Not Yet Transferred' : isDownloadTimeout ? 'Book Unavailable' : 'Failed to Load Book'}
+                        {isKeyLocked ? 'Cloud Sync Key Locked' : isSyncedWithoutFile ? 'Book Not Yet Transferred' : isDownloadTimeout ? 'Book Unavailable' : 'Failed to Load Book'}
                     </h2>
                     <p className="mx-auto w-full max-w-[24rem] break-words text-[color:var(--color-text-secondary)] mb-8 leading-relaxed">
                         {displayLoadError}
                     </p>
-                    <div className="flex gap-3">
+                    <div className="flex flex-wrap items-center justify-center gap-3">
                         <button
                             onClick={() => setRoute('library')}
                             className="ui-btn-primary"
                         >
                             Back to Library
                         </button>
+                        {isKeyLocked ? (
+                            <button
+                                onClick={() => setRoute('settings')}
+                                className="ui-btn-ghost"
+                            >
+                                Open Settings
+                            </button>
+                        ) : null}
                         <button
                             onClick={() => {
                                 setLoadError(null);
@@ -1979,10 +1995,6 @@ const BookReaderPage = memo(function BookReaderPage() {
                             onClick={() => {
                                 setLoadError(null);
                                 loadedBookIdRef.current = null;
-                                useUIStore.getState().setDownloadingBook(currentBookId);
-                                import("../../core/lib/sync-orchestrator").then(({ downloadBookOnDemand }) => {
-                                    downloadBookOnDemand(currentBookId).catch(() => {});
-                                });
                                 setLoadAttempt(v => v + 1);
                             }}
                             className="ui-btn-ghost"

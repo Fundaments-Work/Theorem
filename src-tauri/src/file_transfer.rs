@@ -769,7 +769,9 @@ pub async fn download_book_file(
             .map_err(|e| crate::error::AppError::io(format!("create dir: {e}")))?;
     }
 
-    let tmp_dest = dest.with_extension("download.tmp");
+    static NEXT_DOWNLOAD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT_DOWNLOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_dest = dest.with_extension(format!("download.{}.{seq}.tmp", std::process::id()));
     let mut file = tokio::fs::File::create(&tmp_dest)
         .await
         .map_err(|e| crate::error::AppError::io(format!("create tmp file: {e}")))?;

@@ -1,6 +1,5 @@
 import { getPairedDevices, irohStart, irohStop } from "./device-sync";
 import { useLibraryStore, useRssStore, useSettingsStore, useVocabularyStore } from "../store";
-import type { DeviceSyncStatus } from "../types";
 import { isTauri } from "./env";
 import { nativeLoadsSettled } from "./native-hydration";
 import { errorKind } from "./error-kind";
@@ -220,15 +219,15 @@ async function cloudSyncReadiness(): Promise<{ ready: boolean; automatic: boolea
     try {
         const { cloudAuthStatus } = await import("./cloud-sync");
         let status = await cloudAuthStatus();
-        if (status.signedIn && !_cloudPlanAnswered) {
+        if (status?.signedIn && !_cloudPlanAnswered) {
             _cloudPlanRequest ??= cloudAuthStatus(true).catch(() => undefined);
             await _cloudPlanRequest;
             _cloudPlanAnswered = true;
             status = await cloudAuthStatus();
         }
-        const ready = Boolean(status.signedIn && status.keyUnlocked);
+        const ready = Boolean(status?.signedIn && status?.keyUnlocked);
         // Unknown (an older server, or not asked yet) counts as allowed.
-        const automatic = ready && status.autoSync !== false;
+        const automatic = ready && status?.autoSync !== false;
         _cloudSyncReadyCached = automatic;
         return { ready, automatic };
     } catch {
@@ -691,97 +690,9 @@ export function cancelRunningSync(): void {
 const DOWNLOAD_CONCURRENCY = 3;
 
 export async function downloadBookOnDemand(bookId: string): Promise<boolean> {
-    if (!isTauri()) {
-        const { useUIStore } = await import("../store");
-        setStatus("syncing", "Downloading encrypted book...");
-        useUIStore.getState().setDownloadingBook(bookId);
-        try {
-            const { webDownloadBookOnDemand } = await import("./web-cloud-sync");
-            const ok = await webDownloadBookOnDemand(bookId);
-            setStatus(ok ? "synced" : "idle", ok ? "Book downloaded" : "Cloud book unavailable");
-            return ok;
-        } finally {
-            useUIStore.getState().setDownloadingBook(undefined);
-        }
-    }
-
-    const { useUIStore } = await import("../store");
-    const cancelToken = syncRuntime.cancelGeneration;
-    let finalStatus: [DeviceSyncStatus, string] = ["idle", "Book download failed — peer not available"];
-    setStatus("syncing", "Downloading book...");
-    useUIStore.getState().setDownloadingBook(bookId);
-
-    try {
-        const { downloadBookFile, getPairedDevices: getDevices } = await import("./device-sync");
-
-        const peerIds: string[] = [];
-        if (syncRuntime.lastSyncPeerId) peerIds.push(syncRuntime.lastSyncPeerId);
-        const devices = await getDevices().catch(() => []);
-        for (const d of devices) {
-            if (!peerIds.includes(d.deviceId)) peerIds.push(d.deviceId);
-        }
-
-        for (const peerId of peerIds) {
-            if (cancelToken !== syncRuntime.cancelGeneration) {
-                finalStatus = ["idle", "Sync cancelled"];
-                break;
-            }
-            try {
-                debug(`[file-xfer] Attempting download of ${bookId} from peer ${peerId}...`);
-                const destPath = await downloadBookFile(peerId, bookId);
-                try {
-                    await sqliteRegisterMaterializedBook(bookId);
-                } catch (e) {
-                    debug(`[file-xfer] failed to register ${bookId} in sqlite: ${e}`);
-                }
-                useLibraryStore.getState().updateBook(bookId, {
-                    syncedWithoutFile: false,
-                    filePath: destPath,
-                    storagePath: destPath,
-                });
-                finalStatus = ["synced", "Book downloaded"];
-                return true;
-            } catch (e) {
-                const errStr = String(e);
-                console.error(`[file-xfer] download failed for ${bookId} from ${peerId}: ${errStr}`);
-                if (errStr.includes("PEER_BOOK_DELETED")) {
-                    console.warn(`[file-xfer] Book ${bookId} was deleted on peer; purging ghost card locally`);
-                    finalStatus = ["idle", "Book was deleted on peer"];
-                    useLibraryStore.getState().removeBook(bookId);
-                    return false;
-                }
-            }
-        }
-        if (cancelToken === syncRuntime.cancelGeneration && ((await cloudSyncReadiness()).ready)) {
-            try {
-                const { cloudDownloadBook } = await import("./cloud-sync");
-                const destPath = await cloudDownloadBook(bookId);
-                useLibraryStore.getState().updateBook(bookId, {
-                    syncedWithoutFile: false,
-                    filePath: destPath,
-                    storagePath: destPath,
-                });
-                finalStatus = ["synced", "Book downloaded from Cloud"];
-                return true;
-            } catch (e) {
-                debug(`[cloud-sync] cloud download failed for ${bookId}: ${e}`);
-            }
-        }
-        if (peerIds.length === 0) {
-            console.warn(`[file-xfer] No paired devices or cloud blob found to download ${bookId}`);
-            finalStatus = ["idle", "Book download failed — no paired devices"];
-        }
-        return false;
-    } catch (e) {
-        if (import.meta.env.DEV) console.warn(`[file-xfer] download of ${bookId} failed:`, e);
-        finalStatus = ["error", "Book download failed"];
-        return false;
-    } finally {
-        // Never leave the spinner or a "syncing" status behind. While a round
-        // runs it owns the status and sets the final one itself.
-        useUIStore.getState().setDownloadingBook(undefined);
-        if (!syncRuntime.isMerging) setStatus(finalStatus[0], finalStatus[1]);
-    }
+    const { resolveBookBlob } = await import("./book-blob-resolver");
+    const result = await resolveBookBlob(bookId);
+    return result.ok;
 }
 
 async function prefetchRecentBooks(peerDeviceId: string): Promise<void> {
@@ -1151,6 +1062,12 @@ export async function startAutoSync(): Promise<() => void> {
 
             cleanups.push(await listen<{ seq?: number }>("cloud-sync-seq-advanced", (event) => {
                 void syncWithCloudAfterRunningRound(event.payload?.seq ?? 0);
+            }));
+            cleanups.push(await listen<{ keyEpoch?: number }>("cloud-key-epoch-changed", () => {
+                _cloudPlanAnswered = false;
+                _cloudPlanRequest = null;
+                _cloudSyncReadyCached = false;
+                setStatus("idle", "Cloud Sync key was reset — unlock it in Settings → Devices");
             }));
             if (document.visibilityState === "visible") {
                 void isCloudAutoSyncReady().then((ready) => {

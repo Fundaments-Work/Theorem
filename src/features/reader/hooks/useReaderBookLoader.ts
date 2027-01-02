@@ -212,35 +212,27 @@ export function useReaderBookLoader({
             }
 
             if (book.syncedWithoutFile && currentBookId) {
-                const state = useUIStore.getState();
-                const downloadId = book.id;
-                if (state.downloadingBookId !== downloadId) {
-                    state.setDownloadingBook(downloadId);
-                    import("../../../core/lib/sync-orchestrator").then(({ downloadBookOnDemand }) => {
-                        downloadBookOnDemand(downloadId).catch(() => {});
-                    });
-                }
-
-                const DOWNLOAD_TIMEOUT_MS = 120_000;
-                const startTime = Date.now();
-                while (book.syncedWithoutFile) {
-                    if (Date.now() - startTime > DOWNLOAD_TIMEOUT_MS) {
-                        setLoadError("Book download timed out. The file may not be available on any paired device. You can try reopening later.");
-                        loadedBookIdRef.current = null;
-                        useUIStore.getState().setDownloadingBook(undefined);
+                const { resolveBookBlob, formatBookBlobErrorMessage } = await import("../../../core/lib/book-blob-resolver");
+                const resolution = await resolveBookBlob(book.id);
+                if (isCancelled) return;
+                if (!resolution.ok) {
+                    const latestBook = getBook(currentBookId);
+                    if (!latestBook || resolution.error?.code === "book_deleted") {
+                        toast.info("This book was deleted on the source device.");
+                        setRoute("library");
                         return;
                     }
-                    await new Promise<void>(r => setTimeout(r, 200));
-                    if (isCancelled) return;
-                    const current = getBook(currentBookId);
-                    if (!current) return;
-                    book = current;
-                    if (!useUIStore.getState().downloadingBookId && book.syncedWithoutFile) {
-                        setLoadError("This book was synced from another device, but its file could not be downloaded. Try pairing with the source device or reopening later.");
-                        loadedBookIdRef.current = null;
-                        return;
-                    }
+                    setLoadError(
+                        resolution.error
+                            ? formatBookBlobErrorMessage(resolution.error)
+                            : "This book was synced from another device, but its file could not be downloaded.",
+                    );
+                    loadedBookIdRef.current = null;
+                    return;
                 }
+                const current = getBook(currentBookId);
+                if (!current) return;
+                book = current;
             }
             if (!book) {
                 setLoadError("Book not found in library");
@@ -354,15 +346,18 @@ export function useReaderBookLoader({
                     if (isCancelled) return;
                     if (!data || data.byteLength === 0) {
                         if (book.syncedWithoutFile) {
-                            useUIStore.getState().setDownloadingBook(book.id);
-                            const { downloadBookOnDemand } = await import("../../../core/lib/sync-orchestrator");
-                            const downloaded = await downloadBookOnDemand(book.id);
-                            if (downloaded && !isCancelled) {
+                            const { resolveBookBlob, formatBookBlobErrorMessage } = await import("../../../core/lib/book-blob-resolver");
+                            const resolution = await resolveBookBlob(book.id);
+                            if (resolution.ok && !isCancelled) {
                                 loadedBookIdRef.current = null;
                                 setLoadAttempt(v => v + 1);
                                 return;
                             }
-                            throw new Error("This book was synced from another device, but its file could not be downloaded. Try pairing with the source device or reopening later.");
+                            throw new Error(
+                                resolution.error
+                                    ? formatBookBlobErrorMessage(resolution.error)
+                                    : "This book was synced from another device, but its file could not be downloaded.",
+                            );
                         }
                         throw new Error("Book file not found. The file may have been moved, renamed, or deleted from disk.");
                     }
@@ -396,21 +391,24 @@ export function useReaderBookLoader({
                 if (isCancelled) return;
                 if (!blob) {
                     if (book.syncedWithoutFile) {
-                        useUIStore.getState().setDownloadingBook(book.id);
-                        const { downloadBookOnDemand } = await import("../../../core/lib/sync-orchestrator");
-                        const downloaded = await downloadBookOnDemand(book.id);
-                        if (downloaded && !isCancelled) {
+                        const { resolveBookBlob, formatBookBlobErrorMessage } = await import("../../../core/lib/book-blob-resolver");
+                        const resolution = await resolveBookBlob(book.id);
+                        if (resolution.ok && !isCancelled) {
                             loadedBookIdRef.current = null;
                             setLoadAttempt(v => v + 1);
                             return;
                         }
                         const currentBookStillExists = useLibraryStore.getState().getBook(book.id);
-                        if (!currentBookStillExists) {
+                        if (!currentBookStillExists || resolution.error?.code === "book_deleted") {
                             toast.info("This book was deleted on the source device.");
                             setRoute("library");
                             return;
                         }
-                        throw new Error("This book was synced from another device, but its file could not be downloaded. Try pairing with the source device or reopening later.");
+                        throw new Error(
+                            resolution.error
+                                ? formatBookBlobErrorMessage(resolution.error)
+                                : "This book was synced from another device, but its file could not be downloaded.",
+                        );
                     }
                     throw new Error("Book file not found. The file may have been moved, renamed, or deleted from disk.");
                 }
