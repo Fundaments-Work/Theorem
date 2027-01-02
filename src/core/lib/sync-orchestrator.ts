@@ -14,6 +14,8 @@ import {
     CLOUD_PEER_ID,
     debug,
     docsSyncNow,
+    enterSyncRound,
+    leaveSyncRound,
     noteSyncProtocols,
     notifySync,
     setStatus,
@@ -159,7 +161,8 @@ interface RunningRound {
     peerDeviceId: string;
     promise: Promise<SyncResult>;
 }
-let _currentRound: RunningRound | null = null;
+let _p2pRound: RunningRound | null = null;
+let _cloudRound: Promise<SyncResult> | null = null;
 
 /** The paired device's iroh node id, which `docs-sync-finished` events carry as `peer`. */
 async function peerNodeIdFor(peerDeviceId: string): Promise<string | undefined> {
@@ -171,9 +174,9 @@ async function peerNodeIdFor(peerDeviceId: string): Promise<string | undefined> 
 }
 
 /**
- * Runs one sync round with a peer. Rounds never overlap: a caller arriving
- * while one runs waits for it (and, for the same peer, simply shares its
- * result) instead of failing with "already in progress".
+ * Runs one sync round with a peer or Cloud Sync. P2P rounds queue after any
+ * active P2P round (sharing one iroh-docs bridge), while Cloud Sync runs on its
+ * own independent transport lane concurrently with P2P.
  */
 export async function runDeviceSync(
     peerDeviceId: string,
@@ -181,26 +184,29 @@ export async function runDeviceSync(
     notifyOnComplete = false,
 ): Promise<SyncResult> {
     const cancelToken = syncRuntime.cancelGeneration;
-    while (_currentRound) {
-        const running = _currentRound;
+    if (peerDeviceId === CLOUD_PEER_ID) {
+        if (_cloudRound) {
+            return _cloudRound;
+        }
+        const promise: Promise<SyncResult> = runCloudSyncRound(notifyOnComplete)
+            .finally(() => {
+                if (_cloudRound === promise) _cloudRound = null;
+            });
+        _cloudRound = promise;
+        return promise;
+    }
+    while (_p2pRound) {
+        const running = _p2pRound;
         if (running.peerDeviceId === peerDeviceId) return running.promise;
         await running.promise.catch(() => undefined);
         // A cancel also drops the rounds still waiting for their turn.
         if (cancelToken !== syncRuntime.cancelGeneration) return cancelledResult();
     }
-    if (peerDeviceId === CLOUD_PEER_ID) {
-        const promise: Promise<SyncResult> = runCloudSyncRound(notifyOnComplete)
-            .finally(() => {
-                if (_currentRound?.promise === promise) _currentRound = null;
-            });
-        _currentRound = { peerDeviceId, promise };
-        return promise;
-    }
     const promise: Promise<SyncResult> = runDeviceSyncRound(peerDeviceId, onProgress, notifyOnComplete)
         .finally(() => {
-            if (_currentRound?.promise === promise) _currentRound = null;
+            if (_p2pRound?.promise === promise) _p2pRound = null;
         });
-    _currentRound = { peerDeviceId, promise };
+    _p2pRound = { peerDeviceId, promise };
     return promise;
 }
 
@@ -244,9 +250,9 @@ let _announcedCloudSeq: number | null = null;
 async function syncWithCloudAfterRunningRound(seq: number): Promise<void> {
     _announcedCloudSeq = seq === 0 || _announcedCloudSeq === 0 ? 0 : Math.max(seq, _announcedCloudSeq ?? 0);
     if (_cloudRoundQueued || !(await isCloudAutoSyncReady())) return;
-    if (_currentRound?.peerDeviceId === CLOUD_PEER_ID) {
+    if (_cloudRound) {
         _cloudRoundQueued = true;
-        await _currentRound.promise.catch(() => undefined);
+        await _cloudRound.catch(() => undefined);
         _cloudRoundQueued = false;
     }
     const announced = _announcedCloudSeq;
@@ -273,7 +279,7 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
     const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
     const cloud = await import("./cloud-sync");
     if (cancelled()) return cancelledResult();
-    syncRuntime.isMerging = true;
+    enterSyncRound(cancelToken);
     const roundId = newCloudRoundId();
     let nativeStarted = false;
     const stopListeningForCancel = onSyncCancelled(() => {
@@ -351,7 +357,7 @@ async function runCloudSyncRound(notifyOnComplete: boolean): Promise<SyncResult>
     } finally {
         progressUnlisten?.();
         stopListeningForCancel();
-        syncRuntime.isMerging = false;
+        leaveSyncRound();
     }
 }
 
@@ -368,7 +374,7 @@ async function listenForCloudProgress(
     }
 }
 
-/** Syncs with every paired device (and Cloud Sync if unlocked), one after another. */
+/** Syncs paired devices and unlocked Cloud Sync concurrently without one offline peer blocking Cloud. */
 export async function syncAllPairedDevices(
     deviceIds?: string[],
     notifyOnComplete = false,
@@ -376,13 +382,35 @@ export async function syncAllPairedDevices(
     const ids = deviceIds ?? (await getPairedDevices().catch(() => [])).map((d) => d.deviceId);
     const cancelToken = syncRuntime.cancelGeneration;
     const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
-    const results: SyncResult[] = [];
-    for (const id of ids) {
-        if (cancelled()) return results;
-        results.push(await runDeviceSync(id, undefined, notifyOnComplete));
-    }
-    if (!cancelled() && (await cloudSyncReadiness()).ready) {
-        results.push(await runCloudSync(notifyOnComplete));
+
+    const p2pLane = (async (): Promise<SyncResult[]> => {
+        const out: SyncResult[] = [];
+        for (const id of ids) {
+            if (cancelled()) break;
+            out.push(await runDeviceSync(id, undefined, notifyOnComplete));
+        }
+        return out;
+    })();
+
+    const cloudLane = (async (): Promise<SyncResult | null> => {
+        if (cancelled()) return null;
+        if (!(await cloudSyncReadiness()).ready) return null;
+        if (cancelled()) return null;
+        return runCloudSync(notifyOnComplete);
+    })();
+
+    const [p2pResults, cloudResult] = await Promise.all([p2pLane, cloudLane]);
+    const results = cloudResult ? [...p2pResults, cloudResult] : p2pResults;
+
+    // When multiple transports ran together and at least one succeeded (e.g. Cloud synced
+    // while a laptop peer was asleep), surface a non-error summary instead of letting a
+    // single offline peer override the global status to red.
+    if (!cancelled() && results.length > 1) {
+        const anySucceeded = results.some((r) => r.success);
+        const anyFailed = results.some((r) => !r.success && r.error !== SYNC_CANCELLED);
+        if (anySucceeded && anyFailed) {
+            setStatus("synced", cloudResult?.success ? "Cloud synced" : "Synced");
+        }
     }
     return results;
 }
@@ -392,10 +420,9 @@ async function runDeviceSyncRound(
     onProgress: ((msg: string) => void) | undefined,
     notifyOnComplete: boolean,
 ): Promise<SyncResult> {
-    syncRuntime.isMerging = true;
     const changesBefore = _localChanges;
     const cancelToken = syncRuntime.cancelGeneration;
-    syncRuntime.roundCancelToken = cancelToken;
+    enterSyncRound(cancelToken);
     const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
     let stopListeningForCancel = () => {};
     const cancelRequested = new Promise<never>((_, reject) => {
@@ -672,8 +699,7 @@ async function runDeviceSyncRound(
     } finally {
         stopWaiting();
         stopListeningForCancel();
-        syncRuntime.isMerging = false;
-        syncRuntime.roundCancelToken = -1;
+        leaveSyncRound();
     }
 }
 
@@ -771,7 +797,9 @@ async function autoSyncRound(force = false): Promise<void> {
     const cancelled = () => cancelToken !== syncRuntime.cancelGeneration;
     try {
         let anySynced = false;
-        if (settings.deviceSync?.autoSyncEnabled) {
+        const p2pAutoEnabled = Boolean(settings.deviceSync?.autoSyncEnabled);
+        const p2pTask = (async () => {
+            if (!p2pAutoEnabled) return;
             for (const device of devices) {
                 if (cancelled()) break;
                 const result = await runDeviceSync(device.deviceId);
@@ -779,20 +807,24 @@ async function autoSyncRound(force = false): Promise<void> {
                     anySynced = true;
                 }
             }
-        }
+        })();
+
         const skipCloudForReading =
             !force &&
             _lastMutationKind === "reading" &&
             Date.now() - _lastCloudSyncAt < CLOUD_READING_MIN_INTERVAL_MS;
         const skipCloudForRateLimit = !force && Date.now() < _cloudRateLimitedUntil;
-        if (cloudReady && !skipCloudForReading && !skipCloudForRateLimit && !cancelled()) {
+        const cloudTask = (async () => {
+            if (!cloudReady || skipCloudForReading || skipCloudForRateLimit || cancelled()) return;
             const cloudResult = await runCloudSync();
             if (cloudResult.success) {
                 _lastCloudSyncAt = Date.now();
                 anySynced = true;
             }
-        }
-        if (devices.length > 0 || (cloudReady && !skipCloudForReading)) {
+        })();
+
+        await Promise.all([p2pTask, cloudTask]);
+        if ((p2pAutoEnabled && devices.length > 0) || (cloudReady && !skipCloudForReading)) {
             syncRuntime.dataDirty = !anySynced || _localChanges !== changesBefore;
         }
     } catch {

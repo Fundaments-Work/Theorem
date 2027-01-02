@@ -184,8 +184,24 @@ fn sync_now(output: &Output, app: &tauri::AppHandle, device: Option<&str>) -> i3
         }
         None => devices.iter().map(|d| d.device_id.clone()).collect(),
     };
-    if targets.is_empty() {
-        output.note("no paired devices to sync with");
+
+    let cloud_ready = if device.is_none() {
+        tauri::Manager::path(app)
+            .app_data_dir()
+            .ok()
+            .and_then(|dir| {
+                let store = crate::database::DataStore::open(&dir).ok()?;
+                let status = crate::cloud_sync::cloud_status_in(&dir, &store).ok()?;
+                Some((status.signed_in && status.key_unlocked, dir, store))
+            })
+            .filter(|(ready, _, _)| *ready)
+            .map(|(_, dir, store)| (dir, store))
+    } else {
+        None
+    };
+
+    if targets.is_empty() && cloud_ready.is_none() {
+        output.note("no paired devices or unlocked Cloud Sync to sync with");
         return 0;
     }
 
@@ -201,6 +217,24 @@ fn sync_now(output: &Output, app: &tauri::AppHandle, device: Option<&str>) -> i3
         };
         results.push(serde_json::json!({
             "deviceId": device_id,
+            "result": outcome,
+        }));
+    }
+
+    if let Some((dir, store)) = cloud_ready {
+        let origin = crate::cloud_sync::resolve_api_origin();
+        let outcome = match block_on(|| {
+            tokio::time::timeout(
+                SYNC_ROUND_TIMEOUT,
+                crate::cloud_sync::run_cloud_sync_round_in(&dir, &store, &origin),
+            )
+        }) {
+            Ok(Ok(_report)) => "ok".to_string(),
+            Ok(Err(e)) => format!("failed: {e}"),
+            Err(_) => "timed out".to_string(),
+        };
+        results.push(serde_json::json!({
+            "deviceId": "cloud",
             "result": outcome,
         }));
     }

@@ -516,9 +516,12 @@ export function CloudSyncSection() {
 
     /** The first round after the key became available here. */
     const startSyncing = useCallback(async (doneNotice: string) => {
-        setStatus(await cloudAuthStatus());
+        const nextStatus = await cloudAuthStatus();
+        setStatus(nextStatus);
         await syncNow(doneNotice);
-        await cloudStartEventStream().catch(() => undefined);
+        if (nextStatus.autoSync !== false) {
+            await cloudStartEventStream().catch(() => undefined);
+        }
     }, [syncNow]);
 
     const setUpKey = useCallback(async (passphrase: string, resetExisting: boolean) => {

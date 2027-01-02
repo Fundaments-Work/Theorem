@@ -9,9 +9,13 @@ export function wasm_cloud_blinded_object_hmac(dek_b64: string, plaintext: Uint8
 
 export function wasm_cloud_decrypt_blob(dek_b64: string, uid: string, key_epoch: number, blob_hmac: string, encrypted: Uint8Array | number[]): Uint8Array;
 
+export function wasm_cloud_decrypt_checkpoint(dek_b64: string, uid: string, key_epoch: number, ciphertext: Uint8Array | number[]): Uint8Array;
+
 export function wasm_cloud_decrypt_delta(dek_b64: string, uid: string, key_epoch: number, device_id: string, ciphertext: Uint8Array | number[]): Uint8Array;
 
 export function wasm_cloud_decrypt_object(dek_b64: string, uid: string, key_epoch: number, obj_hmac: string, ciphertext: Uint8Array | number[]): Uint8Array;
+
+export function wasm_cloud_encrypt_blob_chunk(dek_b64: string, uid: string, key_epoch: number, blob_hmac: string, chunk_index: bigint, is_final: boolean, plaintext: Uint8Array | number[]): Uint8Array;
 
 export function wasm_cloud_encrypt_blob_framed(dek_b64: string, uid: string, key_epoch: number, blob_hmac: string, plaintext: Uint8Array | number[]): Uint8Array;
 
@@ -67,8 +71,10 @@ export interface InitOutput {
     readonly wasm_cloud_blinded_entity_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasm_cloud_blinded_object_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasm_cloud_decrypt_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly wasm_cloud_decrypt_checkpoint: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly wasm_cloud_decrypt_delta: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
     readonly wasm_cloud_decrypt_object: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly wasm_cloud_encrypt_blob_chunk: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: bigint, j: number, k: number, l: number) => void;
     readonly wasm_cloud_encrypt_blob_framed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
     readonly wasm_cloud_encrypt_delta: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
     readonly wasm_cloud_encrypt_object: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;

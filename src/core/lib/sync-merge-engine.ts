@@ -663,19 +663,21 @@ async function mergeIncomingDataLocked(
                 } catch (e) { warnMergeFailure("cover", e); }
             }
             if (updatedCovers.size > 0) {
-                for (const [id, path] of updatedCovers) {
-                    // Known to peers already: neither provisioning nor the live bridge re-sends it.
-                    const cover = coversById.get(id);
-                    rememberProvisioned(coverEntryKey(id), coverMarker({ coverPath: path, coverUpdatedAt: cover?.updatedAt }));
-                }
                 applyRemote(() => useLibraryStore.setState((state) => ({
                     books: state.books.map((book) => {
                         const path = updatedCovers.get(book.id);
                         if (!updatedCovers.has(book.id)) return book;
                         const cover = coversById.get(book.id);
-                        return { ...book, coverPath: path, coverExtractionDone: true,
+                        const nextBook = {
+                            ...book,
+                            coverPath: path,
+                            coverExtractionDone: true,
                             ...(cover?.updatedAt ? { coverUpdatedAt: cover.updatedAt } : {}),
-                            ...(cover?.removed ? { coverBlobHash: undefined } : {}) };
+                            ...(cover?.removed ? { coverBlobHash: undefined } : {}),
+                        };
+                        // Known to peers already with the exact stored cover marker.
+                        rememberProvisioned(coverEntryKey(book.id), coverMarker(nextBook));
+                        return nextBook;
                     }),
                 })));
                 if (!options?.skipNativeMerge && isTauri()) {

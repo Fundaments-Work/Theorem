@@ -172,6 +172,47 @@ export function wasm_cloud_decrypt_blob(dek_b64, uid, key_epoch, blob_hmac, encr
  * @param {string} dek_b64
  * @param {string} uid
  * @param {number} key_epoch
+ * @param {Uint8Array | number[]} ciphertext
+ * @returns {Uint8Array}
+ */
+export function wasm_cloud_decrypt_checkpoint(dek_b64, uid, key_epoch, ciphertext) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const val4 = +key_epoch;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(dek_b64, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(uid, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(ciphertext, wasm.__wbindgen_export3);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.wasm_cloud_decrypt_checkpoint(retptr, ptr0, len0, ptr1, len1, val4, ptr2, len2);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        if (r3) {
+            throw takeFromExternrefTable0(r2);
+        }
+        var v5 = getArrayU8FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export5(r0, r1 * 1, 1);
+        return v5;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * @param {string} dek_b64
+ * @param {string} uid
+ * @param {number} key_epoch
  * @param {string} device_id
  * @param {Uint8Array | number[]} ciphertext
  * @returns {Uint8Array}
@@ -253,6 +294,55 @@ export function wasm_cloud_decrypt_object(dek_b64, uid, key_epoch, obj_hmac, cip
         var v6 = getArrayU8FromWasm0(r0, r1).slice();
         wasm.__wbindgen_export5(r0, r1 * 1, 1);
         return v6;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * @param {string} dek_b64
+ * @param {string} uid
+ * @param {number} key_epoch
+ * @param {string} blob_hmac
+ * @param {bigint} chunk_index
+ * @param {boolean} is_final
+ * @param {Uint8Array | number[]} plaintext
+ * @returns {Uint8Array}
+ */
+export function wasm_cloud_encrypt_blob_chunk(dek_b64, uid, key_epoch, blob_hmac, chunk_index, is_final, plaintext) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const val5 = +key_epoch;
+        const val6 = BigInt.asIntN(64, chunk_index);
+        const val7 = +is_final;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        try {
+            ptr0 = passStringToWasm0(dek_b64, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(uid, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(blob_hmac, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray8ToWasm0(plaintext, wasm.__wbindgen_export3);
+            len3 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr3) { wasm.__wbindgen_export5(ptr3, len3 * 1, 1); }
+            if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.wasm_cloud_encrypt_blob_chunk(retptr, ptr0, len0, ptr1, len1, val5, ptr2, len2, val6, val7, ptr3, len3);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        if (r3) {
+            throw takeFromExternrefTable0(r2);
+        }
+        var v8 = getArrayU8FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export5(r0, r1 * 1, 1);
+        return v8;
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
     }

@@ -5,8 +5,10 @@ export const wasm_cloud_blinded_blob_hmac: (a: number, b: number, c: number, d: 
 export const wasm_cloud_blinded_entity_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasm_cloud_blinded_object_hmac: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasm_cloud_decrypt_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const wasm_cloud_decrypt_checkpoint: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
 export const wasm_cloud_decrypt_delta: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
 export const wasm_cloud_decrypt_object: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const wasm_cloud_encrypt_blob_chunk: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: bigint, j: number, k: number, l: number) => void;
 export const wasm_cloud_encrypt_blob_framed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
 export const wasm_cloud_encrypt_delta: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
 export const wasm_cloud_encrypt_object: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;

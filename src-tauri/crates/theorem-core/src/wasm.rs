@@ -224,6 +224,20 @@ mod cloud_wasm {
     }
 
     #[wasm_bindgen]
+    pub fn wasm_cloud_decrypt_checkpoint(
+        dek_b64: &str,
+        uid: &str,
+        key_epoch: u32,
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, JsValue> {
+        let dek = decode_dek(dek_b64)?;
+        let subkeys =
+            cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        cloud_crypto::decrypt_checkpoint_payload(&subkeys.batch_key, uid, key_epoch, ciphertext)
+            .map_err(|_| JsValue::from_str("Failed to decrypt checkpoint"))
+    }
+
+    #[wasm_bindgen]
     pub fn wasm_cloud_decrypt_delta(
         dek_b64: &str,
         uid: &str,
@@ -392,6 +406,31 @@ mod cloud_wasm {
             cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;
         cloud_crypto::blinded_blob_hmac(&subkeys.index_key, &sha)
             .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen]
+    pub fn wasm_cloud_encrypt_blob_chunk(
+        dek_b64: &str,
+        uid: &str,
+        key_epoch: u32,
+        blob_hmac: &str,
+        chunk_index: u64,
+        is_final: bool,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, JsValue> {
+        let dek = decode_dek(dek_b64)?;
+        let subkeys =
+            cloud_crypto::derive_subkeys(&dek).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        cloud_crypto::encrypt_blob_chunk(
+            &subkeys.blob_key,
+            uid,
+            key_epoch,
+            blob_hmac,
+            chunk_index,
+            is_final,
+            plaintext,
+        )
+        .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     #[wasm_bindgen]

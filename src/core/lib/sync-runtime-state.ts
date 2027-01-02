@@ -52,6 +52,7 @@ export const syncRuntime = {
     lastProvisionFingerprint: "",
     provisionedValues: new Map<string, string>(),
     lastSyncPeerId: undefined as string | undefined,
+    activeRounds: 0,
     isMerging: false,
     cancelGeneration: 0,
     roundCancelToken: -1,
@@ -159,6 +160,20 @@ export function reportConflicts(count: number): void {
 
 export function warnMergeFailure(domain: string, err: unknown): void {
     if (import.meta.env.DEV) console.warn(`[sync-merge] ${domain}: incoming data could not be merged`, err);
+}
+
+export function enterSyncRound(cancelToken: number): void {
+    syncRuntime.activeRounds += 1;
+    syncRuntime.isMerging = true;
+    syncRuntime.roundCancelToken = cancelToken;
+}
+
+export function leaveSyncRound(): void {
+    syncRuntime.activeRounds = Math.max(0, syncRuntime.activeRounds - 1);
+    syncRuntime.isMerging = syncRuntime.activeRounds > 0;
+    if (!syncRuntime.isMerging) {
+        syncRuntime.roundCancelToken = -1;
+    }
 }
 
 export function roundInProgress(): boolean {

@@ -32,6 +32,7 @@ import {
     wasm_cloud_blinded_entity_hmac,
     wasm_cloud_blinded_object_hmac,
     wasm_cloud_decrypt_blob,
+    wasm_cloud_decrypt_checkpoint,
     wasm_cloud_decrypt_delta,
     wasm_cloud_decrypt_object,
     wasm_cloud_encrypt_blob_framed,
@@ -67,6 +68,8 @@ export interface WebAccountStatus {
     keyUnlocked: boolean;
     lastCloudSeq: number;
     lastCloudSyncAt: string | null;
+    autoSync?: boolean;
+    blobQuotaBytes?: number;
 }
 
 interface UnlockedDekSession {
@@ -110,8 +113,8 @@ interface PullDeltaDescriptor {
 interface PullResponse {
     keyEpoch: number;
     latestSeq: number;
+    activeCheckpointSeq?: number;
     deltas: PullDeltaDescriptor[];
-    /** Set when older deltas were replaced by a snapshot, which this client cannot read. */
     checkpointDownloadUrl?: string | null;
     serverTimeMs: number;
 }
@@ -294,7 +297,7 @@ export async function webFetchAccountStatus(): Promise<WebAccountStatus> {
     const profile = (await res.json()) as {
         uid: string;
         email: string | null;
-        entitlement?: { plan?: string };
+        entitlement?: { plan?: string; autoSync?: boolean; blobQuotaBytes?: number };
         keyEpoch: number | null;
     };
     const unlocked = getUnlockedDek(profile.uid);
@@ -310,6 +313,8 @@ export async function webFetchAccountStatus(): Promise<WebAccountStatus> {
         keyUnlocked: keyMatches,
         lastCloudSeq: localState.lastCloudSeq,
         lastCloudSyncAt: localState.lastCloudSyncAt,
+        autoSync: profile.entitlement?.autoSync,
+        blobQuotaBytes: profile.entitlement?.blobQuotaBytes,
     };
 }
 
@@ -517,7 +522,6 @@ async function collectChangedEntries(
     const candidates: PushCandidate[] = [];
 
     for (const book of lib.books) {
-        if (book.syncedWithoutFile) continue;
         const val = serializeBookForSync(book);
         const key = `book:${book.id}`;
         const marker = `${toMarkerString(book.metadataUpdatedAt)}|${toMarkerString(book.lastReadAt)}|${val.length}`;
@@ -877,46 +881,10 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
             if (pull.keyEpoch && pull.keyEpoch !== currentEpoch) {
                 throw keyChanged(uid);
             }
-            if (pull.checkpointDownloadUrl) {
-                throw new CloudSyncError({
-                    kind: "network",
-                    message: "Cloud history was compacted into a checkpoint; reset and re-sync from your primary device to pull the full snapshot",
-                });
-            }
             currentEpoch = pull.keyEpoch || currentEpoch;
             latestServerSeq = pull.latestSeq;
 
-            for (const delta of pull.deltas) {
-                const dlRes = await fetch(delta.downloadUrl);
-                if (!dlRes.ok) {
-                    throw new Error(`Download delta seq ${delta.seq} failed (HTTP ${dlRes.status})`);
-                }
-                const ct = new Uint8Array(await dlRes.arrayBuffer());
-                let compressed: Uint8Array;
-                try {
-                    compressed = wasm_cloud_decrypt_delta(
-                        dekSession.dekB64,
-                        uid,
-                        currentEpoch,
-                        delta.deviceId,
-                        ct,
-                    );
-                } catch (err) {
-                    if (delta.deviceId === "web") {
-                        compressed = wasm_cloud_decrypt_delta(
-                            dekSession.dekB64,
-                            uid,
-                            currentEpoch,
-                            "portal",
-                            ct,
-                        );
-                    } else {
-                        throw err;
-                    }
-                }
-                const plainBytes = decompressZstd(compressed);
-                const envelope = JSON.parse(decoder.decode(plainBytes)) as DeltaEnvelopePayload;
-
+            const applyEnvelope = async (envelope: DeltaEnvelopePayload) => {
                 for (const [k, v] of Object.entries(envelope.entries ?? {})) {
                     mergedBatch[k] = v;
                 }
@@ -949,6 +917,67 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
                         console.warn(`[cloud-sync] ${entryKey} cannot be decrypted`);
                     }
                 }
+            };
+
+            const cpSeq = pull.activeCheckpointSeq ?? 0;
+            if (pull.checkpointDownloadUrl && (cpSeq > pullSince || cpSeq === 0)) {
+                const cpRes = await fetch(pull.checkpointDownloadUrl);
+                if (!cpRes.ok) {
+                    throw new Error(`Download checkpoint failed (HTTP ${cpRes.status})`);
+                }
+                const cpCt = new Uint8Array(await cpRes.arrayBuffer());
+                const cpCompressed = wasm_cloud_decrypt_checkpoint(
+                    dekSession.dekB64,
+                    uid,
+                    currentEpoch,
+                    cpCt,
+                );
+                const cpPlain = decompressZstd(cpCompressed);
+                const cpEnvelope = JSON.parse(decoder.decode(cpPlain)) as DeltaEnvelopePayload;
+                if (cpEnvelope.uid !== uid || cpEnvelope.keyEpoch !== currentEpoch) {
+                    throw new CloudSyncError({
+                        kind: "crypto",
+                        message: "Cloud checkpoint does not belong to this account or key epoch",
+                    });
+                }
+                await applyEnvelope(cpEnvelope);
+                if (cpSeq > pullSince) {
+                    pullSince = cpSeq;
+                }
+                pulledDeltas += 1;
+            }
+
+            for (const delta of pull.deltas) {
+                const dlRes = await fetch(delta.downloadUrl);
+                if (!dlRes.ok) {
+                    throw new Error(`Download delta seq ${delta.seq} failed (HTTP ${dlRes.status})`);
+                }
+                const ct = new Uint8Array(await dlRes.arrayBuffer());
+                let compressed: Uint8Array;
+                try {
+                    compressed = wasm_cloud_decrypt_delta(
+                        dekSession.dekB64,
+                        uid,
+                        currentEpoch,
+                        delta.deviceId,
+                        ct,
+                    );
+                } catch (err) {
+                    if (delta.deviceId === "web") {
+                        compressed = wasm_cloud_decrypt_delta(
+                            dekSession.dekB64,
+                            uid,
+                            currentEpoch,
+                            "portal",
+                            ct,
+                        );
+                    } else {
+                        throw err;
+                    }
+                }
+                const plainBytes = decompressZstd(compressed);
+                const envelope = JSON.parse(decoder.decode(plainBytes)) as DeltaEnvelopePayload;
+                await applyEnvelope(envelope);
                 pulledDeltas += 1;
             }
 
@@ -968,8 +997,9 @@ async function runWebCloudSyncNow(): Promise<CloudSyncOutcome> {
         lastCloudSeq = latestServerSeq;
         await saveProgress(syncState.lastCloudSyncAt);
 
-        // 2. Upload any local web book files missing from R2, then push changed metadata/annotations.
-        if (attempt === 0) {
+        // 2. Upload any local web book files missing from R2 when blob storage quota allows,
+        // then push changed metadata/annotations.
+        if (attempt === 0 && status.blobQuotaBytes !== 0) {
             await uploadMissingWebBookBlobs(uid, currentEpoch, dekSession.dekB64, nextMarkers);
         }
 
