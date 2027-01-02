@@ -15,7 +15,7 @@ import { cn } from "../core/lib/utils";
 import { isMobile, isTauri, useAndroidBackButton } from "../core/lib/env";
 import { CLOUD_PORTAL_ACCOUNT_URL } from "../core/lib/distribution";
 import { useUIStore } from "../core/store";
-import { syncService, type SyncServiceSnapshot } from "../core/services/SyncService";
+import type { SyncServiceSnapshot } from "../core/services/SyncService";
 import { getSearchPlaceholder, hasSearchDomain, resolveSearchDomain } from "../core/lib/search/domain";
 import { TheoremLogo } from "./TheoremLogo";
 import { MomoIcon } from "../ui/MomoIcon";
@@ -47,7 +47,7 @@ export const AppTitlebar = memo(function AppTitlebar({
     const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
     const mobileSearchTriggerRef = useRef<HTMLButtonElement>(null);
     const [isQuickSyncing, setIsQuickSyncing] = useState(false);
-    const [syncSnapshot, setSyncSnapshot] = useState<SyncServiceSnapshot>(() => syncService.getSnapshot());
+    const [syncSnapshot, setSyncSnapshot] = useState<SyncServiceSnapshot | null>(null);
     const currentRoute = useUIStore((state) => state.currentRoute);
     const searchQuery = useUIStore((state) => state.searchQuery);
     const setSearchQuery = useUIStore((state) => state.setSearchQuery);
@@ -75,11 +75,21 @@ export const AppTitlebar = memo(function AppTitlebar({
     const searchPlaceholder = getSearchPlaceholder(searchDomain);
 
     useEffect(() => {
-        const unsub = syncService.subscribe(setSyncSnapshot);
-        if (isTauriRuntime) {
-            void syncService.refresh();
-        }
-        return unsub;
+        let disposed = false;
+        let unsub: (() => void) | undefined;
+        void import("../core/services/SyncService").then(({ syncService }) => {
+            if (disposed) return;
+            unsub = syncService.subscribe((next) => {
+                if (!disposed) setSyncSnapshot(next);
+            });
+            if (isTauriRuntime) {
+                void syncService.refresh();
+            }
+        });
+        return () => {
+            disposed = true;
+            unsub?.();
+        };
     }, [isTauriRuntime]);
 
     useEffect(() => {
@@ -118,11 +128,21 @@ export const AppTitlebar = memo(function AppTitlebar({
     }, [showDesktopWindowControls]);
 
     useEffect(() => {
-        const unsub = syncService.subscribe(setSyncSnapshot);
-        if (isTauriRuntime) {
-            void syncService.refresh();
-        }
-        return unsub;
+        let disposed = false;
+        let unsub: (() => void) | undefined;
+        void import("../core/services/SyncService").then(({ syncService }) => {
+            if (disposed) return;
+            unsub = syncService.subscribe((next) => {
+                if (!disposed) setSyncSnapshot(next);
+            });
+            if (isTauriRuntime) {
+                void syncService.refresh();
+            }
+        });
+        return () => {
+            disposed = true;
+            unsub?.();
+        };
     }, [isTauriRuntime]);
 
     useEffect(() => {
@@ -151,11 +171,21 @@ export const AppTitlebar = memo(function AppTitlebar({
     }, [isTauriRuntime, setDeviceSyncStatus]);
 
     useEffect(() => {
-        const unsub = syncService.subscribe(setSyncSnapshot);
-        if (isTauriRuntime) {
-            void syncService.refresh();
-        }
-        return unsub;
+        let disposed = false;
+        let unsub: (() => void) | undefined;
+        void import("../core/services/SyncService").then(({ syncService }) => {
+            if (disposed) return;
+            unsub = syncService.subscribe((next) => {
+                if (!disposed) setSyncSnapshot(next);
+            });
+            if (isTauriRuntime) {
+                void syncService.refresh();
+            }
+        });
+        return () => {
+            disposed = true;
+            unsub?.();
+        };
     }, [isTauriRuntime]);
 
     useEffect(() => {
@@ -193,11 +223,21 @@ export const AppTitlebar = memo(function AppTitlebar({
     );
 
     useEffect(() => {
-        const unsub = syncService.subscribe(setSyncSnapshot);
-        if (isTauriRuntime) {
-            void syncService.refresh();
-        }
-        return unsub;
+        let disposed = false;
+        let unsub: (() => void) | undefined;
+        void import("../core/services/SyncService").then(({ syncService }) => {
+            if (disposed) return;
+            unsub = syncService.subscribe((next) => {
+                if (!disposed) setSyncSnapshot(next);
+            });
+            if (isTauriRuntime) {
+                void syncService.refresh();
+            }
+        });
+        return () => {
+            disposed = true;
+            unsub?.();
+        };
     }, [isTauriRuntime]);
 
     useEffect(() => {
@@ -205,11 +245,21 @@ export const AppTitlebar = memo(function AppTitlebar({
     }, [currentRoute]);
 
     useEffect(() => {
-        const unsub = syncService.subscribe(setSyncSnapshot);
-        if (isTauriRuntime) {
-            void syncService.refresh();
-        }
-        return unsub;
+        let disposed = false;
+        let unsub: (() => void) | undefined;
+        void import("../core/services/SyncService").then(({ syncService }) => {
+            if (disposed) return;
+            unsub = syncService.subscribe((next) => {
+                if (!disposed) setSyncSnapshot(next);
+            });
+            if (isTauriRuntime) {
+                void syncService.refresh();
+            }
+        });
+        return () => {
+            disposed = true;
+            unsub?.();
+        };
     }, [isTauriRuntime]);
 
     useEffect(() => {
@@ -238,11 +288,21 @@ export const AppTitlebar = memo(function AppTitlebar({
     }
 
     useEffect(() => {
-        const unsub = syncService.subscribe(setSyncSnapshot);
-        if (isTauriRuntime) {
-            void syncService.refresh();
-        }
-        return unsub;
+        let disposed = false;
+        let unsub: (() => void) | undefined;
+        void import("../core/services/SyncService").then(({ syncService }) => {
+            if (disposed) return;
+            unsub = syncService.subscribe((next) => {
+                if (!disposed) setSyncSnapshot(next);
+            });
+            if (isTauriRuntime) {
+                void syncService.refresh();
+            }
+        });
+        return () => {
+            disposed = true;
+            unsub?.();
+        };
     }, [isTauriRuntime]);
 
     useEffect(() => {
@@ -331,6 +391,7 @@ export const AppTitlebar = memo(function AppTitlebar({
 
         setIsQuickSyncing(true);
         try {
+            const { syncService } = await import("../core/services/SyncService");
             await syncService.syncNow({
                 onNeedSetup: () => openDeviceSyncSettings(),
                 onWebNeedSignIn: () => {
@@ -506,42 +567,42 @@ export const AppTitlebar = memo(function AppTitlebar({
                             }}
                             className={cn(
                                 TITLEBAR_ICON_BUTTON,
-                                (deviceSyncStatus === "syncing" || syncSnapshot.syncing || isQuickSyncing) && "text-[color:var(--color-accent)]",
-                                (deviceSyncStatus === "error" || syncSnapshot.overall === "partialError") && "text-[color:var(--color-error)]",
-                                syncSnapshot.overall === "actionRequired" && "text-[color:var(--color-warning)]",
+                                (deviceSyncStatus === "syncing" || syncSnapshot?.syncing || isQuickSyncing) && "text-[color:var(--color-accent)]",
+                                (deviceSyncStatus === "error" || syncSnapshot?.overall === "partialError") && "text-[color:var(--color-error)]",
+                                syncSnapshot?.overall === "actionRequired" && "text-[color:var(--color-warning)]",
                             )}
                             title={
-                                isQuickSyncing || deviceSyncStatus === "syncing" || syncSnapshot.syncing
+                                isQuickSyncing || deviceSyncStatus === "syncing" || syncSnapshot?.syncing
                                     ? "Syncing devices..."
-                                    : syncSnapshot.overall === "actionRequired" || syncSnapshot.overall === "partialError"
+                                    : syncSnapshot?.overall === "actionRequired" || syncSnapshot?.overall === "partialError"
                                       ? syncSnapshot.statusMessage
                                       : "Sync devices" + (lastSyncedLabel ? ` (${lastSyncedLabel})` : "")
                             }
                             data-active={
-                                isQuickSyncing || deviceSyncStatus === "syncing" || syncSnapshot.syncing
+                                isQuickSyncing || deviceSyncStatus === "syncing" || syncSnapshot?.syncing
                                     ? "true"
                                     : undefined
                             }
-                            aria-pressed={isQuickSyncing || deviceSyncStatus === "syncing" || syncSnapshot.syncing}
+                            aria-pressed={isQuickSyncing || deviceSyncStatus === "syncing" || syncSnapshot?.syncing}
                             aria-label="Sync devices"
                         >
                             <span className="relative inline-flex">
                                 <RefreshCw
                                     className={cn(
                                         "w-[18px] h-[18px]",
-                                        (deviceSyncStatus === "syncing" || syncSnapshot.syncing || isQuickSyncing) && "motion-safe:animate-spin",
+                                        (deviceSyncStatus === "syncing" || syncSnapshot?.syncing || isQuickSyncing) && "motion-safe:animate-spin",
                                     )}
                                 />
                                 <span
                                     className={cn(
                                         "absolute -bottom-px -right-px w-2.5 h-2.5 ring-2 ring-[var(--color-surface)] transition-colors duration-300",
-                                        (deviceSyncStatus === "syncing" || syncSnapshot.syncing)
+                                        (deviceSyncStatus === "syncing" || syncSnapshot?.syncing)
                                             ? "bg-[var(--color-warning)] animate-pulse"
-                                            : syncSnapshot.overall === "actionRequired"
+                                            : syncSnapshot?.overall === "actionRequired"
                                               ? "bg-[var(--color-warning)]"
-                                              : deviceSyncStatus === "error" || syncSnapshot.overall === "partialError"
+                                              : deviceSyncStatus === "error" || syncSnapshot?.overall === "partialError"
                                                 ? "bg-[var(--color-error)]"
-                                                : deviceSyncStatus === "synced" || syncSnapshot.overall === "synced"
+                                                : deviceSyncStatus === "synced" || syncSnapshot?.overall === "synced"
                                                   ? "bg-[var(--color-success)]"
                                                   : "bg-[var(--color-text-muted)]",
                                     )}

@@ -1,7 +1,8 @@
 import { isTauri } from "../lib/env";
 import { errorKind } from "../lib/error-kind";
-import { CLOUD_PEER_ID } from "../lib/sync-runtime-state";
 import { useUIStore } from "../store";
+
+const CLOUD_PEER_ID = "__theorem_cloud__";
 
 export type TransportStatus = "idle" | "syncing" | "synced" | "error";
 
