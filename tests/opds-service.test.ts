@@ -274,6 +274,14 @@ describe("offline copy of the built-in catalog", () => {
         await expect(OpdsService.load(HOME, { force: true })).rejects.toBeInstanceOf(OpdsError);
     });
 
+    it("falls back to the last good copy when the built-in catalog answers with an unsupported HTML/error page", async () => {
+        routes[HOME] = { type: "application/opds+json", body: fixture("opds2-home.json") };
+        await OpdsService.load(HOME);
+        routes[HOME] = { type: "text/html", body: "<html><body>Maintenance</body></html>" };
+        const fallback = await OpdsService.load(HOME, { force: true });
+        expect(fallback.feed.groups.length).toBeGreaterThan(0);
+    });
+
     it("works without any storage at all", async () => {
         vi.stubGlobal("localStorage", undefined);
         routes[HOME] = { type: "application/opds+json", body: fixture("opds2-home.json") };
@@ -301,12 +309,59 @@ describe("downloading in the browser", () => {
         expect(await looksLikeHtml(new Blob([], { type: "" }))).toBe(false);
     });
 
-    it("refuses a login page that answers where a book should be, and imports nothing", async () => {
-        routes["https://x.test/dl/book.epub"] = { type: "text/html", body: "<html><body>Please log in</body></html>" };
-        const err = await OpdsService.download({ href: "https://x.test/dl/book.epub", kind: "openAccess", mime: "application/epub+zip", format: "epub", drm: false, downloadable: true }).catch((e) => e);
+    it("refuses a login page that answers where a book should be, exposes credential-stripped browser URL, and imports nothing", async () => {
+        routes["https://user:pass@x.test/dl/book.epub"] = { type: "text/html", body: "<html><body>Please log in</body></html>" };
+        const err = await OpdsService.download({ href: "https://user:pass@x.test/dl/book.epub", kind: "openAccess", mime: "application/epub+zip", format: "epub", drm: false, downloadable: true }).catch((e) => e);
         expect(err).toBeInstanceOf(OpdsError);
-        expect(err.kind).toBe("unsupported");
+        expect(err.kind).toBe("interactiveRequired");
+        expect(err.url).toBe("https://x.test/dl/book.epub");
         expect(err.message).toMatch(/web page instead of a book/);
+    });
+
+    it("rejects split HTML in the 4 KiB head buffer and mismatched format magic bytes", async () => {
+        routes["https://x.test/dl/padded-html.epub"] = {
+            type: "application/octet-stream",
+            body: `${" ".repeat(700)}<!DOCTYPE html><html><body>Gate</body></html>`,
+        };
+        const htmlErr = await OpdsService.download({
+            href: "https://x.test/dl/padded-html.epub",
+            kind: "openAccess",
+            mime: "application/epub+zip",
+            format: "epub",
+            drm: false,
+            downloadable: true,
+        }).catch((e) => e);
+        expect(htmlErr).toMatchObject({ kind: "interactiveRequired", url: "https://x.test/dl/padded-html.epub" });
+
+        routes["https://x.test/dl/bad.epub"] = {
+            type: "application/epub+zip",
+            body: "NOT_A_ZIP",
+        };
+        await expect(
+            OpdsService.download({
+                href: "https://x.test/dl/bad.epub",
+                kind: "openAccess",
+                mime: "application/epub+zip",
+                format: "epub",
+                drm: false,
+                downloadable: true,
+            }),
+        ).rejects.toMatchObject({ kind: "unsupported" });
+
+        routes["https://x.test/dl/bad.pdf"] = {
+            type: "application/pdf",
+            body: '{"error":"bad"}',
+        };
+        await expect(
+            OpdsService.download({
+                href: "https://x.test/dl/bad.pdf",
+                kind: "openAccess",
+                mime: "application/pdf",
+                format: "pdf",
+                drm: false,
+                downloadable: true,
+            }),
+        ).rejects.toMatchObject({ kind: "unsupported" });
     });
 
     it("maps a sign-in challenge on a download to an auth error", async () => {

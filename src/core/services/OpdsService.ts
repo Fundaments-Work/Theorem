@@ -49,13 +49,15 @@ export class OpdsError extends Error {
     readonly status?: number;
     readonly realm?: string;
     readonly retryAfter?: number;
+    /** Clean target URL when the server requires interactive browser completion. */
+    readonly url?: string;
     /** The server's OPDS Authentication Document, when it sent one with a 401. */
     readonly hint?: OpdsOutcome;
 
     constructor(
         kind: OpdsErrorKind,
         message: string,
-        extra: { status?: number; realm?: string; retryAfter?: number; hint?: OpdsOutcome } = {},
+        extra: { status?: number; realm?: string; retryAfter?: number; url?: string; hint?: OpdsOutcome } = {},
     ) {
         super(message);
         this.name = "OpdsError";
@@ -71,10 +73,11 @@ const ERROR_MESSAGES: Record<OpdsErrorKind, string> = {
     notFound: "The catalog address was not found (404).",
     forbidden: "The catalog refused access (403).",
     rateLimited: "The catalog is limiting requests. Try again in a moment.",
-    http: "The catalog returned an error.",
+    http: "The catalog answered with HTTP error.",
     authRequired: "This catalog requires a sign-in.",
     tooLarge: "The catalog's response is larger than Theorem will accept.",
     unsupported: "This address is not an OPDS catalog.",
+    interactiveRequired: "The server returned a web page instead of a book. Open it in your browser to continue.",
     io: "Could not save the download.",
     cors: "This catalog does not allow web browsers to read it. Use the Theorem desktop or mobile app.",
 };
@@ -94,6 +97,7 @@ function fromNative(raw: unknown): OpdsError {
         status: typeof o.status === "number" ? o.status : undefined,
         realm: typeof o.realm === "string" ? o.realm : undefined,
         retryAfter: typeof o.retryAfter === "number" ? o.retryAfter : undefined,
+        url: typeof o.url === "string" ? o.url : undefined,
         hint: (o.hint as OpdsOutcome | null | undefined) ?? undefined,
     });
 }
@@ -370,7 +374,7 @@ function expectFeed(loaded: OpdsLoaded): LoadedFeed {
 // shows something without a connection. Only built-in catalogs: never a private catalog's data.
 
 const OFFLINE_PREFIX = "theorem-opds-offline:";
-const OFFLINE_FALLBACK_KINDS = new Set<OpdsErrorKind>(["network", "timeout", "http", "rateLimited", "cors"]);
+const OFFLINE_FALLBACK_KINDS = new Set<OpdsErrorKind>(["network", "timeout", "http", "rateLimited", "cors", "unsupported"]);
 
 function offlineEligible(url: string, auth?: OpdsCredentials): boolean {
     return !auth && DEFAULT_OPDS_PRESETS.some((p) => normalizeCatalogUrl(p.url) === url);
@@ -411,6 +415,13 @@ async function fetchRawFromNetwork(url: string, opts: LoadOptions, scopedAuth?: 
     if (loaded.outcome.type === "feed") {
         remember(key, loaded, !scopedAuth);
         if (offlineEligible(url, scopedAuth)) saveOffline(url, loaded);
+    } else if (
+        loaded.outcome.type === "unsupported"
+        && OFFLINE_FALLBACK_KINDS.has("unsupported")
+        && offlineEligible(url, scopedAuth)
+    ) {
+        const offline = readOffline(url);
+        if (offline) return offline;
     }
     return loaded;
 }
@@ -563,18 +574,26 @@ export const OpdsService = {
         }
 
         const scopedAuth = sameOrigin(opts.originUrl, acquisition.href) ? opts.auth : undefined;
-        const { response } = await browserFetchWithCorsFallback(acquisition.href, {
+        const { response, resolvedUrl } = await browserFetchWithCorsFallback(acquisition.href, {
             headers: basicAuth(scopedAuth),
         });
         if (!response.ok) throw statusError(response.status, response.headers);
+        const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        const targetInteractiveUrl = stripUrlCredentials(resolvedUrl || acquisition.href);
+        if (contentType === "text/html" || contentType === "application/xhtml+xml") {
+            throw new OpdsError("interactiveRequired", ERROR_MESSAGES.interactiveRequired, {
+                url: targetInteractiveUrl,
+            });
+        }
         const blob = await response.blob();
         // A login, loan or purchase page answers 200 OK where a book should be; never import that.
         if (await looksLikeHtml(blob)) {
-            throw new OpdsError(
-                "unsupported",
-                "The server returned a web page instead of a book. Signing in or completing a loan or purchase may be required.",
-            );
+            throw new OpdsError("interactiveRequired", ERROR_MESSAGES.interactiveRequired, {
+                url: targetInteractiveUrl,
+            });
         }
+        const headBytes = new Uint8Array(await blob.slice(0, 4096).arrayBuffer());
+        validateBookMagicBytes(headBytes, acquisition.format);
         opts.onProgress?.(blob.size, blob.size);
         const name = filenameFor(acquisition, response);
         const imported = await importBooksFromFilesIncremental([new File([blob], name, { type: blob.type })], addBook, (_s, err) => failures.push(err));
@@ -681,11 +700,69 @@ export const OpdsService = {
     },
 };
 
+function stripUrlCredentials(rawUrl: string): string {
+    try {
+        const parsed = new URL(rawUrl);
+        parsed.username = "";
+        parsed.password = "";
+        return parsed.toString();
+    } catch {
+        return rawUrl;
+    }
+}
+
+function bytesMatchAscii(bytes: Uint8Array, offset: number, ascii: string): boolean {
+    if (bytes.length < offset + ascii.length) return false;
+    for (let i = 0; i < ascii.length; i++) {
+        if (bytes[offset + i] !== ascii.charCodeAt(i)) return false;
+    }
+    return true;
+}
+
+function validateBookMagicBytes(head: Uint8Array, format?: OpdsAcquisition["format"]): void {
+    const start = head.length >= 3 && head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf ? 3 : 0;
+    const trimmed = new TextDecoder().decode(head.subarray(start)).trimStart();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        throw new OpdsError("unsupported", "The server returned data instead of a book file.");
+    }
+    if (!format) return;
+    const isZip =
+        (head.length >= 4 && head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04)
+        || (head.length >= 4 && head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x05 && head[3] === 0x06);
+    if (format === "epub" || format === "cbz") {
+        if (!isZip) throw new OpdsError("unsupported", `The downloaded file is not a valid ${format.toUpperCase()} book.`);
+    } else if (format === "pdf") {
+        const pdfHead = new TextDecoder("latin1").decode(head.subarray(0, Math.min(1024, head.length)));
+        if (!pdfHead.includes("%PDF-")) {
+            throw new OpdsError("unsupported", "The downloaded file is not a valid PDF book.");
+        }
+    } else if (format === "cbr") {
+        const isRar = head.length >= 4 && head[0] === 0x52 && head[1] === 0x61 && head[2] === 0x72 && head[3] === 0x21;
+        if (!isRar && !isZip) throw new OpdsError("unsupported", "The downloaded file is not a valid CBR book.");
+    } else if (format === "mobi") {
+        const isMobi = bytesMatchAscii(head, 60, "BOOKMOBI") || bytesMatchAscii(head, 0, "TPZ");
+        if (!isMobi) throw new OpdsError("unsupported", "The downloaded file is not a valid MOBI book.");
+    } else if (format === "fb2") {
+        if (!isZip && !trimmed.toLowerCase().includes("<fictionbook")) {
+            throw new OpdsError("unsupported", "The downloaded file is not a valid FB2 book.");
+        }
+    }
+}
+
 /** Does this download start like a web page? Mirrors the desktop downloader's check. */
 export async function looksLikeHtml(blob: Blob): Promise<boolean> {
     if (/^text\/html|^application\/xhtml/i.test(blob.type)) return true;
-    const head = new TextDecoder().decode(new Uint8Array(await blob.slice(0, 512).arrayBuffer())).trimStart().toLowerCase();
-    return head.startsWith("<!doctype html") || head.startsWith("<html") || (head.startsWith("<?xml") && head.includes("<html"));
+    const raw = new Uint8Array(await blob.slice(0, 4096).arrayBuffer());
+    const start = raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf ? 3 : 0;
+    const head = new TextDecoder().decode(raw.subarray(start)).trimStart().toLowerCase();
+    return (
+        head.startsWith("<!doctype html")
+        || head.startsWith("<html")
+        || head.startsWith("<head")
+        || head.startsWith("<body")
+        || head.startsWith("<script")
+        || (head.startsWith("<?xml") && head.includes("<html"))
+    );
 }
 
 function filenameFor(a: OpdsAcquisition, response: Response): string {

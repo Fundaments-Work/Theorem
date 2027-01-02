@@ -17,6 +17,8 @@ vi.mock("../src/core/services/OpdsService", async (importOriginal) => {
 });
 vi.mock("../src/core/lib/open-external-url", () => ({ openExternalUrl: (...a: unknown[]) => openExternalUrl(...a) }));
 
+import { toast } from "sonner";
+import { OpdsError } from "../src/core/services/OpdsService";
 import { useLibraryStore, useUIStore } from "../src/core/store";
 import { OpdsEntrySheet } from "../src/features/catalogs/opds/OpdsEntrySheet";
 import { flush, render, unmountAll } from "./helpers/opds-browser-harness";
@@ -157,6 +159,31 @@ describe("book sheet", () => {
         await act(async () => button("Add to Library")!.click());
         await flush();
         expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("offers an Open in Browser action with credential-stripped safe URL when InteractiveRequired is thrown", async () => {
+        const toastErrorSpy = vi.spyOn(toast, "error");
+        download.mockRejectedValue(
+            new OpdsError("interactiveRequired", "The server returned a web page instead of a book.", {
+                url: "javascript:alert(1)",
+            }),
+        );
+        const onClose = vi.fn();
+        render(
+            <OpdsEntrySheet
+                entry={entry({ webUrl: "https://alice:secret@catalog.example/books/dracula" })}
+                onClose={onClose}
+            />,
+        );
+        await flush();
+        await act(async () => button("Add to Library")!.click());
+        await flush();
+        expect(onClose).not.toHaveBeenCalled();
+        const call = toastErrorSpy.mock.calls.at(-1);
+        expect(call?.[1]).toMatchObject({ action: { label: "Open in Browser" } });
+        (call?.[1] as { action: { onClick: () => void } }).action.onClick();
+        expect(openExternalUrl).toHaveBeenCalledWith("https://catalog.example/books/dracula");
+        toastErrorSpy.mockRestore();
     });
 });
 

@@ -649,3 +649,44 @@ fn opds2_separates_primary_ebook_and_companion_audiobook() {
     assert_eq!(e.acquisitions[0].format, Some("audiobook"));
     assert!(e.acquisitions[0].downloadable);
 }
+
+#[test]
+fn format_of_rejects_html_and_image_even_with_epub_path() {
+    use super::util::format_of;
+    assert_eq!(
+        format_of("text/html", "https://catalog.example/books/dracula.epub"),
+        None
+    );
+    assert_eq!(
+        format_of(
+            "application/xhtml+xml",
+            "https://catalog.example/books/dracula.epub"
+        ),
+        None
+    );
+    assert_eq!(
+        format_of("image/jpeg", "https://catalog.example/dracula.epub.jpg"),
+        None
+    );
+    assert_eq!(
+        format_of("", "https://www.gutenberg.org/ebooks/345.epub3.images"),
+        Some("epub")
+    );
+}
+
+#[test]
+fn plain_html_epub_links_are_not_marked_downloadable() {
+    let opds2_doc = r#"{
+        "metadata": { "title": "Catalog" },
+        "publications": [{
+            "metadata": { "identifier": "urn:html-1", "title": "Landing Page Book" },
+            "links": [
+                { "href": "https://example.org/read/book.epub", "type": "text/html" },
+                { "rel": "http://opds-spec.org/acquisition/open-access", "href": "https://example.org/gate/book.epub", "type": "application/xhtml+xml" }
+            ]
+        }]
+    }"#;
+    let f = feed(opds2_doc.as_bytes(), "application/opds+json", "https://example.org/opds.json");
+    assert_eq!(f.entries[0].primary, None);
+    assert!(f.entries[0].acquisitions.iter().all(|a| !a.downloadable));
+}

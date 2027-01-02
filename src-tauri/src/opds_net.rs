@@ -61,6 +61,10 @@ pub enum OpdsError {
     Unsupported {
         message: String,
     },
+    InteractiveRequired {
+        url: String,
+        message: String,
+    },
     Io {
         message: String,
     },
@@ -72,6 +76,7 @@ impl std::fmt::Display for OpdsError {
             OpdsError::InvalidUrl { message }
             | OpdsError::Network { message }
             | OpdsError::Unsupported { message }
+            | OpdsError::InteractiveRequired { message, .. }
             | OpdsError::Io { message } => {
                 write!(f, "{message}")
             }
@@ -445,14 +450,80 @@ fn ext_for(format: &str) -> &'static str {
     }
 }
 
+fn strip_url_credentials(raw: &str) -> String {
+    match reqwest::Url::parse(raw) {
+        Ok(mut parsed) => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.to_string()
+        }
+        Err(_) => raw.to_string(),
+    }
+}
+
 /// Does the start of the file look like what its type claims? Catches login and "buy" pages that
 /// answer 200 OK with HTML where a book should be.
 fn looks_like_html(head: &[u8]) -> bool {
-    let s = String::from_utf8_lossy(&head[..head.len().min(512)]).to_ascii_lowercase();
+    let trimmed = head.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(head);
+    let s = String::from_utf8_lossy(&trimmed[..trimmed.len().min(4096)]).to_ascii_lowercase();
     let s = s.trim_start();
     s.starts_with("<!doctype html")
         || s.starts_with("<html")
-        || s.starts_with("<?xml") && s.contains("<html")
+        || s.starts_with("<head")
+        || s.starts_with("<body")
+        || s.starts_with("<script")
+        || (s.starts_with("<?xml") && s.contains("<html"))
+}
+
+fn validate_download_head(
+    head: &[u8],
+    expected_format: Option<&str>,
+    final_url: &str,
+) -> Result<(), OpdsError> {
+    if looks_like_html(head) {
+        return Err(OpdsError::InteractiveRequired {
+            url: strip_url_credentials(final_url),
+            message: "The server returned a web page instead of a book. Open it in your browser to continue.".into(),
+        });
+    }
+    let no_bom = head.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(head);
+    let trimmed_start = no_bom
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map_or(&[][..], |idx| &no_bom[idx..]);
+    if trimmed_start.starts_with(b"{") || trimmed_start.starts_with(b"[") {
+        return Err(OpdsError::Unsupported {
+            message: "The server returned data instead of a book file.".into(),
+        });
+    }
+    if let Some(fmt) = expected_format {
+        let valid = match fmt {
+            "epub" | "cbz" => head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06"),
+            "pdf" => head[..head.len().min(1024)]
+                .windows(5)
+                .any(|w| w == b"%PDF-"),
+            "cbr" => head.starts_with(b"Rar!\x1a\x07") || head.starts_with(b"PK\x03\x04"),
+            "mobi" => {
+                (head.len() >= 68 && &head[60..68] == b"BOOKMOBI") || head.starts_with(b"TPZ")
+            }
+            "fb2" => {
+                head.starts_with(b"PK\x03\x04")
+                    || String::from_utf8_lossy(&head[..head.len().min(4096)])
+                        .to_ascii_lowercase()
+                        .contains("<fictionbook")
+            }
+            _ => true,
+        };
+        if !valid {
+            return Err(OpdsError::Unsupported {
+                message: format!(
+                    "The downloaded file is not a valid {} book.",
+                    fmt.to_ascii_uppercase()
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -535,6 +606,13 @@ pub async fn download_with_origin(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    let mime_essence = essence(&mime);
+    if mime_essence == "text/html" || mime_essence == "application/xhtml+xml" {
+        return Err(OpdsError::InteractiveRequired {
+            url: strip_url_credentials(&final_url),
+            message: "The server returned a web page instead of a book. Open it in your browser to continue.".into(),
+        });
+    }
     let total = resp
         .headers()
         .get(CONTENT_LENGTH)
@@ -564,6 +642,7 @@ pub async fn download_with_origin(
     let format = format_of(&mime, &filename)
         .or_else(|| format_of(&mime, &final_url))
         .or_else(|| format_of(&mime, &url));
+    let expected_format = format.or_else(|| format_of("", &filename));
     let has_known_ext = [
         ".epub", ".pdf", ".cbz", ".cbr", ".mobi", ".azw3", ".azw", ".prc", ".fb2", ".fb2.zip",
     ]
@@ -586,63 +665,114 @@ pub async fn download_with_origin(
         }
     }
 
-    let dir: PathBuf = std::env::temp_dir()
-        .join("theorem-opds")
-        .join(uuid::Uuid::new_v4().to_string());
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| OpdsError::Io {
-            message: e.to_string(),
-        })?;
-    let path = dir.join(&filename);
-    let mut file = tokio::fs::File::create(&path)
-        .await
-        .map_err(|e| OpdsError::Io {
-            message: e.to_string(),
-        })?;
-
+    const HEAD_PROBE_LEN: usize = 4096;
     use tokio::io::AsyncWriteExt;
     let mut received: u64 = 0;
     let mut last_emit = std::time::Instant::now();
-    let mut first = true;
+    let mut head_buf: Vec<u8> = Vec::with_capacity(HEAD_PROBE_LEN);
+    let mut validated = false;
+    let mut dir: Option<PathBuf> = None;
+    let mut file: Option<tokio::fs::File> = None;
     let mut stream = resp.bytes_stream();
     let result: Result<(), OpdsError> = async {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(map_send_error)?;
-            if first {
-                first = false;
-                if looks_like_html(&chunk) {
-                    return Err(OpdsError::Unsupported {
-                        message: "The server returned a web page instead of a book. Signing in or completing a loan/purchase may be required.".into(),
-                    });
-                }
-            }
             received += chunk.len() as u64;
             if received > MAX_BOOK_BYTES {
                 return Err(OpdsError::TooLarge { limit: MAX_BOOK_BYTES });
             }
-            file.write_all(&chunk).await.map_err(|e| OpdsError::Io { message: e.to_string() })?;
+            if !validated {
+                head_buf.extend_from_slice(&chunk);
+                if head_buf.len() >= HEAD_PROBE_LEN {
+                    validate_download_head(&head_buf, expected_format, &final_url)?;
+                    validated = true;
+                    let target_dir = std::env::temp_dir()
+                        .join("theorem-opds")
+                        .join(uuid::Uuid::new_v4().to_string());
+                    tokio::fs::create_dir_all(&target_dir)
+                        .await
+                        .map_err(|e| OpdsError::Io {
+                            message: e.to_string(),
+                        })?;
+                    let target_path = target_dir.join(&filename);
+                    let mut created = tokio::fs::File::create(&target_path)
+                        .await
+                        .map_err(|e| OpdsError::Io {
+                            message: e.to_string(),
+                        })?;
+                    created
+                        .write_all(&head_buf)
+                        .await
+                        .map_err(|e| OpdsError::Io {
+                            message: e.to_string(),
+                        })?;
+                    head_buf.clear();
+                    dir = Some(target_dir);
+                    file = Some(created);
+                }
+            } else if let Some(f) = file.as_mut() {
+                f.write_all(&chunk)
+                    .await
+                    .map_err(|e| OpdsError::Io {
+                        message: e.to_string(),
+                    })?;
+            }
             if last_emit.elapsed() >= Duration::from_millis(120) {
                 last_emit = std::time::Instant::now();
                 on_progress(received, total);
             }
         }
-        file.flush().await.map_err(|e| OpdsError::Io { message: e.to_string() })
+        if !validated {
+            if head_buf.is_empty() {
+                return Err(OpdsError::Unsupported {
+                    message: "The download was empty.".into(),
+                });
+            }
+            validate_download_head(&head_buf, expected_format, &final_url)?;
+            let target_dir = std::env::temp_dir()
+                .join("theorem-opds")
+                .join(uuid::Uuid::new_v4().to_string());
+            tokio::fs::create_dir_all(&target_dir)
+                .await
+                .map_err(|e| OpdsError::Io {
+                    message: e.to_string(),
+                })?;
+            let target_path = target_dir.join(&filename);
+            let mut created = tokio::fs::File::create(&target_path)
+                .await
+                .map_err(|e| OpdsError::Io {
+                    message: e.to_string(),
+                })?;
+            created
+                .write_all(&head_buf)
+                .await
+                .map_err(|e| OpdsError::Io {
+                    message: e.to_string(),
+                })?;
+            dir = Some(target_dir);
+            file = Some(created);
+        }
+        if let Some(f) = file.as_mut() {
+            f.flush().await.map_err(|e| OpdsError::Io {
+                message: e.to_string(),
+            })?;
+        }
+        Ok(())
     }
     .await;
 
+    let Some(dir) = dir else {
+        return Err(result.err().unwrap_or_else(|| OpdsError::Unsupported {
+            message: "The download was empty.".into(),
+        }));
+    };
+    let path = dir.join(&filename);
     if let Err(e) = result {
         drop(file);
         let _ = tokio::fs::remove_dir_all(&dir).await;
         return Err(e);
     }
     on_progress(received, Some(received));
-    if received == 0 {
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        return Err(OpdsError::Unsupported {
-            message: "The download was empty.".into(),
-        });
-    }
     Ok(DownloadedFile {
         path: path.to_string_lossy().into_owned(),
         filename,
@@ -1154,5 +1284,72 @@ mod tests {
             None,
             "cross-origin acquisition download must not receive catalog credentials"
         );
+    }
+
+    #[tokio::test]
+    async fn download_rejects_html_header_and_magic_mismatches_without_leaving_temp_files() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/html.epub",
+            reply(200, "text/html; charset=utf-8", "<html><body>Sign in</body></html>"),
+        );
+        routes.insert(
+            "/split-html.epub",
+            reply(
+                200,
+                "application/octet-stream",
+                &format!("{}<!DOCTYPE html><html><body>Gate</body></html>", " ".repeat(600)),
+            ),
+        );
+        routes.insert(
+            "/fake.epub",
+            reply(200, "application/epub+zip", "NOT_A_ZIP_HEADER"),
+        );
+        routes.insert(
+            "/fake.pdf",
+            reply(200, "application/pdf", "{\"error\":\"unavailable\"}"),
+        );
+        routes.insert(
+            "/valid.epub",
+            Reply {
+                status: 200,
+                headers: vec![("Content-Type", "application/epub+zip".to_string())],
+                body: b"PK\x03\x04valid-epub-body".to_vec(),
+            },
+        );
+        let (base, _) = serve(routes).await;
+
+        let authed_url = base.replace("http://", "http://alice:secret@");
+        let err = download(&format!("{authed_url}/html.epub"), None, |_, _| {})
+            .await
+            .unwrap_err();
+        match err {
+            OpdsError::InteractiveRequired { url, .. } => {
+                assert_eq!(url, format!("{base}/html.epub"));
+                assert!(!url.contains("alice"));
+                assert!(!url.contains("secret"));
+            }
+            other => panic!("expected InteractiveRequired, got {other:?}"),
+        }
+
+        let err2 = download(&format!("{base}/split-html.epub"), None, |_, _| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err2, OpdsError::InteractiveRequired { .. }));
+
+        let err3 = download(&format!("{base}/fake.epub"), None, |_, _| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err3, OpdsError::Unsupported { .. }));
+
+        let err4 = download(&format!("{base}/fake.pdf"), None, |_, _| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err4, OpdsError::Unsupported { .. }));
+
+        let ok = download(&format!("{base}/valid.epub"), None, |_, _| {})
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&ok.path).parent().unwrap());
     }
 }

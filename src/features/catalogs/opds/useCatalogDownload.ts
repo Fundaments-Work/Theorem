@@ -1,10 +1,50 @@
 import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
-import { isSafeImageUrl } from "../../../core/lib/url-safety";
-import { OpdsService, describeOpdsError } from "../../../core/services/OpdsService";
+import { isSafeImageUrl, isSafeWebUrl } from "../../../core/lib/url-safety";
+import { openExternalUrl } from "../../../core/lib/open-external-url";
+import { OpdsError, OpdsService, describeOpdsError } from "../../../core/services/OpdsService";
 import { useLibraryStore, useUIStore } from "../../../core/store";
 import type { Book, OpdsAcquisition, OpdsCredentials, OpdsEntry } from "../../../core/types";
 import { companionAudiobook, entryAuthor, findMatchingLibraryBook, isAudiobookAcquisition } from "./opds-ui-utils";
+
+function safeInteractiveBrowserUrl(candidate?: string, fallback?: string): string | undefined {
+    for (const raw of [candidate, fallback]) {
+        if (!raw || !isSafeWebUrl(raw)) continue;
+        try {
+            const parsed = new URL(raw);
+            parsed.username = "";
+            parsed.password = "";
+            return parsed.toString();
+        } catch {
+            // Try next candidate.
+        }
+    }
+    return undefined;
+}
+function reportCatalogDownloadError(
+    error: unknown,
+    toastId: string | number,
+    fallbackUrl?: string,
+): void {
+    if (error instanceof OpdsError && error.kind === "interactiveRequired") {
+        const browserUrl = safeInteractiveBrowserUrl(error.url, fallbackUrl);
+        if (browserUrl) {
+            toast.error(describeOpdsError(error), {
+                id: toastId,
+                action: {
+                    label: "Open in Browser",
+                    onClick: () => {
+                        void openExternalUrl(browserUrl).catch(() => {
+                            toast.error("Could not open the website.");
+                        });
+                    },
+                },
+            });
+            return;
+        }
+    }
+    toast.error(describeOpdsError(error), { id: toastId });
+}
 
 /**
  * "Add to Library" for catalog entries, shared by the Discover and catalog cards and the detail
@@ -29,6 +69,7 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
             };
             const wantListen = Boolean(options.preferListen);
             const toastId = toast.loading(`Adding "${entry.title}"…`);
+            let interactiveFallbackUrl = entry.webUrl;
             try {
                 // Partial entries (downloads one click deeper) are resolved first.
                 let full = entry;
@@ -36,6 +77,7 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
                     toast.loading("Finding the download…", { id: toastId });
                     full = await OpdsService.loadDetail(entry, auth, originUrl);
                 }
+                interactiveFallbackUrl = full.webUrl ?? entry.webUrl;
                 const wantAudiobook = options.includeAudiobook !== false;
                 const primaryAcq = full.primary !== undefined ? full.acquisitions[full.primary] : undefined;
                 const audioAcq = companionAudiobook(full);
@@ -176,7 +218,7 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
                 }
                 return true;
             } catch (error) {
-                toast.error(describeOpdsError(error), { id: toastId });
+                reportCatalogDownloadError(error, toastId, interactiveFallbackUrl);
                 return false;
             } finally {
                 inFlightRef.current.delete(entry.id);
@@ -202,7 +244,7 @@ export function useCatalogDownload(auth?: OpdsCredentials, originUrl?: string) {
                 toast.success(`Audiobook attached to "${book.title}"`, { id: toastId });
                 return true;
             } catch (error) {
-                toast.error(describeOpdsError(error), { id: toastId });
+                reportCatalogDownloadError(error, toastId);
                 return false;
             } finally {
                 inFlightRef.current.delete(lockId);

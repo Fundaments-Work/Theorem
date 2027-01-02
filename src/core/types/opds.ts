@@ -177,6 +177,7 @@ export type OpdsErrorKind =
     | "authRequired"
     | "tooLarge"
     | "unsupported"
+    | "interactiveRequired"
     | "io"
     | "cors";
 

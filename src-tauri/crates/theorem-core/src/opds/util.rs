@@ -92,6 +92,18 @@ pub fn is_audio_format(fmt: &str) -> bool {
 /// Importable format for a media type or file name.
 pub fn format_of(mime: &str, href: &str) -> Option<&'static str> {
     let t = essence(mime);
+    if matches!(
+        t.as_str(),
+        "text/html"
+            | "application/xhtml+xml"
+            | "application/json"
+            | "application/opds+json"
+            | "application/opds-publication+json"
+    ) || t.starts_with("image/")
+        || t.starts_with("text/")
+    {
+        return None;
+    }
     let path = href
         .split(['?', '#'])
         .next()
@@ -156,13 +168,13 @@ pub fn format_of(mime: &str, href: &str) -> Option<&'static str> {
                 return Some(f);
             }
         }
-    }
-    // Some catalogs (Gutenberg) end the path in `.epub.images` / `.kindle.noimages`.
-    if path.contains(".epub") {
-        return Some("epub");
-    }
-    if path.contains(".kindle") {
-        return Some("mobi");
+        // Some catalogs (Gutenberg) end the path in `.epub.images` / `.kindle.noimages`.
+        if path.contains(".epub") {
+            return Some("epub");
+        }
+        if path.contains(".kindle") {
+            return Some("mobi");
+        }
     }
     None
 }
@@ -199,12 +211,16 @@ pub fn finish_acquisition(a: &mut Acquisition) {
         a.kind,
         AcquisitionKind::Generic | AcquisitionKind::OpenAccess | AcquisitionKind::Sample
     );
+    let is_html = matches!(
+        essence(&a.mime).as_str(),
+        "text/html" | "application/xhtml+xml"
+    );
     // A direct file we can import: no DRM, no purchase/loan step, no HTML landing page in between.
     a.downloadable = !a.drm
         && direct_kind
         && a.format.is_some()
         && a.indirect.is_empty()
-        && essence(&a.mime) != "text/html";
+        && !is_html;
 }
 
 /// Higher is better. Used to pick the single "Download" action of an entry.

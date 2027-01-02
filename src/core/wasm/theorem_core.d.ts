@@ -1,23 +1,23 @@
 /* tslint:disable */
 /* eslint-disable */
 
-export function wasm_cloud_blinded_blob_hmac(dek_b64: string, file_sha256: Uint8Array): string;
+export function wasm_cloud_blinded_blob_hmac(dek_b64: string, file_sha256: Uint8Array | number[]): string;
 
 export function wasm_cloud_blinded_entity_hmac(dek_b64: string, entity_key: string): string;
 
-export function wasm_cloud_blinded_object_hmac(dek_b64: string, plaintext: Uint8Array): string;
+export function wasm_cloud_blinded_object_hmac(dek_b64: string, plaintext: Uint8Array | number[]): string;
 
-export function wasm_cloud_decrypt_blob(dek_b64: string, uid: string, key_epoch: number, blob_hmac: string, encrypted: Uint8Array): Uint8Array;
+export function wasm_cloud_decrypt_blob(dek_b64: string, uid: string, key_epoch: number, blob_hmac: string, encrypted: Uint8Array | number[]): Uint8Array;
 
-export function wasm_cloud_decrypt_delta(dek_b64: string, uid: string, key_epoch: number, device_id: string, ciphertext: Uint8Array): Uint8Array;
+export function wasm_cloud_decrypt_delta(dek_b64: string, uid: string, key_epoch: number, device_id: string, ciphertext: Uint8Array | number[]): Uint8Array;
 
-export function wasm_cloud_decrypt_object(dek_b64: string, uid: string, key_epoch: number, obj_hmac: string, ciphertext: Uint8Array): Uint8Array;
+export function wasm_cloud_decrypt_object(dek_b64: string, uid: string, key_epoch: number, obj_hmac: string, ciphertext: Uint8Array | number[]): Uint8Array;
 
-export function wasm_cloud_encrypt_blob_framed(dek_b64: string, uid: string, key_epoch: number, blob_hmac: string, plaintext: Uint8Array): Uint8Array;
+export function wasm_cloud_encrypt_blob_framed(dek_b64: string, uid: string, key_epoch: number, blob_hmac: string, plaintext: Uint8Array | number[]): Uint8Array;
 
-export function wasm_cloud_encrypt_delta(dek_b64: string, uid: string, key_epoch: number, device_id: string, compressed_payload: Uint8Array): Uint8Array;
+export function wasm_cloud_encrypt_delta(dek_b64: string, uid: string, key_epoch: number, device_id: string, compressed_payload: Uint8Array | number[]): Uint8Array;
 
-export function wasm_cloud_encrypt_object(dek_b64: string, uid: string, key_epoch: number, obj_hmac: string, plaintext: Uint8Array): Uint8Array;
+export function wasm_cloud_encrypt_object(dek_b64: string, uid: string, key_epoch: number, obj_hmac: string, plaintext: Uint8Array | number[]): Uint8Array;
 
 export function wasm_cloud_setup_key(uid: string, key_epoch: number, passphrase: string): string;
 
@@ -27,7 +27,7 @@ export function wasm_cloud_unlock_key(envelope_json: string, uid: string, passph
  * Packs arbitrary plaintext into a valid RFC 8878 Zstd frame using uncompressed blocks.
  * Accepted by both `zstd::Decoder` on native clients and `fzstd` on web clients.
  */
-export function wasm_cloud_zstd_raw_frame(input: Uint8Array): Uint8Array;
+export function wasm_cloud_zstd_raw_frame(input: Uint8Array | number[]): Uint8Array;
 
 export function wasm_fuzzy_rank(candidates_json: string, query: string): string;
 
@@ -46,7 +46,7 @@ export function wasm_opds_expand_search(template: string, query: string): string
  * Parse an OPDS document fetched by the browser. Returns the `Outcome` as JSON, the same shape
  * the desktop app gets from its native loader, so the UI has one code path.
  */
-export function wasm_opds_parse(body: Uint8Array, content_type: string, base_url: string): string;
+export function wasm_opds_parse(body: Uint8Array | number[], content_type: string, base_url: string): string;
 
 export function wasm_ordinal_to_words(n: bigint): string;
 
@@ -86,10 +86,14 @@ export interface InitOutput {
     readonly wasm_safe_vault_filename: (a: number, b: number, c: number) => void;
     readonly wasm_year_to_words: (a: number, b: number) => void;
     readonly __wbindgen_export: (a: number) => void;
+    readonly __wbindgen_export2: () => number;
+    readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
-    readonly __wbindgen_export2: (a: number, b: number) => number;
-    readonly __wbindgen_export3: (a: number, b: number, c: number, d: number) => number;
-    readonly __wbindgen_export4: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_export3: (a: number, b: number) => number;
+    readonly __wbindgen_export4: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_export5: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_export6: (a: number) => void;
+    readonly __wbindgen_start: () => void;
 }
 
 export type SyncInitInput = BufferSource | WebAssembly.Module;
