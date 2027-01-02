@@ -216,11 +216,8 @@ pub fn finish_acquisition(a: &mut Acquisition) {
         "text/html" | "application/xhtml+xml"
     );
     // A direct file we can import: no DRM, no purchase/loan step, no HTML landing page in between.
-    a.downloadable = !a.drm
-        && direct_kind
-        && a.format.is_some()
-        && a.indirect.is_empty()
-        && !is_html;
+    a.downloadable =
+        !a.drm && direct_kind && a.format.is_some() && a.indirect.is_empty() && !is_html;
 }
 
 /// Higher is better. Used to pick the single "Download" action of an entry.

@@ -341,7 +341,10 @@ fn normalize_rss_url(raw: &str) -> String {
             return parsed.to_string().trim_end_matches('/').to_string();
         }
     }
-    trimmed.to_ascii_lowercase().trim_end_matches('/').to_string()
+    trimmed
+        .to_ascii_lowercase()
+        .trim_end_matches('/')
+        .to_string()
 }
 
 /// The id under which this device has the feed a peer calls `id`.
@@ -370,7 +373,11 @@ fn local_article_id(connection: &Connection, id: &str) -> rusqlite::Result<Strin
 }
 
 /// Records `peer_id -> local_id` article alias and moves any early `rss:{peer_id}` annotations.
-fn alias_rss_article(connection: &Connection, peer_id: &str, local_id: &str) -> rusqlite::Result<()> {
+fn alias_rss_article(
+    connection: &Connection,
+    peer_id: &str,
+    local_id: &str,
+) -> rusqlite::Result<()> {
     connection.execute(
         "INSERT INTO kv_store(key, value, updated_at) VALUES(?1, ?2, unixepoch()) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![format!("{ARTICLE_ALIAS_PREFIX}{peer_id}"), local_id],
@@ -407,12 +414,11 @@ fn resolve_or_alias_local_article(
     if resolved != incoming_id {
         return Ok(resolved);
     }
-    let has_exact: bool = connection
-        .query_row(
-            "SELECT COUNT(*) > 0 FROM rss_articles WHERE id = ?1",
-            params![incoming_id],
-            |row| row.get(0),
-        )?;
+    let has_exact: bool = connection.query_row(
+        "SELECT COUNT(*) > 0 FROM rss_articles WHERE id = ?1",
+        params![incoming_id],
+        |row| row.get(0),
+    )?;
     if has_exact {
         return Ok(incoming_id.to_string());
     }
@@ -1700,7 +1706,9 @@ fn merge_sync_entries_rows(
         }
         tombstoned_feeds.get(feed).is_some_and(|&deleted_at| {
             let fetched_after = parse_sync_date(
-                article.get("fetchedAt").or_else(|| article.get("fetched_at")),
+                article
+                    .get("fetchedAt")
+                    .or_else(|| article.get("fetched_at")),
             )
             .is_some_and(|ts| ts > deleted_at);
             !added_after(article, deleted_at) && !fetched_after
@@ -3301,7 +3309,9 @@ mod tests {
 
         // Provisioning still includes archived articles without exposing the synthetic feed row.
         let provisioned = collect_sqlite_sync_entries_inner(&conn, false).unwrap();
-        assert!(!provisioned.iter().any(|e| e.key == "rss_feed:__saved_articles__"));
+        assert!(!provisioned
+            .iter()
+            .any(|e| e.key == "rss_feed:__saved_articles__"));
         assert!(provisioned.iter().any(|e| e.key == "rss_article:a-ann"));
 
         // Re-subscribing after deletion (addedAt = 6000 > deletedAt = 5000) revives the feed despite the stale tombstone.
@@ -3321,7 +3331,9 @@ mod tests {
         sqlite_merge_sync_entries_inner(&conn, resub).unwrap();
         let feeds = sqlite_get_rss_feeds_inner(&conn).unwrap();
         assert_eq!(feeds.len(), 1);
-        let revived = sqlite_get_rss_article_inner(&conn, "a-ann").unwrap().unwrap();
+        let revived = sqlite_get_rss_article_inner(&conn, "a-ann")
+            .unwrap()
+            .unwrap();
         assert_eq!(&*revived.feed_id, "f1");
     }
 

@@ -1624,6 +1624,7 @@ struct RoundCancel<'a> {
 
 /// Runs a round until it ends or `cancel` is notified. A cancelled round stops
 /// at its next network wait: each SQLite step has either happened or not.
+#[cfg(test)]
 async fn run_cancellable_round(
     data_dir: &Path,
     store: &DataStore,
@@ -2561,9 +2562,9 @@ async fn upload_missing_book_blobs(
 
     let mut pending_commit_ids: Vec<String> = Vec::new();
     for (book_id, ch) in unpromoted_ready {
-        if let Ok(updated) = store.with_connection(|conn| {
-            record_uploaded_blob_hash(conn, &book_id, ch.as_deref())
-        }) {
+        if let Ok(updated) =
+            store.with_connection(|conn| record_uploaded_blob_hash(conn, &book_id, ch.as_deref()))
+        {
             if let Some(hash) = updated {
                 report.uploaded_blob_hashes.insert(book_id.clone(), hash);
             }
@@ -2581,7 +2582,10 @@ async fn upload_missing_book_blobs(
         }
     }
     if blob_quota == Some(0) {
-        log::debug!("[cloud-sync] free tier (0 B blob quota): skipping {} book blob uploads", uploads.len());
+        log::debug!(
+            "[cloud-sync] free tier (0 B blob quota): skipping {} book blob uploads",
+            uploads.len()
+        );
         uploads.clear();
     }
 
@@ -2637,7 +2641,11 @@ async fn upload_missing_book_blobs(
                     .await
                     {
                         let _ = store.with_connection(|conn| {
-                            promote_committed_blob_metadata(conn, &pending_commit_ids, *last_cloud_seq)
+                            promote_committed_blob_metadata(
+                                conn,
+                                &pending_commit_ids,
+                                *last_cloud_seq,
+                            )
                         });
                         pending_commit_ids.clear();
                     }
@@ -2754,7 +2762,8 @@ async fn delete_pending_book_blobs(store: &DataStore, session: &Session<'_>) {
             .await
         {
             Ok(resp)
-                if resp.status().is_success() || resp.status() == reqwest::StatusCode::NOT_FOUND =>
+                if resp.status().is_success()
+                    || resp.status() == reqwest::StatusCode::NOT_FOUND =>
             {
                 let _ = store.with_connection(|conn| {
                     conn.execute(
@@ -3284,10 +3293,13 @@ pub async fn cloud_auth_status(
 ) -> Result<CloudStatus, StructuredAppError> {
     let (dir, store) = app_store(&app)?;
     if refresh.unwrap_or(false) {
-        return Ok(
-            refreshed_cloud_status_in_with_app(&dir, &store, &resolve_api_origin(), Some(&app))
-                .await?,
-        );
+        return Ok(refreshed_cloud_status_in_with_app(
+            &dir,
+            &store,
+            &resolve_api_origin(),
+            Some(&app),
+        )
+        .await?);
     }
     Ok(cloud_status_in(&dir, &store)?)
 }

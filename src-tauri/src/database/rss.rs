@@ -157,7 +157,9 @@ fn map_rss_article_row(row: &rusqlite::Row) -> rusqlite::Result<RssArticleDto> {
         is_favorite: is_fav_int != 0,
         is_saved: is_saved_int != 0,
         progress: row.get(13)?,
-        guid: row.get::<_, Option<String>>(14)?.map(|s| s.into_boxed_str()),
+        guid: row
+            .get::<_, Option<String>>(14)?
+            .map(|s| s.into_boxed_str()),
     })
 }
 

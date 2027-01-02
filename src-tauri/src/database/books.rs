@@ -1390,9 +1390,12 @@ mod tests {
             r#"{"id":"b1","title":"Dune Edited","contentHash":"ch1","fileSize":100}"#,
         )
         .unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_str(&sqlite_get_book_metadata_inner(&conn, "b1").unwrap().unwrap())
-                .unwrap();
+        let saved: serde_json::Value = serde_json::from_str(
+            &sqlite_get_book_metadata_inner(&conn, "b1")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(saved["blobHash"], "bh1");
         let status: String = conn
             .query_row(

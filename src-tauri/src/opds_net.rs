@@ -679,7 +679,9 @@ pub async fn download_with_origin(
             let chunk = chunk.map_err(map_send_error)?;
             received += chunk.len() as u64;
             if received > MAX_BOOK_BYTES {
-                return Err(OpdsError::TooLarge { limit: MAX_BOOK_BYTES });
+                return Err(OpdsError::TooLarge {
+                    limit: MAX_BOOK_BYTES,
+                });
             }
             if !validated {
                 head_buf.extend_from_slice(&chunk);
@@ -695,11 +697,12 @@ pub async fn download_with_origin(
                             message: e.to_string(),
                         })?;
                     let target_path = target_dir.join(&filename);
-                    let mut created = tokio::fs::File::create(&target_path)
-                        .await
-                        .map_err(|e| OpdsError::Io {
-                            message: e.to_string(),
-                        })?;
+                    let mut created =
+                        tokio::fs::File::create(&target_path)
+                            .await
+                            .map_err(|e| OpdsError::Io {
+                                message: e.to_string(),
+                            })?;
                     created
                         .write_all(&head_buf)
                         .await
@@ -711,11 +714,9 @@ pub async fn download_with_origin(
                     file = Some(created);
                 }
             } else if let Some(f) = file.as_mut() {
-                f.write_all(&chunk)
-                    .await
-                    .map_err(|e| OpdsError::Io {
-                        message: e.to_string(),
-                    })?;
+                f.write_all(&chunk).await.map_err(|e| OpdsError::Io {
+                    message: e.to_string(),
+                })?;
             }
             if last_emit.elapsed() >= Duration::from_millis(120) {
                 last_emit = std::time::Instant::now();
@@ -738,11 +739,12 @@ pub async fn download_with_origin(
                     message: e.to_string(),
                 })?;
             let target_path = target_dir.join(&filename);
-            let mut created = tokio::fs::File::create(&target_path)
-                .await
-                .map_err(|e| OpdsError::Io {
-                    message: e.to_string(),
-                })?;
+            let mut created =
+                tokio::fs::File::create(&target_path)
+                    .await
+                    .map_err(|e| OpdsError::Io {
+                        message: e.to_string(),
+                    })?;
             created
                 .write_all(&head_buf)
                 .await
@@ -1291,14 +1293,21 @@ mod tests {
         let mut routes = HashMap::new();
         routes.insert(
             "/html.epub",
-            reply(200, "text/html; charset=utf-8", "<html><body>Sign in</body></html>"),
+            reply(
+                200,
+                "text/html; charset=utf-8",
+                "<html><body>Sign in</body></html>",
+            ),
         );
         routes.insert(
             "/split-html.epub",
             reply(
                 200,
                 "application/octet-stream",
-                &format!("{}<!DOCTYPE html><html><body>Gate</body></html>", " ".repeat(600)),
+                &format!(
+                    "{}<!DOCTYPE html><html><body>Gate</body></html>",
+                    " ".repeat(600)
+                ),
             ),
         );
         routes.insert(

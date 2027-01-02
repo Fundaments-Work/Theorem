@@ -686,7 +686,11 @@ fn plain_html_epub_links_are_not_marked_downloadable() {
             ]
         }]
     }"#;
-    let f = feed(opds2_doc.as_bytes(), "application/opds+json", "https://example.org/opds.json");
+    let f = feed(
+        opds2_doc.as_bytes(),
+        "application/opds+json",
+        "https://example.org/opds.json",
+    );
     assert_eq!(f.entries[0].primary, None);
     assert!(f.entries[0].acquisitions.iter().all(|a| !a.downloadable));
 }

@@ -360,12 +360,9 @@ pub fn collect_sqlite_sync_entries_inner(
     let articles = sqlite_get_rss_articles_inner(connection, None, Some(10_000), Some(0))?;
     let mut legacy_articles = Vec::new();
     let feed_ids: std::collections::HashSet<&str> = feeds.iter().map(|feed| &*feed.id).collect();
-    for article in articles
-        .iter()
-        .filter(|article| {
-            feed_ids.contains(&*article.feed_id) || &*article.feed_id == "__saved_articles__"
-        })
-    {
+    for article in articles.iter().filter(|article| {
+        feed_ids.contains(&*article.feed_id) || &*article.feed_id == "__saved_articles__"
+    }) {
         let val = rss_article_to_sync_json(connection, article)?;
         let value = val.to_string();
         candidates.push(ProvisionCandidate {
